@@ -1,6 +1,6 @@
 # Persona Atlas v0.1.0
 
-> 状态：Proposed  
+> 状态：Proposed
 > 当前阶段：产品设计
 
 ## 版本目标
