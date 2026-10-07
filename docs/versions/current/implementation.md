@@ -99,7 +99,7 @@ fixtures/                       # 可公开的小型测试材料，不含正式�
 ## 4. 桌面程序与 Python 后台生命周期
 
 1. Tauri 启动时使用系统安全随机源生成 256 位启动令牌，并从 Rust 启动随包携带的 Python 后台；React 不获得令牌，也不具有启动任意子进程的权限。
-2. Rust 只把启动令牌、从系统凭据库读取的可选 `(provider_profile_id, profile_content_hash, approved_origin, API Key)` 凭据和 Tauri 解析的应用数据目录通过带长度前缀的 JSON 标准输入帧一次性传递，不放在命令行参数、URL、日志或磁盘临时文件中；供应商资料 ID、内容哈希、origin、模型名、同意和自检状态由 Python 从 `user.db` 与内置不可变资料唯一解析。只有凭据绑定三项与当前资料完全相同，Python 才把 Key 载入内存，否则按缺少 Key 处理。Python 读取后关闭引导输入，不把秘密回传给 React。
+2. Rust 只把启动令牌、从系统凭据库读取的可选 `(provider_profile_id, profile_content_hash, approved_origin, credential_revision_id, API Key)` 凭据和 Tauri 解析的应用数据目录通过带长度前缀的 JSON 标准输入帧一次性传递，不放在命令行参数、URL、日志或磁盘临时文件中；供应商资料 ID、内容哈希、origin、模型名、凭据修订号、同意和自检状态由 Python 从 `user.db` 与内置不可变资料唯一解析。只有凭据绑定四项与当前资料和设置完全相同，Python 才把 Key 载入内存，否则按缺少 Key 处理。Python 读取后关闭引导输入，不把秘密回传给 React。
 3. Python 只绑定 `127.0.0.1` 的系统随机端口，准备完成后通过标准输出返回一个带长度前缀且具有固定类型的 readiness 帧，包含端口、后台版本、数据库版本和活动语料包版本；其他应用日志与 Uvicorn 日志只能写入标准错误或滚动日志文件，不能污染启动握手。
 4. React 调用白名单 Tauri 命令；Rust 根据固定操作枚举转发请求，并在 `Authorization: Bearer` 头中加入启动令牌。Python 使用常量时间比较，缺失或错误令牌一律拒绝。
 5. Tauri 最多等待后台 10 秒返回引导信息和健康检查，再开放对话；超时、语料或数据库不兼容时进入可解释的阻断页，不以空知识库继续生成。
@@ -108,9 +108,11 @@ fixtures/                       # 可公开的小型测试材料，不含正式�
 
 Uvicorn 正式运行时禁用 reload 和多 worker。正式构建中，React 不能调用任意系统命令。Tauri 只暴露固定请求操作、保存/删除 API Key、查询后台状态和通过受信 `(corpus_pack_id, source_file_id, expected_file_hash)` 打开已准入原文件等白名单命令。内容安全策略只允许本地资源和 Tauri IPC，禁止远程脚本、直接 loopback 连接和未批准的外部连接。
 
-Rust 的 `BackendSupervisor` 是所有后台代理、资料/模型修改、Key 操作和重启的唯一入口，维护 `Online(epoch) / Reconfiguring / Offline` 状态和一个全局互斥锁。每个后台进程的 readiness 帧产生新的 `epoch` 和启动令牌，所有代理请求都绑定当前 epoch；请求转发前和响应写回前都要核对 epoch，旧进程的迟到响应只能丢弃。普通操作只在 `Online` 接受；进入重配置时先在锁内改为 `Reconfiguring`，之后的新操作一律立即拒绝，而不是排队到旧进程。
+Rust 的 `BackendSupervisor` 是所有后台代理、资料/模型修改、Key 操作和重启的唯一入口，维护 `Online(epoch) / Reconfiguring / Offline` 状态和一个全局互斥锁。每个后台进程的 readiness 帧产生新的 `epoch` 和启动令牌，所有代理请求都绑定当前 epoch；请求转发前和响应写回前都要核对 epoch，旧进程的迟到响应只能丢弃。普通操作只在 `Online` 接受；进入重配置时先在锁内改为 `Reconfiguring`，之后的新操作一律立即拒绝，而不是排队到旧进程。状态迁移、旧/新 epoch、失败阶段和最终状态写入不含秘密的结构化日志。
 
-资料/模型或 Key 的变更顺序固定为：取得全局锁并关闭代理入口；查询旧后台确认没有活动任务，存在任务则不修改状态并返回“先等待或取消”；请求旧后台禁止生成并确认退出；更新非秘密配置或 Windows Credential Manager；启动带新 epoch 的后台并完成 readiness 与健康检查；最后才恢复代理并返回成功。任何一步失败都保持 `Offline`，或恢复仍与旧配置完全一致的健康进程，绝不在旧后台仍存活时报告秘密变更成功。第二次秘密修改、取消和所有普通 `backend_operation` 都经过同一锁与状态机，不能绕过该顺序。
+资料、模型或 Key 的变更顺序固定为：取得全局锁并把状态从 `Online(epoch)` 改为 `Reconfiguring`，关闭普通代理入口；通过只允许 Supervisor 调用的内部维护操作查询旧 Python，若存在活动任务，则不改数据库或凭据，恢复原 `Online(epoch)`、释放锁并返回“先等待或取消”；确认无任务后，旧 Python 保持运行时的旧模型客户端不变，只在一个数据库事务中更新非秘密设置、关闭生成资格、撤销受影响的同意/自检并返回提交结果；事务失败时回滚并恢复原 `Online(epoch)`。事务提交是不可逆安全提交点：随后停止并确认旧 Python 退出，必要时结束精确子进程；只有确认退出后，Rust 才按变更类型更新或删除 Windows Credential Manager 条目；最后启动带新 epoch 的后台并完成 readiness 与健康检查，通过后恢复代理。提交点之后任一步失败都保持 `Offline` 和生成禁用，向用户报告可重试阶段，不自动恢复旧配置或让旧 Key 按新配置运行。第二次秘密修改、取消和所有普通 `backend_operation` 都经过同一锁与状态机，不能绕过该顺序。
+
+凭据保存或替换时，Rust 先用系统安全随机源生成至少 128 位的新 `credential_revision_id`，把修订号作为上述 Python 事务的一部分写入 `provider_settings` 并清除旧 `provider_checks`，再在旧进程退出后把相同修订号与 Key 的其余绑定写入 Credential Manager；删除 Key 时把数据库修订号置空并清除自检，再删除系统凭据。供应商资料变化把修订号置空、删除旧绑定凭据并要求重新保存 Key；仅模型名变化可以保留同一修订号和 Key，但仍撤销同意与自检。Key 变化本身不要求用户重新同意未变化的数据政策，但必须使用固定合成文本重新自检后才能生成。数据库提交后若系统凭据更新失败，修订号自然不匹配，应用保持离线；不保存 Key 哈希，也不暂存旧秘密来做自动补偿。
 
 启动令牌每次启动轮换，永不写入日志。浏览器调试使用单独的开发后端和开发令牌，只在开发构建开启。数据目录统一由 Tauri 的应用数据目录 API 解析，不使用写死的用户路径或当前工作目录。
 
@@ -123,13 +125,13 @@ Rust 的 `BackendSupervisor` 是所有后台代理、资料/模型修改、Key �
 - `user.db`：会话、消息、未发送草稿、回答块、证据关联、生成任务和 Trace。
 - `corpus.db`：在不可变语料包之外、按包 ID 生成的只读派生检索索引和来源映射缓存。
 
-`user.db` 的核心表为 `conversations`、`drafts`、`messages`、`answer_blocks`、`evidence_links`、`runs`、`retrieval_rounds`、`run_units`、`provider_settings`、`provider_checks`、`consent_records`、`app_settings` 和 `schema_migrations`。`provider_settings` 只保存资料 ID 和允许模型名，`provider_checks` 保存与资料哈希及模型绑定的只读结果，`app_settings` 保存活动语料包 ID；Key 不进入任何表。`corpus.db` 的核心表为 `works`、`source_files`、`units`、`unit_search_fts` 和 `corpus_meta`。证据关联必须保存 `(corpus_pack_id, unit_id, content_hash)`，不能只保存可能在其他语料版本中复用的 `unit_id`。
+`user.db` 的核心表为 `conversations`、`drafts`、`messages`、`answer_blocks`、`evidence_links`、`runs`、`retrieval_rounds`、`run_units`、`provider_settings`、`provider_checks`、`consent_records`、`app_settings` 和 `schema_migrations`。`provider_settings` 只保存资料 ID、允许模型名和可空的非秘密 `credential_revision_id`；`provider_checks` 保存与资料哈希、模型和凭据修订号绑定的只读结果，`app_settings` 保存活动语料包 ID；Key 或 Key 哈希不进入任何表。`corpus.db` 的核心表为 `works`、`source_files`、`units`、`unit_search_fts` 和 `corpus_meta`。证据关联必须保存 `(corpus_pack_id, unit_id, content_hash)`，不能只保存可能在其他语料版本中复用的 `unit_id`。
 
 规范化 Markdown、来源清单、追溯映射和原始文件保存在独立的本地语料目录；它们不塞进 `user.db`。每个不可变语料包的规范产物位于 `corpora/<corpus_pack_id>/`，派生索引位于 `indexes/<corpus_pack_id>/<index_format_version>/<builder_semantics_hash>/corpus.db`。索引目录不参与语料包 ID 或全包哈希，可删除并从对应包原子重建；重建或替换索引不得删除聊天记录，删除会话也不得影响语料。
 
 每个正式语料包发布后不可修改，目录为 `corpora/<corpus_pack_id>/`。安装新语料包只会新增版本并切换新会话的活动版本；只要旧会话仍有证据关联，旧包就必须继续保留和只读打开。维护工具不能原位覆盖包；内容发生变化必须生成新的 `corpus_pack_id`。应用打开历史证据时同时校验包 ID、单元 ID 和内容哈希，不一致即阻止显示为有效依据。
 
-`user.db` 使用 WAL、`foreign_keys=ON`、`secure_delete=ON`、busy timeout、单写者队列、事务和显式迁移脚本。应用升级前使用 SQLite backup API 建立一致备份，最多保留最近 3 个；迁移失败保留原文件并阻止写入，不静默创建一个新的空数据库。`corpus.db` 建成后使用只读 URI 打开；启动时先校验不可变语料包清单和规范产物哈希，再校验索引中的包 ID、索引格式版本、构建语义哈希和数据库完整性。构建语义哈希覆盖分词、Unicode 归一化、字段、排名输入和构建器实现版本。任一值不匹配时从已校验规范产物写入该完整缓存键的临时目录，完成后原子安装，不覆盖其他键，不改变 `corpus_pack_id`；同一键并发构建使用排他文件锁，失败则保留其他缓存但阻止当前应用生成并说明原因。旧版应用只可使用或构建自己的键；v0.1 不自动清理旧索引缓存，用户仅可在所有 Persona Atlas 进程退出后删除整个 `indexes/`，之后由应用重建。只有规范语料包格式本身不兼容时才进入不可重建的阻断状态。
+`user.db` 使用 WAL、`foreign_keys=ON`、`secure_delete=ON`、busy timeout、单写者队列、事务和显式迁移脚本。应用升级前使用 SQLite backup API 建立一致备份，最多保留最近 3 个；迁移失败保留原文件并阻止写入，不静默创建一个新的空数据库。`corpus.db` 建成后使用只读 URI 打开；启动时先校验不可变语料包清单和规范产物哈希，再校验索引中的包 ID、索引格式版本、构建语义哈希和数据库完整性。构建语义清单包含索引格式版本、分词器及参数、Unicode 归一化、字段定义、影响索引或排名的输入、SQLite/FTS5 版本与编译选项和构建器实现版本；按 RFC 8785 规范化后求 SHA-256 得到 `builder_semantics_hash`。任一值不匹配时从已校验规范产物写入该完整缓存键的临时目录，完成后原子安装，不覆盖其他键，不改变 `corpus_pack_id`；同一键并发构建使用排他文件锁，失败则保留其他缓存但阻止当前应用生成并说明原因。旧版应用只可使用或构建自己的键；v0.1 不自动清理旧索引缓存，用户仅可在所有 Persona Atlas 进程退出后删除整个 `indexes/`，之后由应用重建。只有规范语料包格式本身不兼容时才进入不可重建的阻断状态。
 
 首版不额外加密整个 `user.db`，依赖 Windows 用户账户和应用数据目录权限保护本地会话；API Key 仍单独存入系统凭据库。如果以后要支持多人共用电脑时的独立隐私空间，需要重新设计数据库加密和解锁流程，不能把当前实现描述为“本地即加密”。
 
@@ -137,12 +139,12 @@ Rust 的 `BackendSupervisor` 是所有后台代理、资料/模型修改、Key �
 
 ### 5.2 API Key 与配置
 
-- API Key 连同其 `(provider_profile_id, profile_content_hash, approved_origin)` 绑定信息通过 Tauri 的 Rust 命令写入 Windows Credential Manager，React、SQLite、普通配置文件和日志均不保存明文。
+- API Key 连同其 `(provider_profile_id, profile_content_hash, approved_origin, credential_revision_id)` 绑定信息通过 Tauri 的 Rust 命令写入 Windows Credential Manager，React、SQLite、普通配置文件和日志均不保存明文。
 - Python 只在进程内存中持有当前 Key；保存、替换或删除活动 Key，以及改变资料或模型后，Tauri 必须停止旧后台并启动新进程，不能让旧 Key 继续留在内存。
-- `user.db` 是非秘密运行配置的唯一可变标准源，只保存当前供应商资料 ID、资料允许的模型名、活动语料包 ID、同意记录和只读自检结果；React 和 Rust 不另存可独立生效的副本。
+- `user.db` 是非秘密运行配置的唯一可变标准源，只保存当前供应商资料 ID、资料允许的模型名、非秘密凭据修订号、活动语料包 ID、同意记录和只读自检结果；React 和 Rust 不另存可独立生效的副本。
 - HTTPS origin/路径、上下文上限、tokenizer、能力、必要存储参数和数据政策只能来自随应用发布的只读供应商资料；自检只记录实际观察结果，不能扩大资料允许的能力。Rust 启动 Python 时不需要读取这些非秘密配置。
 - 供应商资料文件是 `{ "provider_profile_id": "...", "payload": {...} }` 包络。只对不含 ID 的 `payload` 按 RFC 8785 JSON Canonicalization Scheme 求 SHA-256；`provider_profile_id` 由 payload 内的供应商短名、资料格式版本和完整摘要组成，载入时重算并拒绝不匹配、重复键或非法 Unicode。`approved_origin` 使用标准 URL 解析器规范为小写 HTTPS scheme、IDNA ASCII 小写主机、移除默认 443 端口且没有用户名、密码、路径、query 或 fragment；批准端点前缀另存为经过点段消解的绝对路径。payload、origin、端点或任何安全边界变化都必然产生新的资料 ID，旧 ID 内容不原位修改。更换资料 ID 时撤销旧同意与自检，凭据绑定的哈希与 origin 再提供第二层检查；用户必须为新资料重新保存 Key、阅读说明、同意并自检。模型名变化也会撤销同意和自检，但资料三项未变时同一 Key 可以继续使用。
-- 活动生成期间拒绝修改资料、模型或 Key，并提示用户先等待或取消。具体互斥、进程退出、凭据修改、重启和失败回退完全服从第 4 节 `BackendSupervisor` 顺序；Python 的非秘密配置事务仍先关闭生成开关、撤销旧同意/自检再写入新值。
+- 活动生成期间拒绝修改资料、模型或 Key，并在恢复原 `Online(epoch)` 后提示用户先等待或取消。具体互斥、隔离配置事务、进程退出、凭据修改、重启和提交点后保持离线的失败行为完全服从第 4 节 `BackendSupervisor` 顺序。
 - 正式配置拒绝非 HTTPS 的外部地址；只有本机测试地址可以使用 HTTP。
 
 Rust 内部以 `SecretStore` 边界隔离系统凭据实现；首版实现 Windows Credential Manager，未来适配其他桌面系统时替换这一实现，不改变 React 或 Python 业务接口。
@@ -166,7 +168,7 @@ Rust 内部以 `SecretStore` 边界隔离系统凭据实现；首版实现 Windo
 - `provenance.jsonl`：稳定内容单元与原始文件页码、章节、段落或其他位置的映射；
 - `audit-report.json`：转换检查、异常、抽查范围、准入判断和工具版本。
 
-每个包先为除校验清单自身之外的全部载荷文件生成 canonical JSON 清单：键按 UTF-8 字节序排序，每项只含规范化相对路径、文件字节数和单文件 SHA-256，JSON 使用 UTF-8、排序键、无多余空白和 LF，再保存为 `checksums.json`。全包 SHA-256 对该清单的精确字节计算；`corpus_pack_id` 由包格式版本和该完整摘要组成，安装时比较完整摘要而不只比较显示缩写。`corpus.db` 是安装后在包外生成的派生缓存；索引损坏时必须从规范产物重建，不能反过来把数据库当作唯一正文来源，也不能因 SQLite 文件字节变化改变语料包身份。
+每个包先为除校验清单自身之外的全部载荷文件生成 `checksums.json`：payload 包含包格式版本和 `files` 数组，文件记录按规范化相对路径的 UTF-8 字节序排列，每项只含相对路径、文件字节数和单文件 SHA-256；payload 按 RFC 8785 规范化。全包 SHA-256 对该规范字节计算；`corpus_pack_id` 由包格式版本和该完整摘要组成，安装时比较完整摘要而不只比较显示缩写。`corpus.db` 是安装后在包外生成的派生缓存；索引损坏时必须从规范产物重建，不能反过来把数据库当作唯一正文来源，也不能因 SQLite 文件字节变化改变语料包身份。
 
 ### 6.2 私有语料包的构建与安装
 
@@ -340,7 +342,7 @@ Rust 内部以 `SecretStore` 边界隔离系统凭据实现；首版实现 Windo
 Python 接口职责：
 
 - `GET /v1/status`：应用、数据库、语料包、供应商自检和用户同意状态；
-- `GET/PUT /v1/settings/provider`：读取和保存非秘密的供应商资料 ID与该资料允许的模型名；请求不能提交 origin、端点、上下文、tokenizer、数据政策或能力值；
+- `GET /v1/settings/provider`：读取非秘密的供应商资料 ID、该资料允许的模型名和凭据修订状态；普通代理不能直接修改；
 - `POST /v1/provider/check`：在同意已经生效后，用固定合成文本执行模型配置自检；
 - `GET/POST /v1/consents`：读取、写入、撤回和因资料变化重新取得用户同意；
 - `/v1/conversations`：建立、列表、读取消息历史、重命名和确认删除会话；
@@ -349,13 +351,15 @@ Python 接口职责：
 - `GET /v1/runs/{id}`、`POST /v1/runs/{id}/cancel`、`POST /v1/runs/{id}/retry`：查看、取消和重试任务；
 - `GET /v1/messages/{id}/evidence`：取得回答块及其证据；
 - `GET /v1/sources/{corpus_pack_id}/{work_id}/context`：取得指定不可变语料包中的规范化原文上下文和受信 `source_file_id`；
-- `GET /v1/corpus/status`：取得语料包状态与审计摘要。
+- `GET /v1/corpus/status`：取得语料包状态与审计摘要；
+- `POST /internal/reconfigure`：只允许持有启动令牌且处于 `Reconfiguring` 的 `BackendSupervisor` 调用；在旧运行时配置保持不变的前提下，检查无活动任务，并以单个事务更新非秘密设置、凭据修订号、生成资格、同意和自检状态。React 与普通 `backend_operation` 枚举不暴露此操作。
 
 Rust/Tauri 命令职责：
 
-- `secret_status / save_api_key / delete_api_key`：访问 Windows Credential Manager，界面永远不能读取 Key 明文；保存时 Rust 根据应用内同一份只读供应商资料自行解析资料 ID、内容哈希和批准 origin，不信任 React 提交这些绑定值。保存、替换或删除成功后立即重启后台；
+- `secret_status / save_api_key / delete_api_key`：访问 Windows Credential Manager，界面永远不能读取 Key 明文；保存时 Rust 根据应用内同一份只读供应商资料自行解析资料 ID、内容哈希和批准 origin，并生成凭据修订号，不信任 React 提交这些绑定值；
+- `reconfigure_provider`：接收资料 ID 和该资料允许的模型名，按 `BackendSupervisor` 顺序调用内部配置事务、停止旧后台和启动新后台；不能接收或覆盖 origin、端点、上下文、tokenizer、数据政策或能力值；
 - `backend_operation`：只接受生成代码中的固定操作枚举和相应类型化请求，代理到后台并加入启动令牌；
-- `restart_backend`：在供应商配置变化后按顺序停止并重新启动后台；
+- `restart_backend`：只重启当前已提交配置；`Offline` 状态允许用户从本地阻断页触发，健康检查通过后产生新 epoch 并恢复 `Online`，不修改数据库或凭据；
 - `open_source_file(corpus_pack_id, source_file_id, expected_file_hash)`：Python 只从指定不可变包解析受信路径和实际哈希，Rust 对真实路径做 canonicalize，确认仍位于该包的 `originals/` 且哈希一致后再调用系统打开；不接受界面或模型传入路径。
 
 请求/响应由 Pydantic 生成 OpenAPI，再生成 TypeScript 类型；CI 检查生成结果是否与后台模式一致。接口错误使用稳定错误码，界面文案不依赖 Python 异常字符串。
@@ -374,7 +378,7 @@ Rust/Tauri 命令职责：
 
 ## 12. Trace、日志与问题定位
 
-每次运行的 Trace 至少保存：运行和消息 ID、语料包/模型/提示/检索配置版本及内容哈希、各轮查询、候选与采用单元 ID、内容哈希、证据检查和生成后验证判断、停止原因、上下文选择与截断、调用/HTTP 尝试次数、token 用量、阶段耗时、重试和最终状态。问题集、评分提示和供应商资料也保存内容哈希，仅有名称或版本号不能作为可复现证据。
+每次运行的 Trace 至少保存：运行和消息 ID、语料包/模型/提示/检索配置版本及内容哈希、各轮查询、候选与采用单元 ID、内容哈希、证据检查和生成后验证判断、停止原因、上下文选择与截断、调用/HTTP 尝试次数、token 用量、阶段耗时、重试和最终状态。桌面结构化日志另保存重配置状态迁移、旧/新 epoch、失败阶段和最终状态，但不记录 Key。问题集、评分提示和供应商资料也保存内容哈希，仅有名称或版本号不能作为可复现证据。
 
 Trace 不重复保存整部材料，不保存 API Key；必要短摘录使用内容哈希和 `unit_id` 回到当前语料。普通运行日志采用最多 5 个、每个 5 MiB 的滚动文件，只记录技术事件和稳定错误码，默认不写完整用户消息、材料正文或模型请求。Trace 随所属会话删除；脱敏验收报告按版本证据单独保存。
 
@@ -396,7 +400,7 @@ Trace 不重复保存整部材料，不保存 API Key；必要短摘录使用内
 - 不可信材料测试：恶意 ZIP 路径、解压炸弹、XXE、外链 HTML、宏、畸形 PDF、超页数、超时和内存越界均必须安全失败。
 - 索引兼容测试：覆盖索引缺失、损坏、格式版本或构建语义哈希变化、同键并发构建、应用升级、旧版并存/降级、进程仍在运行时拒绝清理和重建失败，证明它始终只是可替换缓存。
 - 供应商契约测试：对最终选定的真实模型运行最小自检和冻结评测，不把真实 API Key 放入仓库或 CI。
-- 配置与秘密测试：覆盖供应商资料包络与 RFC 8785 规范化、ID/内容哈希/origin 绑定、Key 保存/替换/删除后的后台重启，以及旧 Key 不会进入新地址请求；在重配置的每个阶段并发注入普通请求、取消、第二次配置或 Key 修改、旧进程迟到响应和新进程启动失败，验证全局状态机、epoch 隔离及失败回退。
+- 配置与秘密测试：使用跨 Rust/Python 的固定 RFC 8785 与 URL 测试向量覆盖 IDNA、默认端口、IPv6、Unicode、重复键、点段和百分号编码，并验证资料 ID/内容哈希/origin 一致；覆盖 Key 保存/替换/删除后的凭据修订号、自检失效和后台重启，以及旧 Key 不会进入新地址请求；在重配置的每个阶段注入活动任务、数据库事务失败、旧进程退出失败、Credential Manager 失败、新进程启动失败、并发普通请求/取消/第二次修改和旧进程迟到响应，验证状态恢复、提交点后离线、epoch 隔离和脱敏日志。
 - React 测试：会话、任务状态、证据展开、阅读层、删除确认、草稿保持、历史上下文开关和窄屏行为。
 - 浏览器端到端测试：在开发模式验证主要界面流程；桌面集成测试另行验证 Tauri 启停、密钥命令和原文件打开。
 - 打包烟雾测试：在没有 Python、Node 和 Rust 的干净 Windows 用户环境安装并运行。
