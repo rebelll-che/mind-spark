@@ -1,7 +1,7 @@
 # Persona Atlas v0.1.0
 
-> 状态：Proposed
-> 当前阶段：产品设计
+> 状态：Active
+> 当前阶段：技术方案
 
 ## 版本目标
 
@@ -29,7 +29,7 @@
 
 ## 当前文档
 
-- [`design.md`](design.md)：有限补查和自治边界已经补入正文并通过联合独立复查，等待用户最终批准；尚未成为实现基线。
+- [`design.md`](design.md)：产品设计已于 2026-10-07 获得用户批准，是当前技术方案的产品基线。
 - [`development-log.md`](development-log.md)：本版本设计、审查、返工和门禁事件。
 
-技术方案与验收文件按阶段需要创建，不提前建立空文档。
+技术方案讨论已经开始；`implementation.md` 和 `acceptance.md` 在形成首批有效内容时创建，不建立空文件。
