@@ -30,7 +30,7 @@ persona-atlas/
    └─ versions/
       └─ current/
          ├─ README.md          # 当前版本入口与状态
-         ├─ design.md          # 正在审查一处数据边界校正的产品设计
+         ├─ design.md          # 已完成独立审查、等待批准的数据边界校正
          ├─ implementation.md  # 已完成独立审查、等待批准的新技术方案
          ├─ acceptance.md      # 已完成独立审查、等待批准的新验收标准
          ├─ development-log.md # 当前版本的重要变更
