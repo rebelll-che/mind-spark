@@ -124,19 +124,19 @@ API Key 不进入数据库。删除会话时，同时删除该会话的消息、
   "name": "OpenAI API",
   "base_url": "https://api.openai.com/v1",
   "policy_url": "https://developers.openai.com/api/docs/guides/your-data",
-  "training_policy": "not_used_by_default_unless_account_opts_in",
+  "training_policy": "not_used_to_train_or_improve_models_unless_account_opts_in",
   "standard_abuse_monitoring_days": 30,
   "retention_exceptions_notice": "official legal and safety exceptions may apply",
   "application_state": "no_saved_response_record",
   "prompt_cache_notice": "encrypted cache state may be retained for up to 24 hours",
-  "prompt_cache_request_mode": "provider_default_no_app_override",
+  "prompt_cache_request_mode": "provider_default_max_24h_no_app_extension",
   "requires_data_sharing_disabled": true,
   "reviewed_on": "2026-10-08",
   "review_after": "2027-01-06"
 }
 ```
 
-首版初始配置只包含 OpenAI API。当前官方说明是：API 数据默认不用于训练，除非账户主动选择共享；首版使用的 Chat Completions 接口不保存普通回答记录，但提示缓存可能把加密后的计算结果临时保存在服务端，最长可到 24 小时；滥用监测日志通常最多保存 30 天；法律要求或保护服务和第三方所合理需要时可能存在例外。首版不设置 `store`，也不主动要求更长的缓存或其他存储功能，但会如实显示服务商默认缓存。技术方案必须按官方真实说法展示，不能把它简化成无条件保证。
+首版初始配置只包含 OpenAI API。当前官方说明是：API 数据默认不用于训练或改进模型，除非账户主动选择共享；首版使用的 Chat Completions 接口可以不保存普通回答记录，但提示缓存可能把加密后的计算结果临时保存在服务端，最长可到 24 小时；滥用监测日志通常最多保存 30 天；法律要求或保护服务和第三方所合理需要时可能存在例外。每次请求明确设置 `store=false`，不主动要求更长的缓存或其他存储功能，并在首次提示中如实显示服务商默认缓存。技术方案必须按官方真实说法展示，不能把它简化成无条件保证。
 
 程序界面只能选择配置文件中仍在有效检查期内的服务，不允许在界面里随意输入其他 API 地址。新增服务商时，项目维护者先核对其传输加密、训练用途、正常保留时间、例外、对话状态和缓存情况，再增加一项配置；不需要修改模型调用代码。
 
