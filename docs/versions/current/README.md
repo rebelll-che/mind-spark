@@ -1,7 +1,7 @@
 # Persona Atlas v0.1.0
 
 > 状态：Active
-> 当前阶段：项目级 Agent 原则已经批准并同步；首版设计正在按新原则局部返工，尚未重新批准
+> 当前阶段：项目级 Agent 原则已经批准并同步；首版设计局部返工已通过独立复审，等待用户批准；技术方案和验收标准仍待后续返工
 
 ## 版本目标
 
@@ -31,7 +31,7 @@
 
 ## 当前文档
 
-- [`design.md`](design.md)：最近批准基线是 2026-10-08 的设计；当前在保留在线模型数据边界校正的同时，增加简单模型设置并按 `PD-002` 改为 Agent 动态选择下一步，状态为 `In review`。
+- [`design.md`](design.md)：最近批准基线是 2026-10-08 的设计；当前在保留在线模型数据边界校正的同时，增加简单模型设置并按 `PD-002` 改为 Agent 动态选择下一步，已通过独立复审，状态为 `In review`，等待用户批准。
 - [`implementation.md`](implementation.md)：保留上一轮单进程 Python/PySide6 草案，但固定 Agent 流程已经被退回，状态重置为 `Draft`；设计重新批准后再返工。
 - [`acceptance.md`](acceptance.md)：保留上一轮验收草案，但 Agent 处理方式相关标准已经失效，状态重置为 `Draft`；技术方案返工时同步修改。
 - [`development-log.md`](development-log.md)：本版本重要的产品与开发变化、审查结果和人工批准证据。
