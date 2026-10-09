@@ -1,10 +1,10 @@
 # Persona Atlas v0.1.0 验收标准
 
-> 状态：In review
+> 状态：Draft
 >
-> 产品设计依据：最近人工批准基线 `1dc08720b1576266ec001efd4726926bacaf2b46`；同目录 `design.md` 当前在审的数据边界校正
+> 产品设计依据：最近人工批准基线 `1dc08720b1576266ec001efd4726926bacaf2b46`；同目录 `design.md` 正在按已批准的 `PD-002` 返工
 >
-> 技术方案依据：同目录 `implementation.md` 当前草案
+> 技术方案依据：同目录 `implementation.md` 当前草案；Agent 处理方式相关标准仍基于已被退回的固定流程，等待设计批准后同步返工
 
 ## 1. 验收目的
 
