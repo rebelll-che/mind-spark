@@ -1,7 +1,7 @@
 # Persona Atlas v0.1.0
 
 > 状态：Active
-> 当前阶段：设计校正、技术方案和验收标准已按人工意见返工，等待重新独立审查
+> 当前阶段：设计校正已通过重新独立审查；技术方案和验收标准正在重新审查
 
 ## 版本目标
 
@@ -30,7 +30,7 @@
 
 ## 当前文档
 
-- [`design.md`](design.md)：最近批准基线是 2026-10-08 的设计；当前按实际供应商校正在线模型数据边界，并明确兼容接口不是供应商，状态为 `In review`。
+- [`design.md`](design.md)：最近批准基线是 2026-10-08 的设计；当前按实际供应商校正在线模型数据边界，并明确兼容接口不是供应商，已通过重新独立审查，状态为 `In review`。
 - [`implementation.md`](implementation.md)：简化后的单进程 Python/PySide6 技术方案；当前正在重审供应商适配、检索说明和多轮对话 Agent 主流程，状态为 `In review`，尚不能作为实现依据。
 - [`acceptance.md`](acceptance.md)：与新技术方案配套的内容、交互、隐私和桌面验收标准，已同步返工，状态为 `In review`。
 - [`development-log.md`](development-log.md)：本版本重要的产品与开发变化、审查结果和人工批准证据。
