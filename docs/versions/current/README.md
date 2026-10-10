@@ -1,7 +1,7 @@
 # Persona Atlas v0.1.0
 
 > 状态：Active
-> 当前阶段：产品设计因 Agent 运行方式再次进入审议；技术方案和验收标准已降回草案，尚未进入实现
+> 当前阶段：项目级 `PD-003` 与产品设计因 Agent 运行方式同步进入审议；技术方案和验收标准已降回草案，尚未进入实现
 
 ## 版本目标
 
@@ -33,7 +33,7 @@
 
 ## 当前文档
 
-- [`design.md`](design.md)：基于最近批准的 commit `cb0bdd4f400d277e8354240042473e9cfc033979`，正在删除生成前材料判断工具、自定义正文标记和过重的最终核对，状态为 `In review`。
+- [`design.md`](design.md)：基于最近批准的 commit `cb0bdd4f400d277e8354240042473e9cfc033979`，正与待审的项目级 `PD-003` 一起删除生成前材料判断工具、自定义正文标记和过重的最终核对，状态为 `In review`。
 - [`implementation.md`](implementation.md)：旧候选依赖已经失效的 Agent 编排，等待设计重新批准后整体改写，状态为 `Draft`。
 - [`acceptance.md`](acceptance.md)：旧候选依赖已经失效的技术方案，等待与技术方案一起重写，状态为 `Draft`。
 - [`development-log.md`](development-log.md)：本版本重要的产品与开发变化、审查结果和人工批准证据。
