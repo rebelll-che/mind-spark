@@ -1,8 +1,8 @@
 # Persona Atlas v0.1.0 技术方案
 
-> 状态：In review
+> 状态：Approved
 >
-> 基于产品设计：本轮 `design.md` 候选；最近批准基线为 `23bc600`
+> 基于产品设计：`design.md` Approved；用户于 2026-10-11 批准完整候选 commit `ca63de95f7cef414e42a4e5799cd81a39e8aafad`
 >
 > 本稿是首版唯一的当前技术方案。它替代此前依赖生成前材料判断工具、自定义正文标记和复杂最终核对的失效草案。
 

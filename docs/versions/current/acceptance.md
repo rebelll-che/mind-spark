@@ -1,10 +1,10 @@
 # Persona Atlas v0.1.0 验收标准
 
-> 状态：In review
+> 状态：Approved
 >
-> 基于产品设计：本轮 `design.md` 候选；最近批准基线为 `23bc600`
+> 基于产品设计：`design.md` Approved；用户于 2026-10-11 批准完整候选 commit `ca63de95f7cef414e42a4e5799cd81a39e8aafad`
 >
-> 对应技术方案：本轮 `implementation.md` 候选
+> 对应技术方案：`implementation.md` Approved；批准对象同上
 
 ## 1. 验收目的
 
@@ -284,4 +284,4 @@ PyInstaller 文件夹发布包必须在没有安装 Python 的干净 Windows 11 
 
 ## 11. 当前结果
 
-当前尚未实现，也没有执行任何产品验收。commit `944d503` 记录的技术批准候选已经在人工审查中被退回；修订后的技术内容在 commit `86b2744` 完成独立复核，没有阻断、重要问题或新增建议，获得用户明确批准前不能开始实现。
+当前尚未实现，也没有执行任何产品验收。commit `944d503` 记录的旧候选已经在人工审查中被退回；修订内容在 commit `86b2744` 完成独立复核，用户于 2026-10-11 批准完整候选 commit `ca63de95f7cef414e42a4e5799cd81a39e8aafad`。下一步进入实现，完成后再按本文件执行 AI 验收和人工验收。
