@@ -211,9 +211,9 @@ search_corpus(query)
 1. 程序组织系统规则、必要会话、当前消息和当前可用材料，并提供 `search_corpus`。
 2. 每次请求都提供相同的 `search_corpus` 工具定义，不发送 `tool_choice`。由模型决定回答还是搜索。
 3. 流式响应结束后，程序先查看完整的 `tool_calls`，再核对 `finish_reason`：
-   - `tool_calls` 非空时，`finish_reason` 必须是 `tool_calls`，并且只能有一个 `search_corpus` 调用。程序验证参数中只有一个去掉首尾空白后仍非空的字符串 `query`，执行一次搜索，把完整的 assistant 工具调用追加到上下文，再追加一条 tool 结果。tool 结果必须使用该次调用返回的 `tool_call_id`，让模型知道结果对应哪个工具调用，然后程序再调用模型。
+   - `tool_calls` 非空时，`finish_reason` 必须是 `tool_calls`，并且只能有一个 `search_corpus` 调用。程序验证参数中只有一个去掉首尾空白后仍非空的字符串 `query`，执行一次搜索，把完整的 assistant 工具调用追加到上下文，再追加一条 tool 结果。tool 结果中的 `tool_call_id` 必须等于这次 assistant 工具调用返回的 `id`，让模型知道结果对应哪个工具调用，然后程序再调用模型。
    - `tool_calls` 为空时，`finish_reason` 必须是 `stop` 且 `content` 非空。程序把它视为最终候选，按第 9 节解析正文和依据关系。
-4. `tool_calls` 与 `finish_reason` 互相矛盾、一次响应包含多个工具调用、搜索已经关闭后仍调用工具、工具未知、参数不是只有非空字符串 `query` 的 JSON 对象、缺少或无法正确带回 `tool_call_id`，或结束原因为 `length`、`content_filter`、`insufficient_system_resource`、`aborted` 时，本次运行失败，不执行越界工具，也不保存临时回答。
+4. `tool_calls` 与 `finish_reason` 互相矛盾、一次响应包含多个工具调用、搜索已经关闭后仍调用工具、工具未知、参数不是只有非空字符串 `query` 的 JSON 对象、assistant 工具调用缺少合法 `id`、tool 结果缺少 `tool_call_id` 或它与调用 `id` 不一致，或结束原因为 `length`、`content_filter`、`insufficient_system_resource`、`aborted` 时，本次运行失败，不执行越界工具，也不保存临时回答。
 
 不发送 `tool_choice` 不是额外兼容层。DeepSeek Chat Completions 说明：请求带有工具而省略该参数时默认由模型自行选择；DeepSeek 的 V4 Agent 接入说明又明确提醒思考模式不要发送该参数。本产品本来就不需要强迫模型调用或禁用工具，因此直接省略最简单，也避免依赖互相矛盾的供应商说明。
 
