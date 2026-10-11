@@ -8,7 +8,7 @@
 - 类型：新版本
 - 开始日期：2026-10-04
 - 完成日期：未完成
-- 当前状态：最近批准基线为项目级 `PD-003` 与设计 commit `23bc600`；2026-10-11 人工审查否决第 16 至 21 轮复核所针对的技术候选，项目级 `PD-004`、局部设计修订、技术方案和验收标准已在 commit `aeffa6b` 完成独立复核，正在等待用户批准，当前没有产品代码
+- 当前状态：最近批准基线为项目级 `PD-003` 与设计 commit `23bc600`；项目级 `PD-004` 仍在审议，commit `944d503` 记录的技术批准候选已被人工退回，受影响的设计说明、技术方案和验收标准正在返工与重新独立复核，当前没有产品代码
 
 ### 为什么要做
 
@@ -31,7 +31,7 @@ Persona Atlas 需要先用一个范围明确的本地原型，验证两件事能
 
 - `docs/product.md`、`docs/project-decisions.md`：保留已经批准的历史决定，新增待审的 `PD-004`，把跨版本原则改为最终回答同时交付正文和依据关系，不再要求回答后依据匹配。
 - `docs/versions/current/design.md`：在最近批准版本上局部调整上下文和最终回答行为，删除回答后依据匹配模型调用；人物、模式、语料、证据展示和视觉方向不变。
-- `docs/versions/current/implementation.md`、`docs/versions/current/acceptance.md`：删除本地历史材料选择规则和第二次模型调用，改用真实工具消息与单次最终 JSON，并同步流式、Trace 和验收标准。
+- `docs/versions/current/implementation.md`、`docs/versions/current/acceptance.md`：删除本地历史材料选择规则和第二次模型调用，改用真实工具消息与单次最终 JSON；当前返工又明确一次响应只执行一次搜索、根据 `tool_calls` 和 `finish_reason` 判断下一步，并让材料片段只使用一个 `fragment_id`。
 - `docs/versions/current/README.md`、根目录 `README.md`：同步实际阶段、模型设置范围、真实数据发送决定和开发者 Trace，让读者不会把失效草案当成当前候选。
 - `docs/versions/current/development-log.md`：记录相关项目级决定、人工意见造成的阶段返回、各文件受影响的原因和当前处理结果，为后续验收与复盘提供依据。
 
@@ -48,7 +48,7 @@ Persona Atlas 需要先用一个范围明确的本地原型，验证两件事能
 
 原先预计设计批准后直接进入技术方案和实现。实际在技术方案人工审查时反复发现方案过度复杂、行为偏离和表述难懂。最近批准的项目级与设计基线是 `PD-003` 和 `23bc600`；本轮确认回答后的依据匹配也是不必要机制，因此必须同步提出 `PD-004` 并局部修改 `product.md` 和 `design.md`，不能只在技术稿中修补。
 
-`PD-004`、局部产品设计、`implementation.md` 与 `acceptance.md` 已在 commit `aeffa6b` 完成独立复核，均未获得本轮人工批准。真实材料转换质量、真实模型行为、缓存效果、Trace 完整性和实际检索效果只能在实现与验收中验证，当前不得声称产品能力已经通过。
+`PD-004`、局部产品设计、`implementation.md` 与 `acceptance.md` 曾在 commit `aeffa6b` 完成独立复核，但均未获得本轮人工批准；commit `944d503` 记录的后续批准候选又被人工退回。当前返工稿正在重新独立复核。真实材料转换质量、真实模型行为、缓存效果、Trace 完整性和实际检索效果只能在实现与验收中验证，当前不得声称产品能力已经通过。
 
 ## 重要阶段变化
 
