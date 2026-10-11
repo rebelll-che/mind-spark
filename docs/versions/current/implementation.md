@@ -211,9 +211,9 @@ search_corpus(query)
 1. 程序组织系统规则、必要会话、当前消息和当前可用材料，并提供 `search_corpus`。
 2. 每次请求都提供相同的 `search_corpus` 工具定义，不发送 `tool_choice`。由模型决定回答还是搜索。
 3. 流式响应结束后，程序先查看完整的 `tool_calls`，再核对 `finish_reason`：
-   - `tool_calls` 非空时，`finish_reason` 必须是 `tool_calls`，并且只能有一个 `search_corpus` 调用。程序验证唯一的非空 `query`，执行一次搜索，把完整的 assistant 工具调用和 tool 结果追加到同一次上下文，再调用模型。
+   - `tool_calls` 非空时，`finish_reason` 必须是 `tool_calls`，并且只能有一个 `search_corpus` 调用。程序验证参数中只有一个去掉首尾空白后仍非空的字符串 `query`，执行一次搜索，把完整的 assistant 工具调用追加到上下文，再追加一条 tool 结果。tool 结果必须使用该次调用返回的 `tool_call_id`，让模型知道结果对应哪个工具调用，然后程序再调用模型。
    - `tool_calls` 为空时，`finish_reason` 必须是 `stop` 且 `content` 非空。程序把它视为最终候选，按第 9 节解析正文和依据关系。
-4. `tool_calls` 与 `finish_reason` 互相矛盾、一次响应包含多个工具调用、搜索已经关闭后仍调用工具、工具未知、参数不是只有非空 `query` 的 JSON 对象，或结束原因为 `length`、`content_filter`、`insufficient_system_resource`、`aborted` 时，本次运行失败，不执行越界工具，也不保存临时回答。
+4. `tool_calls` 与 `finish_reason` 互相矛盾、一次响应包含多个工具调用、搜索已经关闭后仍调用工具、工具未知、参数不是只有非空字符串 `query` 的 JSON 对象、缺少或无法正确带回 `tool_call_id`，或结束原因为 `length`、`content_filter`、`insufficient_system_resource`、`aborted` 时，本次运行失败，不执行越界工具，也不保存临时回答。
 
 不发送 `tool_choice` 不是额外兼容层。DeepSeek Chat Completions 说明：请求带有工具而省略该参数时默认由模型自行选择；DeepSeek 的 V4 Agent 接入说明又明确提醒思考模式不要发送该参数。本产品本来就不需要强迫模型调用或禁用工具，因此直接省略最简单，也避免依赖互相矛盾的供应商说明。
 
@@ -227,7 +227,7 @@ search_corpus(query)
 
 DeepSeek 把模型输出放在 `content`，把供应商返回但不应展示给普通用户的推理文字放在 `reasoning_content`，并用 `finish_reason` 说明本次响应为什么结束。程序分别累积 `reasoning_content`、`content` 和 `tool_calls`：
 
-- `reasoning_content` 只进入开发者 Trace，不进入普通界面。
+- `reasoning_content` 不进入普通界面；程序把它保存到开发者 Trace，并在后续请求需要时随原 assistant 消息带回模型。
 - `content` 按第 9 节的 JSON 结构逐步解析。程序只把已经解码出的 `answer` 显示在“正在生成”的临时回答位置，原始 JSON、字段名和 `evidence` 不进入普通界面。
 - 流结束后按照第 7.1 节检查完整的 `tool_calls` 与 `finish_reason`。存在合法工具调用时，临时 `content` 被清除，界面转为“正在查找材料”，然后继续 Agent 循环；不存在工具调用且以 `stop` 正常结束时，才把 `content` 当作最终候选。
 - 最终候选通过第 9 节的确定性检查后才保存为正式回答。流式文字在此之前始终是临时内容。
@@ -372,7 +372,7 @@ Trace 按实际发生顺序记录请求、模型返回字段、工具调用、�
 本方案只依赖下面几项供应商公开行为：
 
 - [DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)：流式字段、`finish_reason`、工具调用、JSON 输出和 token 统计；
-- [DeepSeek V4 Agent 接入说明](https://api-docs.deepseek.com/quick_start/agent_integrations/oh_my_pi/)：思考模式下不要发送 `tool_choice`，并保留工具轮的 `reasoning_content` 和非空 `content`；
+- [DeepSeek V4 Agent 接入说明](https://api-docs.deepseek.com/quick_start/agent_integrations/oh_my_pi/)：思考模式下不要发送 `tool_choice`，并保留工具轮的 `reasoning_content` 和非 `null` 的 `content`；`content` 允许是空字符串；
 - [DeepSeek Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/)：带工具时后续请求需要完整带回 `reasoning_content`；
 - [DeepSeek Tool Calls](https://api-docs.deepseek.com/guides/tool_calls/)：模型返回工具名和 JSON 参数，程序必须验证后再执行；
 - [DeepSeek Context Caching](https://api-docs.deepseek.com/guides/kv_cache/)：缓存自动启用，只对相同前缀生效；
