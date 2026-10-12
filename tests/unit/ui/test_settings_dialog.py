@@ -1,0 +1,85 @@
+from pathlib import Path
+
+from persona_atlas.llm.configuration import ModelConnectionManager
+from persona_atlas.llm.credentials import ApiKeyStore
+from persona_atlas.paths import resolve_app_paths
+from persona_atlas.storage.conversations import ConversationStore
+from persona_atlas.storage.database import initialize_user_database
+from persona_atlas.ui.settings_dialog import SettingsDialog
+
+
+class FakeBackend:
+    def __init__(self) -> None:
+        self.values: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service: str, username: str) -> str | None:
+        return self.values.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        self.values[(service, username)] = password
+
+    def delete_password(self, service: str, username: str) -> None:
+        self.values.pop((service, username), None)
+
+
+def make_dialog(tmp_path: Path, qtbot):
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    manager = ModelConnectionManager(store, ApiKeyStore(FakeBackend()))
+    dialog = SettingsDialog(store, manager)
+    qtbot.addWidget(dialog)
+    return dialog, store, manager
+
+
+def test_settings_dialog_saves_only_approved_connection_fields(tmp_path: Path, qtbot) -> None:
+    dialog, store, manager = make_dialog(tmp_path, qtbot)
+    dialog.api_key_edit.setText("secret-key")
+    dialog.reasoning_combo.setCurrentText("low")
+    dialog.enabled_checkbox.setChecked(True)
+
+    dialog.save_button.click()
+
+    saved = store.load_model_settings().settings
+    assert saved.provider == "deepseek"
+    assert saved.base_url == "https://api.deepseek.com"
+    assert saved.model == "deepseek-flash"
+    assert saved.reasoning_effort == "low"
+    assert saved.enabled
+    assert manager.load_api_key() == "secret-key"
+    assert "已保存" in dialog.key_status.text()
+    assert not hasattr(dialog, "temperature_edit")
+    dialog.close()
+
+
+def test_invalid_non_https_address_is_shown_as_plain_error(tmp_path: Path, qtbot) -> None:
+    dialog, store, _manager = make_dialog(tmp_path, qtbot)
+    dialog.base_url_edit.setText("http://example.com")
+
+    dialog.save_button.click()
+
+    assert "HTTPS" in dialog.feedback_label.text()
+    assert store.load_model_settings().settings.base_url == "https://api.deepseek.com"
+    dialog.close()
+
+
+class SuccessfulClient:
+    def test_connection(self) -> bool:
+        return True
+
+
+def test_connection_test_marks_current_settings_ready_on_ui_thread(
+    tmp_path: Path,
+    qtbot,
+) -> None:
+    dialog, store, manager = make_dialog(tmp_path, qtbot)
+    dialog._client_factory = lambda _settings, _key: SuccessfulClient()
+    dialog.api_key_edit.setText("secret-key")
+    dialog.enabled_checkbox.setChecked(True)
+
+    dialog.test_button.click()
+    qtbot.waitUntil(lambda: dialog._thread is None)
+
+    assert manager.is_ready()
+    assert "连接成功" in dialog.feedback_label.text()
+    dialog.close()

@@ -1,14 +1,585 @@
 """The main Persona Atlas desktop window."""
 
-from PySide6.QtWidgets import QMainWindow, QWidget
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Mapping
+
+from PySide6.QtCore import QThread, Qt, QUrl, Slot
+from PySide6.QtGui import QAction, QDesktopServices
+from PySide6.QtWidgets import (
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from persona_atlas.paths import AppPaths, resolve_app_paths
+from persona_atlas.agent.context import ConversationSummary
+from persona_atlas.agent.turn import AgentTurnResult
+from persona_atlas.llm.configuration import ModelConnectionManager
+from persona_atlas.llm.credentials import ApiKeyStore
+from persona_atlas.storage.conversations import Conversation, ConversationStore
+from persona_atlas.ui.messages import (
+    AssistantMessage,
+    RunStateMessage,
+    TraceDialog,
+    UserMessage,
+)
+from persona_atlas.ui.settings_dialog import SettingsDialog
+from persona_atlas.ui.style import APP_STYLE
+from persona_atlas.ui.worker import AgentWorker
+
+
+class SourceReaderDialog(QDialog):
+    """Show a saved material snapshot or its local Markdown source."""
+
+    def __init__(
+        self,
+        paths: AppPaths,
+        fragment: Mapping[str, Any],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(str(fragment.get("title") or "材料上下文"))
+        self.resize(760, 620)
+        layout = QVBoxLayout(self)
+        title = QLabel(str(fragment.get("title") or "未命名材料"), self)
+        title.setObjectName("identityName")
+        layout.addWidget(title)
+
+        metadata_parts = [
+            "、".join(str(item) for item in fragment.get("authors") or () if item),
+            str(fragment.get("edition") or ""),
+        ]
+        metadata = QLabel(" · ".join(item for item in metadata_parts if item), self)
+        metadata.setObjectName("subtleLabel")
+        layout.addWidget(metadata)
+
+        content = str(fragment.get("text") or "")
+        work_path = fragment.get("work_path")
+        if isinstance(work_path, str) and work_path:
+            candidate = (paths.corpus / Path(work_path)).resolve()
+            corpus_root = paths.corpus.resolve()
+            if candidate.is_relative_to(corpus_root) and candidate.is_file():
+                content = candidate.read_text(encoding="utf-8")
+        viewer = QTextEdit(self)
+        viewer.setReadOnly(True)
+        viewer.setPlainText(content)
+        layout.addWidget(viewer)
+        excerpt = str(fragment.get("text") or "").strip()
+        if excerpt:
+            cursor = viewer.document().find(excerpt[:80])
+            if not cursor.isNull():
+                viewer.setTextCursor(cursor)
+                viewer.ensureCursorVisible()
+
+        source_file = fragment.get("source_file")
+        if isinstance(source_file, str) and source_file:
+            source_path = (paths.corpus / Path(source_file)).resolve()
+            corpus_root = paths.corpus.resolve()
+            if source_path.is_relative_to(corpus_root):
+                source_label = QLabel(f"原文件：{source_file}", self)
+                source_label.setObjectName("subtleLabel")
+                layout.addWidget(source_label)
+                if source_path.exists():
+                    open_location = QPushButton("打开原文件位置", self)
+                    open_location.clicked.connect(
+                        lambda _checked=False, value=source_path: QDesktopServices.openUrl(
+                            QUrl.fromLocalFile(str(value.parent))
+                        )
+                    )
+                    layout.addWidget(open_location, alignment=Qt.AlignmentFlag.AlignLeft)
 
 
 class MainWindow(QMainWindow):
-    """Top-level application window."""
+    """Top-level application window and owner of the UI-thread store."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        paths: AppPaths | None = None,
+        store: ConversationStore | None = None,
+        *,
+        connection_manager: ModelConnectionManager | None = None,
+        worker_factory=AgentWorker,
+    ) -> None:
         super().__init__()
+        self.paths = paths or resolve_app_paths()
+        self.store = store or ConversationStore(self.paths.user_db)
+        self.connection_manager = connection_manager or ModelConnectionManager(
+            self.store, ApiKeyStore()
+        )
+        self._worker_factory = worker_factory
+        self.current_conversation_id: str | None = None
+        self._readers: list[SourceReaderDialog] = []
+        self._dialogs: list[QDialog] = []
+        self._worker: AgentWorker | None = None
+        self._worker_thread: QThread | None = None
+        self._temporary_answer: AssistantMessage | None = None
+        self.active_run_id: str | None = None
+        self.developer_mode = False
+        self._store_closed = False
+
         self.setWindowTitle("Persona Atlas")
         self.setMinimumSize(900, 600)
         self.resize(1200, 800)
-        self.setCentralWidget(QWidget(self))
+        self.setStyleSheet(APP_STYLE)
+        self._build_interface()
+        self._build_menu()
+        self.reload_conversations()
+
+    def _build_menu(self) -> None:
+        developer_menu = self.menuBar().addMenu("开发者")
+        action = QAction("显示 Agent 运行过程", self)
+        action.setCheckable(True)
+        action.toggled.connect(self._set_developer_mode)
+        developer_menu.addAction(action)
+        self.developer_action = action
+
+    def _set_developer_mode(self, enabled: bool) -> None:
+        self.developer_mode = enabled
+        self.render_conversation()
+
+    def _build_interface(self) -> None:
+        root = QWidget(self)
+        root.setObjectName("appRoot")
+        root_layout = QHBoxLayout(root)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+        self.setCentralWidget(root)
+
+        sidebar = QFrame(root)
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(250)
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(18, 20, 18, 16)
+        brand = QLabel("Persona Atlas", sidebar)
+        brand.setObjectName("brand")
+        sidebar_layout.addWidget(brand)
+        self.new_conversation_button = QPushButton("＋ 新对话", sidebar)
+        self.new_conversation_button.setObjectName("newConversationButton")
+        self.new_conversation_button.clicked.connect(self.create_conversation)
+        sidebar_layout.addWidget(self.new_conversation_button)
+        recent = QLabel("最近对话", sidebar)
+        recent.setObjectName("subtleLabel")
+        sidebar_layout.addWidget(recent)
+        self.conversation_list = QListWidget(sidebar)
+        self.conversation_list.setObjectName("conversationList")
+        self.conversation_list.currentItemChanged.connect(self._select_item)
+        sidebar_layout.addWidget(self.conversation_list, 1)
+        self.settings_button = QPushButton("设置", sidebar)
+        self.settings_button.setObjectName("settingsButton")
+        self.settings_button.clicked.connect(self.open_settings)
+        sidebar_layout.addWidget(self.settings_button)
+        self.delete_conversation_button = QPushButton("删除当前对话", sidebar)
+        self.delete_conversation_button.setObjectName("deleteConversationButton")
+        self.delete_conversation_button.clicked.connect(self.delete_current_conversation)
+        sidebar_layout.addWidget(self.delete_conversation_button)
+        root_layout.addWidget(sidebar)
+
+        main = QWidget(root)
+        main_layout = QVBoxLayout(main)
+        main_layout.setContentsMargins(42, 24, 42, 26)
+        main_layout.setSpacing(14)
+        root_layout.addWidget(main, 1)
+
+        identity = QHBoxLayout()
+        avatar = QLabel("M", main)
+        avatar.setObjectName("avatar")
+        avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        avatar.setFixedSize(40, 40)
+        identity.addWidget(avatar)
+        identity_text = QVBoxLayout()
+        self.identity_label = QLabel("卡尔·马克思", main)
+        self.identity_label.setObjectName("identityName")
+        self.identity_note = QLabel("基于已审材料构建的 AI 思想模型", main)
+        self.identity_note.setObjectName("identityNote")
+        identity_text.addWidget(self.identity_label)
+        identity_text.addWidget(self.identity_note)
+        identity.addLayout(identity_text)
+        identity.addStretch(1)
+        corpus_status = QLabel("本地材料库", main)
+        corpus_status.setObjectName("subtleLabel")
+        identity.addWidget(corpus_status)
+        main_layout.addLayout(identity)
+
+        self.message_scroll = QScrollArea(main)
+        self.message_scroll.setObjectName("messageScroll")
+        self.message_scroll.setWidgetResizable(True)
+        self.message_container = QWidget(self.message_scroll)
+        self.message_layout = QVBoxLayout(self.message_container)
+        self.message_layout.setContentsMargins(0, 10, 10, 10)
+        self.message_layout.setSpacing(16)
+        self.message_layout.addStretch(1)
+        self.message_scroll.setWidget(self.message_container)
+        main_layout.addWidget(self.message_scroll, 1)
+
+        self.run_status = QLabel("", main)
+        self.run_status.setObjectName("subtleLabel")
+        main_layout.addWidget(self.run_status)
+        self.composer = QTextEdit(main)
+        self.composer.setObjectName("composer")
+        self.composer.setPlaceholderText("输入想和马克思讨论的问题……")
+        self.composer.setFixedHeight(96)
+        main_layout.addWidget(self.composer)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        self.cancel_button = QPushButton("停止", main)
+        self.cancel_button.setObjectName("cancelButton")
+        self.cancel_button.hide()
+        self.cancel_button.clicked.connect(self.cancel_active_run)
+        actions.addWidget(self.cancel_button)
+        self.send_button = QPushButton("发送", main)
+        self.send_button.setObjectName("sendButton")
+        self.send_button.clicked.connect(self.send_message)
+        actions.addWidget(self.send_button)
+        main_layout.addLayout(actions)
+
+    def create_conversation(self) -> Conversation:
+        conversation = self.store.create_conversation()
+        self.reload_conversations(select_id=conversation.id)
+        return conversation
+
+    def reload_conversations(self, *, select_id: str | None = None) -> None:
+        target_id = select_id or self.current_conversation_id
+        self.conversation_list.blockSignals(True)
+        self.conversation_list.clear()
+        target_item: QListWidgetItem | None = None
+        for conversation in self.store.list_conversations():
+            item = QListWidgetItem(conversation.title)
+            item.setData(Qt.ItemDataRole.UserRole, conversation.id)
+            self.conversation_list.addItem(item)
+            if conversation.id == target_id:
+                target_item = item
+        self.conversation_list.blockSignals(False)
+        if target_item is not None:
+            self.conversation_list.setCurrentItem(target_item)
+            self.current_conversation_id = target_id
+        elif self.conversation_list.count():
+            self.conversation_list.setCurrentRow(0)
+        else:
+            self.current_conversation_id = None
+        self.render_conversation()
+
+    def _select_item(
+        self,
+        current: QListWidgetItem | None,
+        _previous: QListWidgetItem | None,
+    ) -> None:
+        self.current_conversation_id = (
+            str(current.data(Qt.ItemDataRole.UserRole)) if current is not None else None
+        )
+        self.render_conversation()
+
+    def _clear_messages(self) -> None:
+        while self.message_layout.count():
+            item = self.message_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+    @staticmethod
+    def _evidence_for_display(claims) -> tuple[dict[str, Any], ...]:
+        return tuple(
+            {
+                "claim_text": claim.claim_text,
+                "kind": claim.kind,
+                "fragments": tuple(fragment.snapshot for fragment in claim.fragments),
+            }
+            for claim in claims
+        )
+
+    def render_conversation(self) -> None:
+        if not hasattr(self, "message_layout"):
+            return
+        self._clear_messages()
+        conversation_id = self.current_conversation_id
+        if conversation_id is None:
+            welcome = QLabel("新建对话，开始和马克思讨论。", self.message_container)
+            welcome.setObjectName("subtleLabel")
+            welcome.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.message_layout.addWidget(welcome)
+            self.message_layout.addStretch(1)
+            return
+        messages = self.store.load_messages(conversation_id)
+        by_id = {message.id: message for message in messages}
+        for run in self.store.list_runs(conversation_id):
+            user_message = by_id.get(run.user_message_id)
+            if user_message is not None and user_message.display_text is not None:
+                self.message_layout.addWidget(
+                    UserMessage(user_message.display_text, self.message_container)
+                )
+            if run.status == "completed" and run.final_message_id:
+                final_message = by_id.get(run.final_message_id)
+                if final_message is not None and final_message.display_text is not None:
+                    claims = self.store.load_evidence(final_message.id)
+                    self.message_layout.addWidget(
+                        AssistantMessage(
+                            final_message.display_text,
+                            self._evidence_for_display(claims),
+                            on_open_reader=self.open_reader,
+                            on_open_trace=(
+                                (lambda _checked=False, value=run.id: self.open_trace(value))
+                                if self.developer_mode
+                                else None
+                            ),
+                            parent=self.message_container,
+                        )
+                    )
+            elif run.status in {"failed", "cancelled"}:
+                status = "已取消" if run.status == "cancelled" else "失败"
+                detail = (
+                    "本次回答已取消，可以重新发送问题。"
+                    if run.status == "cancelled"
+                    else (run.error or "回答没有完成，可以重试。")
+                )
+                retry_text = user_message.display_text if user_message else ""
+                self.message_layout.addWidget(
+                    RunStateMessage(
+                        status,
+                        detail,
+                        on_retry=(
+                            (lambda _checked=False, value=retry_text: self.send_message(value))
+                            if retry_text
+                            else None
+                        ),
+                        on_open_trace=(
+                            (lambda _checked=False, value=run.id: self.open_trace(value))
+                            if self.developer_mode
+                            else None
+                        ),
+                        parent=self.message_container,
+                    )
+                )
+        self.message_layout.addStretch(1)
+        self._scroll_to_bottom()
+
+    def _scroll_to_bottom(self) -> None:
+        bar = self.message_scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def _append_temporary_answer(self) -> None:
+        self._temporary_answer = AssistantMessage(
+            "",
+            temporary=True,
+            parent=self.message_container,
+        )
+        position = max(0, self.message_layout.count() - 1)
+        self.message_layout.insertWidget(position, self._temporary_answer)
+
+    def send_message(self, text: str | None = None) -> None:
+        if self.active_run_id is not None:
+            return
+        content = (text if isinstance(text, str) else self.composer.toPlainText()).strip()
+        if not content:
+            return
+        try:
+            ready = self.connection_manager.is_ready()
+        except Exception:
+            ready = False
+        if not ready:
+            self.run_status.setText("请先在设置中保存并测试模型连接。")
+            self.open_settings()
+            return
+        try:
+            api_key = self.connection_manager.load_api_key()
+        except Exception:
+            api_key = None
+        if not api_key:
+            self.run_status.setText("没有可用的 API Key，请检查设置。")
+            self.open_settings()
+            return
+
+        if self.current_conversation_id is None:
+            self.create_conversation()
+        conversation_id = self.current_conversation_id
+        if conversation_id is None:
+            return
+        history = self.store.load_messages(conversation_id)
+        stored_summary = self.store.load_summary(conversation_id)
+        summary = (
+            ConversationSummary(stored_summary.content, stored_summary.through_sequence)
+            if stored_summary is not None
+            else None
+        )
+        started = self.store.start_run(conversation_id, content)
+        self.active_run_id = started.run_id
+        self.composer.clear()
+        self.reload_conversations(select_id=conversation_id)
+        self._append_temporary_answer()
+        self.run_status.setText("处理中")
+        self.send_button.setEnabled(False)
+        self.cancel_button.show()
+
+        settings = self.store.load_model_settings().settings
+        worker = self._worker_factory(
+            self.paths,
+            settings,
+            api_key,
+            history,
+            {"role": "user", "content": content},
+            summary,
+        )
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.status_changed.connect(self.run_status.setText)
+        worker.answer_delta.connect(self._on_answer_delta)
+        worker.answer_reset.connect(self._on_answer_reset)
+        worker.succeeded.connect(self._run_succeeded)
+        worker.failed.connect(self._run_failed)
+        worker.cancelled.connect(self._run_cancelled)
+        worker.finished.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(self._worker_finished)
+        self._worker = worker
+        self._worker_thread = thread
+        thread.start()
+
+    @Slot(str)
+    def _on_answer_delta(self, text: str) -> None:
+        if self._temporary_answer is not None:
+            self._temporary_answer.append_text(text)
+            self._scroll_to_bottom()
+
+    @Slot()
+    def _on_answer_reset(self) -> None:
+        if self._temporary_answer is not None:
+            self._temporary_answer.reset_text()
+
+    def _save_summary_update(self, summary: ConversationSummary | None) -> None:
+        if summary is not None and self.current_conversation_id is not None:
+            self.store.save_summary(
+                self.current_conversation_id,
+                summary.content,
+                summary.through_sequence,
+            )
+
+    @Slot(object)
+    def _run_succeeded(self, result: AgentTurnResult) -> None:
+        run_id = self.active_run_id
+        if run_id is None:
+            return
+        self.store.complete_run(
+            run_id,
+            result.api_messages,
+            result.response,
+            result.trace,
+            message_metadata=result.message_metadata,
+        )
+        self._save_summary_update(result.summary_update)
+        self._finish_run_ui("已完成")
+
+    @Slot(str, object, object)
+    def _run_failed(self, message: str, trace, summary_update) -> None:
+        run_id = self.active_run_id
+        if run_id is None:
+            return
+        self.store.fail_run(run_id, "failed", message, trace)
+        self._save_summary_update(summary_update)
+        self._finish_run_ui("失败")
+
+    @Slot(object, object)
+    def _run_cancelled(self, trace, summary_update) -> None:
+        run_id = self.active_run_id
+        if run_id is None:
+            return
+        self.store.fail_run(run_id, "cancelled", None, trace)
+        self._save_summary_update(summary_update)
+        self._finish_run_ui("已取消")
+
+    def _finish_run_ui(self, status: str) -> None:
+        self.active_run_id = None
+        self._temporary_answer = None
+        self.run_status.setText(status)
+        self.send_button.setEnabled(True)
+        self.cancel_button.hide()
+        self.reload_conversations(select_id=self.current_conversation_id)
+
+    def _worker_finished(self) -> None:
+        thread = self._worker_thread
+        self._worker_thread = None
+        self._worker = None
+        if thread is not None:
+            thread.deleteLater()
+
+    def cancel_active_run(self) -> None:
+        if self._worker is not None:
+            self.run_status.setText("正在取消……")
+            self._worker.cancel()
+
+    def open_trace(self, run_id: str) -> TraceDialog:
+        dialog = TraceDialog(self.store.load_trace(run_id), self)
+        self._dialogs.append(dialog)
+        dialog.finished.connect(lambda _value, item=dialog: self._forget_dialog(item))
+        dialog.show()
+        return dialog
+
+    def open_settings(self) -> SettingsDialog:
+        dialog = SettingsDialog(self.store, self.connection_manager, self)
+        self._dialogs.append(dialog)
+        dialog.finished.connect(lambda _value, item=dialog: self._forget_dialog(item))
+        dialog.show()
+        return dialog
+
+    def _forget_dialog(self, dialog: QDialog) -> None:
+        if dialog in self._dialogs:
+            self._dialogs.remove(dialog)
+
+    def delete_current_conversation(self) -> None:
+        conversation_id = self.current_conversation_id
+        if conversation_id is None or self.active_run_id is not None:
+            return
+        conversation = self.store.get_conversation(conversation_id)
+        if conversation is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "删除对话",
+            f"确定删除“{conversation.title}”吗？这会同时删除回答、依据和运行过程。",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.store.delete_conversation(conversation_id)
+        self.current_conversation_id = None
+        self.reload_conversations()
+
+    def open_reader(self, fragment: Mapping[str, Any]) -> SourceReaderDialog:
+        reader = SourceReaderDialog(self.paths, fragment, self)
+        self._readers.append(reader)
+        reader.finished.connect(lambda _result, value=reader: self._forget_reader(value))
+        reader.show()
+        return reader
+
+    def _forget_reader(self, reader: SourceReaderDialog) -> None:
+        if reader in self._readers:
+            self._readers.remove(reader)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self._worker is not None:
+            self._worker.cancel()
+        if self._worker_thread is not None and self._worker_thread.isRunning():
+            self._worker_thread.quit()
+            if not self._worker_thread.wait(5000):
+                self.run_status.setText("正在取消回答，请稍候再关闭。")
+                event.ignore()
+                return
+        if self.active_run_id is not None:
+            try:
+                self.store.fail_run(self.active_run_id, "cancelled", None, ())
+            except (KeyError, ValueError):
+                pass
+            self.active_run_id = None
+        if not self._store_closed:
+            self.store.close()
+            self._store_closed = True
+        super().closeEvent(event)

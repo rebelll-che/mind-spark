@@ -1,0 +1,149 @@
+"""Evidence cards shown below a completed answer."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QFrame,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+_KIND_LABELS = {
+    "direct": "材料直接表达",
+    "synthesis": "综合多份材料",
+    "inference": "依据思想框架推演",
+}
+
+
+def _location(fragment: Mapping[str, Any]) -> str:
+    parts: list[str] = []
+    headings = fragment.get("heading_path") or ()
+    if isinstance(headings, Sequence) and not isinstance(headings, (str, bytes)):
+        parts.extend(str(item) for item in headings if item)
+    page_start = fragment.get("page_start")
+    page_end = fragment.get("page_end")
+    if page_start is not None:
+        pages = f"第 {page_start} 页"
+        if page_end not in (None, page_start):
+            pages = f"第 {page_start}–{page_end} 页"
+        parts.append(pages)
+    paragraph_start = fragment.get("paragraph_start")
+    paragraph_end = fragment.get("paragraph_end")
+    if paragraph_start is not None:
+        paragraphs = f"第 {paragraph_start} 段"
+        if paragraph_end not in (None, paragraph_start):
+            paragraphs = f"第 {paragraph_start}–{paragraph_end} 段"
+        parts.append(paragraphs)
+    return " · ".join(parts)
+
+
+def _people(fragment: Mapping[str, Any]) -> str:
+    people = [str(item) for item in fragment.get("authors") or () if item]
+    for contributor in fragment.get("contributors") or ():
+        if not isinstance(contributor, Mapping):
+            continue
+        name = contributor.get("name")
+        role = contributor.get("role")
+        if name:
+            people.append(f"{name}（{role}）" if role else str(name))
+    return "、".join(people)
+
+
+class EvidencePanel(QWidget):
+    """A small expandable list of material used by one answer."""
+
+    def __init__(
+        self,
+        claims: Sequence[Mapping[str, Any]],
+        *,
+        on_open_reader: Callable[[dict[str, Any]], object] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.reader_buttons: list[QPushButton] = []
+        self._on_open_reader = on_open_reader
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 6, 0, 0)
+        layout.setSpacing(6)
+        self.cards = QWidget(self)
+        cards_layout = QVBoxLayout(self.cards)
+        cards_layout.setContentsMargins(0, 0, 0, 0)
+        cards_layout.setSpacing(8)
+
+        if not claims:
+            self.toggle_button = None
+            self.cards.hide()
+            return
+
+        material_count = sum(len(claim.get("fragments") or ()) for claim in claims)
+        self.toggle_button = QPushButton(f"查看依据 · {material_count} 条", self)
+        self.toggle_button.setObjectName("evidenceToggle")
+        self.toggle_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_button.clicked.connect(self._toggle_cards)
+        layout.addWidget(self.toggle_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self.cards)
+
+        for claim in claims:
+            claim_text = str(claim.get("claim_text") or "")
+            kind = _KIND_LABELS.get(str(claim.get("kind") or ""), "材料依据")
+            for raw_fragment in claim.get("fragments") or ():
+                if not isinstance(raw_fragment, Mapping):
+                    continue
+                fragment = dict(raw_fragment)
+                card = QFrame(self.cards)
+                card.setObjectName("evidenceCard")
+                card_layout = QVBoxLayout(card)
+                card_layout.setSpacing(4)
+                heading = QLabel(f"{kind} · {fragment.get('title', '未命名材料')}", card)
+                heading.setObjectName("evidenceHeading")
+                heading.setWordWrap(True)
+                card_layout.addWidget(heading)
+
+                metadata = " · ".join(
+                    item
+                    for item in (
+                        _people(fragment),
+                        str(fragment.get("edition") or ""),
+                        _location(fragment),
+                    )
+                    if item
+                )
+                if metadata:
+                    label = QLabel(metadata, card)
+                    label.setObjectName("evidenceMetadata")
+                    label.setWordWrap(True)
+                    card_layout.addWidget(label)
+                if claim_text:
+                    claim_label = QLabel(f"支持：{claim_text}", card)
+                    claim_label.setWordWrap(True)
+                    card_layout.addWidget(claim_label)
+                excerpt = QLabel(str(fragment.get("text") or ""), card)
+                excerpt.setObjectName("evidenceExcerpt")
+                excerpt.setWordWrap(True)
+                excerpt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                card_layout.addWidget(excerpt)
+
+                reader_button = QPushButton("查看完整上下文", card)
+                reader_button.setObjectName("readerButton")
+                reader_button.clicked.connect(
+                    lambda _checked=False, value=fragment: self._open_reader(value)
+                )
+                card_layout.addWidget(reader_button, alignment=Qt.AlignmentFlag.AlignLeft)
+                self.reader_buttons.append(reader_button)
+                cards_layout.addWidget(card)
+        self.cards.hide()
+
+    def _toggle_cards(self) -> None:
+        self.cards.setVisible(self.cards.isHidden())
+
+    def _open_reader(self, fragment: dict[str, Any]) -> None:
+        if self._on_open_reader is not None:
+            self._on_open_reader(fragment)

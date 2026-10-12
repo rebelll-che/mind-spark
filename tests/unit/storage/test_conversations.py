@@ -228,3 +228,31 @@ def test_model_settings_keep_only_current_connection_and_test_signature(
     assert loaded.settings == changed
     assert not loaded.connection_tested
     store.close()
+
+
+def test_conversations_are_listed_by_recent_activity(tmp_path: Path) -> None:
+    store = create_store(tmp_path)
+    first = store.create_conversation("第一段")
+    second = store.create_conversation("第二段")
+    store.start_run(first.id, "更新第一段")
+
+    listed = store.list_conversations()
+
+    assert {item.id for item in listed} == {first.id, second.id}
+    assert listed[0].id == first.id
+    store.close()
+
+
+def test_runs_are_listed_in_conversation_order(tmp_path: Path) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+    first = store.start_run(conversation.id, "第一问")
+    store.fail_run(first.run_id, "failed", "网络失败", ())
+    second = store.start_run(conversation.id, "第二问")
+    store.fail_run(second.run_id, "cancelled", None, ())
+
+    runs = store.list_runs(conversation.id)
+
+    assert [run.id for run in runs] == [first.run_id, second.run_id]
+    assert [run.status for run in runs] == ["failed", "cancelled"]
+    store.close()

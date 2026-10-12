@@ -164,6 +164,46 @@ def test_search_result_is_returned_to_model_and_can_support_final_answer() -> No
     assert result.response.evidence[0].fragments == (material,)
 
 
+def test_runner_reports_search_and_generation_states() -> None:
+    material = fragment()
+    client = FakeClient(
+        [
+            tool_response(),
+            [
+                final_delta(
+                    "劳动的对象是人的类生活的对象化。",
+                    [
+                        {
+                            "claim_text": "劳动的对象是人的类生活的对象化",
+                            "type": "direct",
+                            "fragment_ids": [material.fragment_id],
+                        }
+                    ],
+                )
+            ],
+        ]
+    )
+    statuses: list[str] = []
+    runner = AgentRunner(
+        client,
+        FakeSearch(
+            [
+                SearchResponse(
+                    query="异化劳动",
+                    fragments=(material,),
+                    searches_remaining=2,
+                    search_closed=False,
+                )
+            ]
+        ),
+        on_status=statuses.append,
+    )
+
+    runner.run([{"role": "user", "content": "解释异化劳动"}])
+
+    assert statuses == ["正在查找材料", "正在生成"]
+
+
 def test_visible_history_material_can_be_used_without_new_search() -> None:
     material = fragment()
     evidence = [

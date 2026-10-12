@@ -1,0 +1,61 @@
+from persona_atlas.agent.runner import TraceEvent
+from persona_atlas.ui.messages import AssistantMessage, RunStateMessage, TraceDialog
+
+
+def test_assistant_message_shows_answer_and_folded_evidence_without_ids(qtbot) -> None:
+    opened: list[dict[str, object]] = []
+    message = AssistantMessage(
+        "人的活动会在异化劳动中与自己相分离。",
+        (
+            {
+                "claim_text": "人的活动会在异化劳动中与自己相分离",
+                "kind": "direct",
+                "fragments": (
+                    {
+                        "fragment_id": "frag_1234567890abcdef",
+                        "title": "1844年经济学哲学手稿",
+                        "text": "人的活动成为异己的活动。",
+                    },
+                ),
+            },
+        ),
+        on_open_reader=opened.append,
+        on_open_trace=lambda: None,
+    )
+    qtbot.addWidget(message)
+
+    assert "人的活动会在异化劳动中与自己相分离" in message.answer_label.text()
+    assert message.evidence_panel.cards.isHidden()
+    assert "frag_1234567890abcdef" not in message.visible_text()
+    assert message.trace_button.text() == "查看运行过程"
+
+
+def test_run_state_message_explains_retry_and_trace(qtbot) -> None:
+    retried: list[bool] = []
+    message = RunStateMessage(
+        "失败",
+        "连接在线模型失败，可以重试。",
+        on_retry=lambda: retried.append(True),
+        on_open_trace=lambda: None,
+    )
+    qtbot.addWidget(message)
+
+    message.retry_button.click()
+    assert retried == [True]
+    assert message.trace_button is not None
+
+
+def test_trace_dialog_renders_ordered_events_for_developers(qtbot) -> None:
+    dialog = TraceDialog(
+        (
+            TraceEvent(0, "model_request", 0, {"model": "deepseek-flash"}),
+            TraceEvent(1, "tool_result", 32, {"query": "异化劳动"}),
+        )
+    )
+    qtbot.addWidget(dialog)
+
+    text = dialog.viewer.toPlainText()
+    assert "1. model_request" in text
+    assert "2. tool_result" in text
+    assert "32 ms" in text
+    assert text.index("model_request") < text.index("tool_result")

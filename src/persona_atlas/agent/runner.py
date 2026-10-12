@@ -138,6 +138,7 @@ class AgentRunner:
         *,
         on_answer_delta: Callable[[str], None] | None = None,
         on_answer_reset: Callable[[], None] | None = None,
+        on_status: Callable[[str], None] | None = None,
         is_cancelled: Callable[[], bool] | None = None,
         clock: Callable[[], float] = monotonic,
         max_run_seconds: float = 600.0,
@@ -146,6 +147,7 @@ class AgentRunner:
         self._search = search
         self._on_answer_delta = on_answer_delta or (lambda _value: None)
         self._on_answer_reset = on_answer_reset or (lambda: None)
+        self._on_status = on_status or (lambda _value: None)
         self._is_cancelled = is_cancelled or (lambda: False)
         self._clock = clock
         self._max_run_seconds = max_run_seconds
@@ -196,6 +198,7 @@ class AgentRunner:
         response_id: str | None = None
         model: str | None = None
         usage: TokenUsage | None = None
+        generation_announced = False
 
         def complete_response() -> _CompleteModelResponse:
             return _CompleteModelResponse(
@@ -244,6 +247,9 @@ class AgentRunner:
                         try:
                             visible = decoder.feed(delta.content)
                             if visible:
+                                if not generation_announced:
+                                    self._on_status("正在生成")
+                                    generation_announced = True
                                 self._on_answer_delta(visible)
                         except FinalResponseError as error:
                             stream_error = error
@@ -363,6 +369,7 @@ class AgentRunner:
                     query = self._query(call)
                 except ValueError as error:
                     raise self._fail(str(error)) from error
+                self._on_status("正在查找材料")
                 try:
                     search_result = self._search.search(query)
                 except Exception as error:
@@ -419,6 +426,7 @@ class AgentRunner:
             try:
                 tail = decoder.finish()
                 if tail:
+                    self._on_status("正在生成")
                     self._on_answer_delta(tail)
                 final_response = parse_final_response(
                     response.content,

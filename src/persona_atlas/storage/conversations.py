@@ -160,6 +160,23 @@ class ConversationStore:
             return None
         return Conversation(row["id"], row["title"], row["created_at"], row["updated_at"])
 
+    def list_conversations(self) -> tuple[Conversation, ...]:
+        rows = self._connection.execute(
+            """
+            SELECT conversations.*
+            FROM conversations
+            LEFT JOIN runs ON runs.conversation_id = conversations.id
+            GROUP BY conversations.id
+            ORDER BY conversations.updated_at DESC,
+                     COALESCE(MAX(runs.rowid), 0) DESC,
+                     conversations.rowid DESC
+            """
+        ).fetchall()
+        return tuple(
+            Conversation(row["id"], row["title"], row["created_at"], row["updated_at"])
+            for row in rows
+        )
+
     @staticmethod
     def _title_from_message(content: str) -> str:
         clean = " ".join(content.split())
@@ -393,6 +410,25 @@ class ConversationStore:
             error=row["error"],
             started_at=row["started_at"],
             completed_at=row["completed_at"],
+        )
+
+    def list_runs(self, conversation_id: str) -> tuple[StoredRun, ...]:
+        rows = self._connection.execute(
+            "SELECT * FROM runs WHERE conversation_id = ? ORDER BY started_at, id",
+            (conversation_id,),
+        ).fetchall()
+        return tuple(
+            StoredRun(
+                id=row["id"],
+                conversation_id=row["conversation_id"],
+                user_message_id=row["user_message_id"],
+                final_message_id=row["final_message_id"],
+                status=row["status"],
+                error=row["error"],
+                started_at=row["started_at"],
+                completed_at=row["completed_at"],
+            )
+            for row in rows
         )
 
     def load_trace(self, run_id: str) -> tuple[TraceEvent, ...]:

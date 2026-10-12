@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import sys
+import logging
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
+from persona_atlas.logging_setup import configure_application_logging
 from persona_atlas.paths import AppPaths, resolve_app_paths
+from persona_atlas.storage.conversations import ConversationStore
 from persona_atlas.storage.database import initialize_user_database
 from persona_atlas.ui.main_window import MainWindow
 
@@ -16,14 +19,35 @@ def create_main_window(paths: AppPaths | None = None) -> MainWindow:
 
     resolved_paths = paths or resolve_app_paths()
     initialize_user_database(resolved_paths)
-    return MainWindow()
+    logging.getLogger("persona_atlas").info("local database ready")
+    return MainWindow(resolved_paths, ConversationStore(resolved_paths.user_db))
 
 
 def main() -> int:
     """Start the desktop application."""
 
     application = QApplication(sys.argv)
-    window = create_main_window()
+    paths = resolve_app_paths()
+    logger = configure_application_logging(paths)
+    logger.info("application starting")
+    try:
+        window = create_main_window(paths)
+    except Exception:
+        logger.exception("application startup failed")
+        QMessageBox.critical(
+            None,
+            "Persona Atlas 无法启动",
+            "本地数据初始化失败。请查看应用数据目录中的 logs/app.log。",
+        )
+        return 1
+
+    def log_unhandled_exception(error_type, error, traceback) -> None:
+        logger.error(
+            "unhandled application error",
+            exc_info=(error_type, error, traceback),
+        )
+
+    sys.excepthook = log_unhandled_exception
     window.show()
     return application.exec()
 
