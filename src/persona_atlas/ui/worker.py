@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from threading import Event
+from time import monotonic
 from typing import Any
 
 from PySide6.QtCore import QObject, Signal, Slot
 
 from persona_atlas.agent.context import ContextBuilder, ConversationSummary
-from persona_atlas.agent.runner import AgentRunner
+from persona_atlas.agent.runner import AgentRunner, TraceEvent
 from persona_atlas.agent.turn import AgentTurn, AgentTurnError, AgentTurnResult
 from persona_atlas.llm.client import DeepSeekClient
 from persona_atlas.llm.settings import ModelSettings
@@ -95,6 +96,8 @@ class AgentWorker(QObject):
 
     @Slot()
     def run(self) -> None:
+        started = monotonic()
+        stage = "initialization"
         try:
             if self._cancelled.is_set():
                 self.cancelled.emit((), None)
@@ -109,6 +112,7 @@ class AgentWorker(QObject):
                 on_status=self.status_changed.emit,
                 is_cancelled=self._cancelled.is_set,
             )
+            stage = "execution"
             result: AgentTurnResult = turn.execute(
                 self._history,
                 self._current_user_message,
@@ -128,10 +132,18 @@ class AgentWorker(QObject):
                     error.summary_update,
                 )
         except Exception as error:
+            trace = (
+                TraceEvent(
+                    0,
+                    "worker_error",
+                    int((monotonic() - started) * 1000),
+                    {"stage": stage, "error_type": type(error).__name__},
+                ),
+            )
             if self._cancelled.is_set():
-                self.cancelled.emit((), None)
+                self.cancelled.emit(trace, None)
             else:
-                self.failed.emit(_safe_failure(str(error)), (), None)
+                self.failed.emit(_safe_failure(str(error)), trace, None)
         finally:
             self.finished.emit()
 

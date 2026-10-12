@@ -230,6 +230,42 @@ class ConversationStore:
             )
         return RunStart(run_id, message_id)
 
+    def retry_run(self, run_id: str) -> RunStart:
+        """Start another attempt for a failed question without duplicating it."""
+
+        timestamp = _now()
+        new_run_id = _id("run")
+        with self._connection:
+            original = self._connection.execute(
+                """
+                SELECT conversation_id, user_message_id, status
+                FROM runs WHERE id = ?
+                """,
+                (run_id,),
+            ).fetchone()
+            if original is None:
+                raise KeyError("run does not exist")
+            if original["status"] not in {"failed", "cancelled"}:
+                raise ValueError("only failed or cancelled runs can be retried")
+            self._connection.execute(
+                """
+                INSERT INTO runs (
+                    id, conversation_id, user_message_id, status, started_at
+                ) VALUES (?, ?, ?, 'running', ?)
+                """,
+                (
+                    new_run_id,
+                    original["conversation_id"],
+                    original["user_message_id"],
+                    timestamp,
+                ),
+            )
+            self._connection.execute(
+                "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                (timestamp, original["conversation_id"]),
+            )
+        return RunStart(new_run_id, original["user_message_id"])
+
     def _next_sequence(self, conversation_id: str) -> int:
         row = self._connection.execute(
             "SELECT COALESCE(MAX(sequence), -1) + 1 FROM messages WHERE conversation_id = ?",
@@ -414,7 +450,7 @@ class ConversationStore:
 
     def list_runs(self, conversation_id: str) -> tuple[StoredRun, ...]:
         rows = self._connection.execute(
-            "SELECT * FROM runs WHERE conversation_id = ? ORDER BY started_at, id",
+            "SELECT * FROM runs WHERE conversation_id = ? ORDER BY started_at, rowid",
             (conversation_id,),
         ).fetchall()
         return tuple(
@@ -430,6 +466,23 @@ class ConversationStore:
             )
             for row in rows
         )
+
+    def recover_interrupted_runs(self) -> int:
+        """Turn rows left running by an earlier process into retryable failures."""
+
+        timestamp = _now()
+        with self._connection:
+            cursor = self._connection.execute(
+                """
+                UPDATE runs
+                SET status = 'failed',
+                    error = '应用上次运行时中断，可以重试。',
+                    completed_at = ?
+                WHERE status = 'running'
+                """,
+                (timestamp,),
+            )
+        return cursor.rowcount
 
     def load_trace(self, run_id: str) -> tuple[TraceEvent, ...]:
         rows = self._connection.execute(

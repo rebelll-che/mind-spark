@@ -1,4 +1,5 @@
 from pathlib import Path
+from threading import Event
 
 from persona_atlas.llm.configuration import ModelConnectionManager
 from persona_atlas.llm.credentials import ApiKeyStore
@@ -82,4 +83,35 @@ def test_connection_test_marks_current_settings_ready_on_ui_thread(
 
     assert manager.is_ready()
     assert "连接成功" in dialog.feedback_label.text()
+    dialog.close()
+
+
+def test_connection_fields_are_locked_until_test_finishes(tmp_path: Path, qtbot) -> None:
+    dialog, _store, _manager = make_dialog(tmp_path, qtbot)
+    entered = Event()
+    released = Event()
+
+    class BlockingClient:
+        def test_connection(self) -> bool:
+            entered.set()
+            released.wait(5)
+            return True
+
+    dialog._client_factory = lambda _settings, _key: BlockingClient()
+    dialog.api_key_edit.setText("secret-key")
+    dialog.enabled_checkbox.setChecked(True)
+    dialog.test_button.click()
+    qtbot.waitUntil(entered.is_set)
+
+    assert not dialog.base_url_edit.isEnabled()
+    assert not dialog.api_key_edit.isEnabled()
+    assert not dialog.reasoning_combo.isEnabled()
+    assert not dialog.enabled_checkbox.isEnabled()
+    assert not dialog.save_button.isEnabled()
+    assert not dialog.delete_key_button.isEnabled()
+
+    released.set()
+    qtbot.waitUntil(lambda: dialog._thread is None)
+    assert dialog.base_url_edit.isEnabled()
+    assert dialog.save_button.isEnabled()
     dialog.close()

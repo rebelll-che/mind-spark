@@ -20,7 +20,13 @@ def create_main_window(paths: AppPaths | None = None) -> MainWindow:
     resolved_paths = paths or resolve_app_paths()
     initialize_user_database(resolved_paths)
     logging.getLogger("persona_atlas").info("local database ready")
-    return MainWindow(resolved_paths, ConversationStore(resolved_paths.user_db))
+    store = ConversationStore(resolved_paths.user_db)
+    recovered = store.recover_interrupted_runs()
+    if recovered:
+        logging.getLogger("persona_atlas").info(
+            "recovered %d interrupted run(s)", recovered
+        )
+    return MainWindow(resolved_paths, store)
 
 
 def main() -> int:

@@ -1,4 +1,6 @@
 from persona_atlas.agent.runner import TraceEvent
+from PySide6.QtCore import Qt
+
 from persona_atlas.ui.messages import AssistantMessage, RunStateMessage, TraceDialog
 
 
@@ -59,3 +61,20 @@ def test_trace_dialog_renders_ordered_events_for_developers(qtbot) -> None:
     assert "2. tool_result" in text
     assert "32 ms" in text
     assert text.index("model_request") < text.index("tool_result")
+
+
+def test_message_text_is_always_shown_as_literal_plain_text(qtbot) -> None:
+    message = AssistantMessage("<b>这不是格式</b>")
+    qtbot.addWidget(message)
+
+    assert message.answer_label.textFormat() == Qt.TextFormat.PlainText
+    assert message.answer_label.text() == "<b>这不是格式</b>"
+
+
+def test_trace_explains_when_provider_did_not_return_usage(qtbot) -> None:
+    dialog = TraceDialog(
+        (TraceEvent(0, "model_response", 10, {"usage": None}),)
+    )
+    qtbot.addWidget(dialog)
+
+    assert "供应商未提供" in dialog.viewer.toPlainText()

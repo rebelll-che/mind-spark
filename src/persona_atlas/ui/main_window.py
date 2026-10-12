@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Mapping
+import logging
 
 from PySide6.QtCore import QThread, Qt, QUrl, Slot
 from PySide6.QtGui import QAction, QDesktopServices
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
 from persona_atlas.paths import AppPaths, resolve_app_paths
 from persona_atlas.agent.context import ConversationSummary
 from persona_atlas.agent.turn import AgentTurnResult
+from persona_atlas.corpus.deployment import is_corpus_ready
 from persona_atlas.llm.configuration import ModelConnectionManager
 from persona_atlas.llm.credentials import ApiKeyStore
 from persona_atlas.storage.conversations import Conversation, ConversationStore
@@ -40,8 +42,8 @@ from persona_atlas.ui.style import APP_STYLE
 from persona_atlas.ui.worker import AgentWorker
 
 
-class SourceReaderDialog(QDialog):
-    """Show a saved material snapshot or its local Markdown source."""
+class SourceReaderLayer(QFrame):
+    """Temporarily cover the conversation with its saved material snapshot."""
 
     def __init__(
         self,
@@ -50,38 +52,40 @@ class SourceReaderDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(str(fragment.get("title") or "材料上下文"))
-        self.resize(760, 620)
+        self.setObjectName("sourceReaderLayer")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         layout = QVBoxLayout(self)
+        close_button = QPushButton("← 返回对话", self)
+        close_button.setObjectName("readerCloseButton")
+        close_button.clicked.connect(self.close)
+        layout.addWidget(close_button, alignment=Qt.AlignmentFlag.AlignLeft)
         title = QLabel(str(fragment.get("title") or "未命名材料"), self)
+        title.setTextFormat(Qt.TextFormat.PlainText)
         title.setObjectName("identityName")
         layout.addWidget(title)
 
         metadata_parts = [
             "、".join(str(item) for item in fragment.get("authors") or () if item),
             str(fragment.get("edition") or ""),
+            "、".join(
+                f"{key}：{value}"
+                for key, value in (fragment.get("dates") or {}).items()
+                if value
+            ),
+            str(fragment.get("text_status") or ""),
+            " · ".join(str(item) for item in fragment.get("heading_path") or () if item),
         ]
         metadata = QLabel(" · ".join(item for item in metadata_parts if item), self)
+        metadata.setTextFormat(Qt.TextFormat.PlainText)
         metadata.setObjectName("subtleLabel")
+        metadata.setWordWrap(True)
         layout.addWidget(metadata)
 
         content = str(fragment.get("text") or "")
-        work_path = fragment.get("work_path")
-        if isinstance(work_path, str) and work_path:
-            candidate = (paths.corpus / Path(work_path)).resolve()
-            corpus_root = paths.corpus.resolve()
-            if candidate.is_relative_to(corpus_root) and candidate.is_file():
-                content = candidate.read_text(encoding="utf-8")
-        viewer = QTextEdit(self)
-        viewer.setReadOnly(True)
-        viewer.setPlainText(content)
-        layout.addWidget(viewer)
-        excerpt = str(fragment.get("text") or "").strip()
-        if excerpt:
-            cursor = viewer.document().find(excerpt[:80])
-            if not cursor.isNull():
-                viewer.setTextCursor(cursor)
-                viewer.ensureCursorVisible()
+        self.viewer = QTextEdit(self)
+        self.viewer.setReadOnly(True)
+        self.viewer.setPlainText(content)
+        layout.addWidget(self.viewer)
 
         source_file = fragment.get("source_file")
         if isinstance(source_file, str) and source_file:
@@ -89,6 +93,7 @@ class SourceReaderDialog(QDialog):
             corpus_root = paths.corpus.resolve()
             if source_path.is_relative_to(corpus_root):
                 source_label = QLabel(f"原文件：{source_file}", self)
+                source_label.setTextFormat(Qt.TextFormat.PlainText)
                 source_label.setObjectName("subtleLabel")
                 layout.addWidget(source_label)
                 if source_path.exists():
@@ -120,12 +125,13 @@ class MainWindow(QMainWindow):
         )
         self._worker_factory = worker_factory
         self.current_conversation_id: str | None = None
-        self._readers: list[SourceReaderDialog] = []
+        self._reader_layer: SourceReaderLayer | None = None
         self._dialogs: list[QDialog] = []
         self._worker: AgentWorker | None = None
         self._worker_thread: QThread | None = None
         self._temporary_answer: AssistantMessage | None = None
         self.active_run_id: str | None = None
+        self.active_conversation_id: str | None = None
         self.developer_mode = False
         self._store_closed = False
 
@@ -187,6 +193,7 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(sidebar)
 
         main = QWidget(root)
+        self.main_panel = main
         main_layout = QVBoxLayout(main)
         main_layout.setContentsMargins(42, 24, 42, 26)
         main_layout.setSpacing(14)
@@ -207,9 +214,14 @@ class MainWindow(QMainWindow):
         identity_text.addWidget(self.identity_note)
         identity.addLayout(identity_text)
         identity.addStretch(1)
-        corpus_status = QLabel("本地材料库", main)
-        corpus_status.setObjectName("subtleLabel")
-        identity.addWidget(corpus_status)
+        self.corpus_status = QLabel(main)
+        self.corpus_status.setObjectName("subtleLabel")
+        self.corpus_status.setText(
+            "本地语料已准备"
+            if is_corpus_ready(self.paths.corpus)
+            else "语料尚未准备或需要重建"
+        )
+        identity.addWidget(self.corpus_status)
         main_layout.addLayout(identity)
 
         self.message_scroll = QScrollArea(main)
@@ -312,7 +324,11 @@ class MainWindow(QMainWindow):
             return
         messages = self.store.load_messages(conversation_id)
         by_id = {message.id: message for message in messages}
-        for run in self.store.list_runs(conversation_id):
+        runs = self.store.list_runs(conversation_id)
+        latest_attempt = {run.user_message_id: run.id for run in runs}
+        for run in runs:
+            if latest_attempt[run.user_message_id] != run.id:
+                continue
             user_message = by_id.get(run.user_message_id)
             if user_message is not None and user_message.display_text is not None:
                 self.message_layout.addWidget(
@@ -348,7 +364,7 @@ class MainWindow(QMainWindow):
                         status,
                         detail,
                         on_retry=(
-                            (lambda _checked=False, value=retry_text: self.send_message(value))
+                            (lambda _checked=False, value=run.id: self.retry_run(value))
                             if retry_text
                             else None
                         ),
@@ -377,26 +393,13 @@ class MainWindow(QMainWindow):
         self.message_layout.insertWidget(position, self._temporary_answer)
 
     def send_message(self, text: str | None = None) -> None:
-        if self.active_run_id is not None:
+        if self.active_run_id is not None or self._worker_thread is not None:
             return
         content = (text if isinstance(text, str) else self.composer.toPlainText()).strip()
         if not content:
             return
-        try:
-            ready = self.connection_manager.is_ready()
-        except Exception:
-            ready = False
-        if not ready:
-            self.run_status.setText("请先在设置中保存并测试模型连接。")
-            self.open_settings()
-            return
-        try:
-            api_key = self.connection_manager.load_api_key()
-        except Exception:
-            api_key = None
+        api_key = self._ready_api_key()
         if not api_key:
-            self.run_status.setText("没有可用的 API Key，请检查设置。")
-            self.open_settings()
             return
 
         if self.current_conversation_id is None:
@@ -405,20 +408,86 @@ class MainWindow(QMainWindow):
         if conversation_id is None:
             return
         history = self.store.load_messages(conversation_id)
+        started = self.store.start_run(conversation_id, content)
+        self._start_worker(conversation_id, content, history, started.run_id, api_key)
+
+    def _ready_api_key(self) -> str | None:
+        try:
+            ready = self.connection_manager.is_ready()
+        except Exception:
+            ready = False
+        if not ready:
+            self.run_status.setText("请先在设置中保存并测试模型连接。")
+            self.open_settings()
+            return None
+        try:
+            api_key = self.connection_manager.load_api_key()
+        except Exception:
+            api_key = None
+        if not api_key:
+            self.run_status.setText("没有可用的 API Key，请检查设置。")
+            self.open_settings()
+            return None
+        return api_key
+
+    def retry_run(self, run_id: str) -> None:
+        if self.active_run_id is not None or self._worker_thread is not None:
+            return
+        api_key = self._ready_api_key()
+        if not api_key:
+            return
+        run = self.store.get_run(run_id)
+        messages = self.store.load_messages(run.conversation_id)
+        user_message = next(
+            (message for message in messages if message.id == run.user_message_id),
+            None,
+        )
+        if user_message is None or not user_message.display_text:
+            self.run_status.setText("原问题已经不存在，无法重试。")
+            return
+        history = tuple(
+            message for message in messages if message.id != user_message.id
+        )
+        started = self.store.retry_run(run_id)
+        self._start_worker(
+            run.conversation_id,
+            user_message.display_text,
+            history,
+            started.run_id,
+            api_key,
+            clear_composer=False,
+        )
+
+    def _start_worker(
+        self,
+        conversation_id: str,
+        content: str,
+        history,
+        run_id: str,
+        api_key: str,
+        *,
+        clear_composer: bool = True,
+    ) -> None:
         stored_summary = self.store.load_summary(conversation_id)
         summary = (
             ConversationSummary(stored_summary.content, stored_summary.through_sequence)
             if stored_summary is not None
             else None
         )
-        started = self.store.start_run(conversation_id, content)
-        self.active_run_id = started.run_id
-        self.composer.clear()
+        self.active_run_id = run_id
+        self.active_conversation_id = conversation_id
+        if clear_composer:
+            self.composer.clear()
         self.reload_conversations(select_id=conversation_id)
         self._append_temporary_answer()
         self.run_status.setText("处理中")
         self.send_button.setEnabled(False)
         self.cancel_button.show()
+        self.conversation_list.setEnabled(False)
+        self.new_conversation_button.setEnabled(False)
+        self.delete_conversation_button.setEnabled(False)
+        self.settings_button.setEnabled(False)
+        self.developer_action.setEnabled(False)
 
         settings = self.store.load_model_settings().settings
         worker = self._worker_factory(
@@ -457,11 +526,17 @@ class MainWindow(QMainWindow):
             self._temporary_answer.reset_text()
 
     def _save_summary_update(self, summary: ConversationSummary | None) -> None:
-        if summary is not None and self.current_conversation_id is not None:
+        if summary is None or self.active_conversation_id is None:
+            return
+        try:
             self.store.save_summary(
-                self.current_conversation_id,
+                self.active_conversation_id,
                 summary.content,
                 summary.through_sequence,
+            )
+        except Exception:
+            logging.getLogger("persona_atlas").exception(
+                "conversation summary could not be saved"
             )
 
     @Slot(object)
@@ -469,13 +544,31 @@ class MainWindow(QMainWindow):
         run_id = self.active_run_id
         if run_id is None:
             return
-        self.store.complete_run(
-            run_id,
-            result.api_messages,
-            result.response,
-            result.trace,
-            message_metadata=result.message_metadata,
-        )
+        try:
+            self.store.complete_run(
+                run_id,
+                result.api_messages,
+                result.response,
+                result.trace,
+                message_metadata=result.message_metadata,
+            )
+        except Exception:
+            logging.getLogger("persona_atlas").exception(
+                "completed answer could not be saved"
+            )
+            try:
+                self.store.fail_run(
+                    run_id,
+                    "failed",
+                    "回答已经生成，但无法保存到本地，可以重试。",
+                    result.trace,
+                )
+            except Exception:
+                logging.getLogger("persona_atlas").exception(
+                    "failed run state could not be saved"
+                )
+            self._finish_run_ui("失败")
+            return
         self._save_summary_update(result.summary_update)
         self._finish_run_ui("已完成")
 
@@ -484,7 +577,12 @@ class MainWindow(QMainWindow):
         run_id = self.active_run_id
         if run_id is None:
             return
-        self.store.fail_run(run_id, "failed", message, trace)
+        try:
+            self.store.fail_run(run_id, "failed", message, trace)
+        except Exception:
+            logging.getLogger("persona_atlas").exception(
+                "failed run state could not be saved"
+            )
         self._save_summary_update(summary_update)
         self._finish_run_ui("失败")
 
@@ -493,22 +591,35 @@ class MainWindow(QMainWindow):
         run_id = self.active_run_id
         if run_id is None:
             return
-        self.store.fail_run(run_id, "cancelled", None, trace)
+        try:
+            self.store.fail_run(run_id, "cancelled", None, trace)
+        except Exception:
+            logging.getLogger("persona_atlas").exception(
+                "cancelled run state could not be saved"
+            )
         self._save_summary_update(summary_update)
         self._finish_run_ui("已取消")
 
     def _finish_run_ui(self, status: str) -> None:
+        conversation_id = self.active_conversation_id
         self.active_run_id = None
+        self.active_conversation_id = None
         self._temporary_answer = None
         self.run_status.setText(status)
-        self.send_button.setEnabled(True)
         self.cancel_button.hide()
-        self.reload_conversations(select_id=self.current_conversation_id)
+        self.reload_conversations(select_id=conversation_id or self.current_conversation_id)
 
     def _worker_finished(self) -> None:
         thread = self._worker_thread
         self._worker_thread = None
         self._worker = None
+        if self.active_run_id is None:
+            self.send_button.setEnabled(True)
+            self.conversation_list.setEnabled(True)
+            self.new_conversation_button.setEnabled(True)
+            self.delete_conversation_button.setEnabled(True)
+            self.settings_button.setEnabled(True)
+            self.developer_action.setEnabled(True)
         if thread is not None:
             thread.deleteLater()
 
@@ -537,7 +648,11 @@ class MainWindow(QMainWindow):
 
     def delete_current_conversation(self) -> None:
         conversation_id = self.current_conversation_id
-        if conversation_id is None or self.active_run_id is not None:
+        if (
+            conversation_id is None
+            or self.active_run_id is not None
+            or self._worker_thread is not None
+        ):
             return
         conversation = self.store.get_conversation(conversation_id)
         if conversation is None:
@@ -553,16 +668,28 @@ class MainWindow(QMainWindow):
         self.current_conversation_id = None
         self.reload_conversations()
 
-    def open_reader(self, fragment: Mapping[str, Any]) -> SourceReaderDialog:
-        reader = SourceReaderDialog(self.paths, fragment, self)
-        self._readers.append(reader)
-        reader.finished.connect(lambda _result, value=reader: self._forget_reader(value))
+    def open_reader(self, fragment: Mapping[str, Any]) -> SourceReaderLayer:
+        if self._reader_layer is not None:
+            self._reader_layer.close()
+        scroll_position = self.message_scroll.verticalScrollBar().value()
+        reader = SourceReaderLayer(self.paths, fragment, self.main_panel)
+        reader.setGeometry(self.main_panel.rect())
+        reader.destroyed.connect(
+            lambda: self._restore_after_reader(scroll_position)
+        )
+        self._reader_layer = reader
         reader.show()
+        reader.raise_()
         return reader
 
-    def _forget_reader(self, reader: SourceReaderDialog) -> None:
-        if reader in self._readers:
-            self._readers.remove(reader)
+    def _restore_after_reader(self, scroll_position: int) -> None:
+        self._reader_layer = None
+        self.message_scroll.verticalScrollBar().setValue(scroll_position)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._reader_layer is not None:
+            self._reader_layer.setGeometry(self.main_panel.rect())
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._worker is not None:
@@ -576,8 +703,10 @@ class MainWindow(QMainWindow):
         if self.active_run_id is not None:
             try:
                 self.store.fail_run(self.active_run_id, "cancelled", None, ())
-            except (KeyError, ValueError):
-                pass
+            except Exception:
+                logging.getLogger("persona_atlas").exception(
+                    "cancelled run state could not be saved while closing"
+                )
             self.active_run_id = None
         if not self._store_closed:
             self.store.close()

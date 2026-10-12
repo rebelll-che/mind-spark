@@ -8,7 +8,12 @@ from pathlib import Path
 import re
 import shutil
 
-from persona_atlas.corpus.indexing import IndexBuildError, IndexBuildResult, build_index
+from persona_atlas.corpus.indexing import (
+    IndexBuildError,
+    IndexBuildResult,
+    build_index,
+    is_index_current,
+)
 from persona_atlas.corpus.work_document import WorkDocumentError, load_work_document
 
 
@@ -96,6 +101,21 @@ def _verify_required_works(candidate: Path) -> None:
         raise CorpusDeploymentError(f"missing required works: {', '.join(missing)}")
     if unexpected:
         raise CorpusDeploymentError(f"unexpected works: {', '.join(unexpected)}")
+
+
+def is_corpus_ready(corpus_directory: Path) -> bool:
+    """Return whether the fixed nine-work corpus and its index agree."""
+
+    try:
+        _verify_required_works(corpus_directory)
+        _verify_original_files(corpus_directory / "originals")
+    except (CorpusDeploymentError, OSError):
+        return False
+    return is_index_current(
+        corpus_directory / "works",
+        corpus_directory / "index.db",
+        corpus_directory,
+    )
 
 
 def _remove_directory(path: Path) -> None:

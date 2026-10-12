@@ -46,6 +46,8 @@ def test_evidence_expands_below_answer_without_showing_internal_id(qtbot) -> Non
     )
     assert "1844年经济学哲学手稿" in visible_text
     assert "材料直接表达" in visible_text
+    assert "1844" in visible_text
+    assert "完整" in visible_text
     assert "frag_1234567890abcdef" not in visible_text
 
     panel.reader_buttons[0].click()

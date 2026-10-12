@@ -178,7 +178,11 @@ def _html_parts(html: str | bytes) -> list[str]:
 
 
 def _convert_html(source: Path) -> str:
-    return _finish_markdown(_html_parts(_read_text(source)))
+    try:
+        html = source.read_bytes()
+    except OSError as error:
+        raise CorpusConversionError(f"cannot read source: {source.name}") from error
+    return _finish_markdown(_html_parts(html))
 
 
 def _local_name(tag: str) -> str:

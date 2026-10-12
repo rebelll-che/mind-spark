@@ -1,12 +1,16 @@
 # PyInstaller build description for the Windows folder package.
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files
 from pathlib import Path
 import shiboken6
 
 
 datas = collect_data_files("jieba")
-hiddenimports = collect_submodules("keyring.backends")
+hiddenimports = [
+    "keyring.backends.Windows",
+    "keyring.backends.chainer",
+    "keyring.backends.fail",
+]
 binaries = [
     (
         str(Path(shiboken6.__file__).with_name("shiboken6.abi3.dll")),

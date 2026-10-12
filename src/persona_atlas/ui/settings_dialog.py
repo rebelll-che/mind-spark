@@ -139,6 +139,17 @@ class SettingsDialog(QDialog):
             return
         self.key_status.setText("已保存" if saved else "未保存")
 
+    def _set_form_enabled(self, enabled: bool) -> None:
+        for widget in (
+            self.base_url_edit,
+            self.api_key_edit,
+            self.reasoning_combo,
+            self.enabled_checkbox,
+            self.save_button,
+            self.delete_key_button,
+        ):
+            widget.setEnabled(enabled)
+
     @Slot()
     def _save(self) -> bool:
         try:
@@ -187,6 +198,7 @@ class SettingsDialog(QDialog):
             self.feedback_label.setText("请先保存 API Key。")
             return
         self.test_button.setEnabled(False)
+        self._set_form_enabled(False)
         self.feedback_label.setText("正在测试连接……")
         thread = QThread(self)
         worker = _ConnectionTestWorker(settings, api_key, self._client_factory)
@@ -220,6 +232,7 @@ class SettingsDialog(QDialog):
         self._worker = None
         self._testing_settings = None
         self.test_button.setEnabled(True)
+        self._set_form_enabled(True)
         if thread is not None:
             thread.deleteLater()
 

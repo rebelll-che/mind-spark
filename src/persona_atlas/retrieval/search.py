@@ -271,7 +271,7 @@ class SearchSession:
 
     def __init__(self, index_path: Path) -> None:
         self._index_path = index_path
-        self._corpus_digest = read_corpus_digest(index_path)
+        self._corpus_digest: str | None = None
         self._searches_used = 0
         self._seen_fragment_ids: set[str] = set()
         self._closed = False
@@ -283,6 +283,8 @@ class SearchSession:
     def search(self, query: str) -> SearchResponse:
         if self._closed:
             raise SearchClosedError("corpus search is closed for this run")
+        if self._corpus_digest is None:
+            self._corpus_digest = read_corpus_digest(self._index_path)
 
         remaining_capacity = _MAX_FRAGMENTS - len(self._seen_fragment_ids)
         candidate_limit = min(

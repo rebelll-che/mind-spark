@@ -141,6 +141,25 @@ def test_failed_run_keeps_user_message_and_trace_but_no_temporary_answer(
     store.close()
 
 
+def test_retry_reuses_the_original_user_message(tmp_path: Path) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+    first = store.start_run(conversation.id, "没有完成的问题")
+    store.fail_run(first.run_id, "failed", "network failed", ())
+
+    retried = store.retry_run(first.run_id)
+
+    assert retried.user_message_id == first.user_message_id
+    assert [message.display_text for message in store.load_messages(conversation.id)] == [
+        "没有完成的问题"
+    ]
+    assert [run.user_message_id for run in store.list_runs(conversation.id)] == [
+        first.user_message_id,
+        first.user_message_id,
+    ]
+    store.close()
+
+
 def test_deleting_one_conversation_cascades_its_local_records_only(
     tmp_path: Path,
 ) -> None:
@@ -256,3 +275,21 @@ def test_runs_are_listed_in_conversation_order(tmp_path: Path) -> None:
     assert [run.id for run in runs] == [first.run_id, second.run_id]
     assert [run.status for run in runs] == ["failed", "cancelled"]
     store.close()
+
+
+def test_interrupted_running_rows_are_recovered_as_retryable_failures(
+    tmp_path: Path,
+) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+    started = store.start_run(conversation.id, "中断的问题")
+    store.close()
+
+    reopened = ConversationStore(resolve_app_paths(tmp_path).user_db)
+    recovered = reopened.recover_interrupted_runs()
+
+    assert recovered == 1
+    run = reopened.get_run(started.run_id)
+    assert run.status == "failed"
+    assert "中断" in run.error
+    reopened.close()

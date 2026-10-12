@@ -3,7 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from persona_atlas.corpus.deployment import CorpusDeploymentError, prepare_corpus
+from persona_atlas.corpus.deployment import (
+    CorpusDeploymentError,
+    is_corpus_ready,
+    prepare_corpus,
+)
 from persona_atlas.corpus.indexing import is_index_current
 
 
@@ -74,10 +78,18 @@ def test_prepare_corpus_switches_complete_package_and_preserves_old_originals(
     assert len(list((target / "works").glob("*.md"))) == 9
     assert (target / "index.db").is_file()
     assert is_index_current(target / "works", target / "index.db", target)
+    assert is_corpus_ready(target)
     assert (target / "originals" / "legacy" / f"{old_hash}.pdf").read_bytes() == old_bytes
     assert not (target / "old-state.txt").exists()
     assert not target.with_name("corpus.prepare").exists()
     assert not target.with_name("corpus.previous").exists()
+
+
+def test_incomplete_or_unindexed_corpus_is_not_ready(tmp_path: Path) -> None:
+    corpus = tmp_path / "corpus"
+    create_formal_work(corpus, REQUIRED_TITLES[0], 1)
+
+    assert not is_corpus_ready(corpus)
 
 
 def test_missing_required_work_leaves_existing_corpus_untouched(

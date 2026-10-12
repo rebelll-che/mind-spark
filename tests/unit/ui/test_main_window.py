@@ -1,7 +1,8 @@
 from pathlib import Path
 
-from PySide6.QtCore import QSize
 from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QSize
+from PySide6.QtWidgets import QPushButton
 
 from persona_atlas.agent.final_response import FinalResponse
 from persona_atlas.agent.turn import AgentTurnResult
@@ -10,6 +11,7 @@ from persona_atlas.paths import resolve_app_paths
 from persona_atlas.storage.conversations import ConversationStore
 from persona_atlas.storage.database import initialize_user_database
 from persona_atlas.ui.main_window import MainWindow
+from persona_atlas.ui.messages import UserMessage
 
 
 def make_window(tmp_path: Path, qtbot) -> MainWindow:
@@ -34,6 +36,7 @@ def test_main_window_matches_approved_desktop_structure(tmp_path: Path, qtbot) -
     assert window.findChild(object, "settingsButton") is not None
     assert "卡尔·马克思" in window.identity_label.text()
     assert "基于已审材料构建的 AI 思想模型" in window.identity_note.text()
+    assert "语料尚未准备" in window.corpus_status.text()
 
 
 def test_first_local_message_names_and_lists_conversation(tmp_path: Path, qtbot) -> None:
@@ -50,15 +53,22 @@ def test_first_local_message_names_and_lists_conversation(tmp_path: Path, qtbot)
 def test_composer_draft_survives_opening_and_closing_reader(tmp_path: Path, qtbot) -> None:
     window = make_window(tmp_path, qtbot)
     window.composer.setPlainText("尚未发送的草稿")
+    work = window.paths.works / "test.md"
+    work.parent.mkdir(parents=True, exist_ok=True)
+    work.write_text("这是材料更新后的正文", encoding="utf-8")
 
     reader = window.open_reader(
         {
             "title": "测试作品",
-            "text": "材料上下文",
+            "text": "回答生成时保存的材料上下文",
+            "work_path": "works/test.md",
             "source_file": "originals/test.pdf",
             "heading_path": ["第一章"],
         }
     )
+    assert reader.parent() is window.main_panel
+    assert "回答生成时保存的材料上下文" in reader.viewer.toPlainText()
+    assert "材料更新后的正文" not in reader.viewer.toPlainText()
     reader.close()
 
     assert window.composer.toPlainText() == "尚未发送的草稿"
@@ -99,6 +109,12 @@ class SuccessfulWorker(QObject):
         pass
 
 
+class CancelledWorker(SuccessfulWorker):
+    def run(self) -> None:
+        self.cancelled.emit((), None)
+        self.finished.emit()
+
+
 def test_send_runs_in_worker_and_saves_completed_answer(tmp_path: Path, qtbot) -> None:
     paths = resolve_app_paths(tmp_path)
     initialize_user_database(paths)
@@ -118,8 +134,74 @@ def test_send_runs_in_worker_and_saves_completed_answer(tmp_path: Path, qtbot) -
 
     window.send_button.click()
     qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
 
     messages = store.load_messages(window.current_conversation_id)
     assert [message.display_text for message in messages] == ["你好", "测试回答"]
     assert window.run_status.text() == "已完成"
     assert window.composer.toPlainText() == ""
+    assert not any(
+        button.text() == "查看运行过程"
+        for button in window.findChildren(QPushButton)
+    )
+
+    window.developer_action.setChecked(True)
+
+    assert any(
+        button.text() == "查看运行过程"
+        for button in window.findChildren(QPushButton)
+    )
+
+
+def test_cancelled_turn_keeps_question_but_no_temporary_answer(tmp_path: Path, qtbot) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=ReadyConnection(),
+        worker_factory=lambda *_args, **_kwargs: CancelledWorker(),
+    )
+    qtbot.addWidget(window)
+    window.composer.setPlainText("取消这个问题")
+
+    window.send_button.click()
+    qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
+
+    runs = store.list_runs(window.current_conversation_id)
+    messages = store.load_messages(window.current_conversation_id)
+    assert runs[-1].status == "cancelled"
+    assert [message.kind for message in messages] == ["user"]
+    assert window.run_status.text() == "已取消"
+
+
+def test_retry_reuses_question_without_duplicate_history(tmp_path: Path, qtbot) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    conversation = store.create_conversation()
+    first = store.start_run(conversation.id, "请解释异化劳动")
+    store.fail_run(first.run_id, "failed", "网络失败", ())
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=ReadyConnection(),
+        worker_factory=lambda *_args, **_kwargs: SuccessfulWorker(),
+    )
+    qtbot.addWidget(window)
+    window.reload_conversations(select_id=conversation.id)
+
+    retry_button = next(
+        button
+        for button in window.findChildren(QPushButton)
+        if button.text() == "重试"
+    )
+    retry_button.click()
+    qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
+
+    messages = store.load_messages(conversation.id)
+    assert [message.kind for message in messages] == ["user", "assistant_final"]
+    assert len(window.findChildren(UserMessage)) == 1

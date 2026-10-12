@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -28,6 +29,7 @@ class UserMessage(QFrame):
         self.setObjectName("userMessage")
         layout = QVBoxLayout(self)
         label = QLabel(text, self)
+        label.setTextFormat(Qt.TextFormat.PlainText)
         label.setWordWrap(True)
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(label)
@@ -49,6 +51,7 @@ class AssistantMessage(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.answer_label = QLabel(answer, self)
+        self.answer_label.setTextFormat(Qt.TextFormat.PlainText)
         self.answer_label.setObjectName("temporaryAnswer" if temporary else "answerText")
         self.answer_label.setWordWrap(True)
         self.answer_label.setTextInteractionFlags(
@@ -94,10 +97,12 @@ class RunStateMessage(QFrame):
         self.setObjectName("runStateMessage")
         layout = QVBoxLayout(self)
         status_label = QLabel(status, self)
+        status_label.setTextFormat(Qt.TextFormat.PlainText)
         status_label.setObjectName("runStateTitle")
         layout.addWidget(status_label)
         if detail:
             detail_label = QLabel(detail, self)
+            detail_label.setTextFormat(Qt.TextFormat.PlainText)
             detail_label.setWordWrap(True)
             layout.addWidget(detail_label)
         actions = QHBoxLayout()
@@ -135,9 +140,12 @@ class TraceDialog(QDialog):
         self.viewer.setReadOnly(True)
         rendered: list[str] = []
         for position, event in enumerate(events, start=1):
+            payload = deepcopy(event.payload)
+            if "usage" in payload and payload["usage"] is None:
+                payload["usage"] = "供应商未提供"
             rendered.append(
                 f"{position}. {event.kind} · {event.elapsed_ms} ms\n"
-                + json.dumps(event.payload, ensure_ascii=False, indent=2)
+                + json.dumps(payload, ensure_ascii=False, indent=2)
             )
         self.viewer.setPlainText("\n\n".join(rendered) or "本次运行没有可显示的事件。")
         layout.addWidget(self.viewer)

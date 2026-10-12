@@ -5,6 +5,7 @@ import pytest
 
 from persona_atlas.corpus.indexing import build_index
 from persona_atlas.retrieval.search import (
+    RetrievalError,
     SearchClosedError,
     SearchSession,
     load_fragments,
@@ -156,6 +157,13 @@ def test_search_session_limits_each_search_total_fragments_and_calls(
     assert responses[-1].searches_remaining == 0
     with pytest.raises(SearchClosedError, match="closed"):
         session.search("delta")
+
+
+def test_search_session_opens_lazily_when_no_corpus_is_prepared(tmp_path: Path) -> None:
+    session = SearchSession(tmp_path / "missing-index.db")
+
+    with pytest.raises(RetrievalError, match="corpus"):
+        session.search("异化劳动")
 
 
 def test_load_fragments_returns_current_records_by_public_fragment_id(

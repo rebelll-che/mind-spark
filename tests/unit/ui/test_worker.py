@@ -58,3 +58,31 @@ def test_worker_returns_safe_failure_and_trace(tmp_path: Path, qtbot) -> None:
 
     assert failures[0][0] == "连接在线模型失败，可以重试。"
     assert failures[0][1] == ()
+
+
+def test_worker_initialization_failure_has_a_safe_trace_event(tmp_path: Path, qtbot) -> None:
+    def fail_to_create(*_args, **_kwargs):
+        raise RuntimeError("secret setup detail")
+
+    worker = AgentWorker(
+        resolve_app_paths(tmp_path),
+        ModelSettings(enabled=True),
+        "key",
+        (),
+        {"role": "user", "content": "问题"},
+        None,
+        turn_factory=fail_to_create,
+    )
+    failures: list[tuple[str, object, object]] = []
+    worker.failed.connect(lambda message, trace, summary: failures.append((message, trace, summary)))
+
+    worker.run()
+
+    trace = failures[0][1]
+    assert len(trace) == 1
+    assert trace[0].kind == "worker_error"
+    assert trace[0].payload == {
+        "stage": "initialization",
+        "error_type": "RuntimeError",
+    }
+    assert "secret setup detail" not in str(trace[0].payload)

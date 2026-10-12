@@ -42,6 +42,20 @@ def test_html_source_keeps_readable_structure_and_removes_scripts(
     assert "do_not_keep" not in converted
 
 
+def test_html_source_uses_declared_legacy_chinese_encoding(tmp_path: Path) -> None:
+    source = tmp_path / "legacy.html"
+    source.write_bytes(
+        (
+            "<html><head><meta charset='gb2312'></head>"
+            "<body><h1>政治经济学批判</h1><p>物质生活的生产方式。</p></body></html>"
+        ).encode("gb2312")
+    )
+
+    converted = convert_source(source)
+
+    assert converted == "# 政治经济学批判\n\n物质生活的生产方式。\n"
+
+
 def test_html_source_keeps_common_body_containers_in_document_order(
     tmp_path: Path,
 ) -> None:

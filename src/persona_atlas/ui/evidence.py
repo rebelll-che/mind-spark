@@ -21,6 +21,13 @@ _KIND_LABELS = {
     "inference": "依据思想框架推演",
 }
 
+_DATE_LABELS = {
+    "written": "写作",
+    "first_published": "首次发表",
+    "published": "发表",
+    "revised": "修订",
+}
+
 
 def _location(fragment: Mapping[str, Any]) -> str:
     parts: list[str] = []
@@ -54,6 +61,17 @@ def _people(fragment: Mapping[str, Any]) -> str:
         if name:
             people.append(f"{name}（{role}）" if role else str(name))
     return "、".join(people)
+
+
+def _dates(fragment: Mapping[str, Any]) -> str:
+    values = fragment.get("dates") or {}
+    if not isinstance(values, Mapping):
+        return ""
+    return "、".join(
+        f"{_DATE_LABELS.get(str(key), str(key))}：{value}"
+        for key, value in values.items()
+        if value
+    )
 
 
 class EvidencePanel(QWidget):
@@ -103,6 +121,7 @@ class EvidencePanel(QWidget):
                 card_layout = QVBoxLayout(card)
                 card_layout.setSpacing(4)
                 heading = QLabel(f"{kind} · {fragment.get('title', '未命名材料')}", card)
+                heading.setTextFormat(Qt.TextFormat.PlainText)
                 heading.setObjectName("evidenceHeading")
                 heading.setWordWrap(True)
                 card_layout.addWidget(heading)
@@ -112,20 +131,25 @@ class EvidencePanel(QWidget):
                     for item in (
                         _people(fragment),
                         str(fragment.get("edition") or ""),
+                        _dates(fragment),
+                        str(fragment.get("text_status") or ""),
                         _location(fragment),
                     )
                     if item
                 )
                 if metadata:
                     label = QLabel(metadata, card)
+                    label.setTextFormat(Qt.TextFormat.PlainText)
                     label.setObjectName("evidenceMetadata")
                     label.setWordWrap(True)
                     card_layout.addWidget(label)
                 if claim_text:
                     claim_label = QLabel(f"支持：{claim_text}", card)
+                    claim_label.setTextFormat(Qt.TextFormat.PlainText)
                     claim_label.setWordWrap(True)
                     card_layout.addWidget(claim_label)
                 excerpt = QLabel(str(fragment.get("text") or ""), card)
+                excerpt.setTextFormat(Qt.TextFormat.PlainText)
                 excerpt.setObjectName("evidenceExcerpt")
                 excerpt.setWordWrap(True)
                 excerpt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
