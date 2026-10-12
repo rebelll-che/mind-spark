@@ -29,7 +29,7 @@ _DATE_LABELS = {
 }
 
 
-def _location(fragment: Mapping[str, Any]) -> str:
+def format_location(fragment: Mapping[str, Any]) -> str:
     parts: list[str] = []
     headings = fragment.get("heading_path") or ()
     if isinstance(headings, Sequence) and not isinstance(headings, (str, bytes)):
@@ -51,7 +51,7 @@ def _location(fragment: Mapping[str, Any]) -> str:
     return " · ".join(parts)
 
 
-def _people(fragment: Mapping[str, Any]) -> str:
+def format_people(fragment: Mapping[str, Any]) -> str:
     people = [str(item) for item in fragment.get("authors") or () if item]
     for contributor in fragment.get("contributors") or ():
         if not isinstance(contributor, Mapping):
@@ -63,7 +63,7 @@ def _people(fragment: Mapping[str, Any]) -> str:
     return "、".join(people)
 
 
-def _dates(fragment: Mapping[str, Any]) -> str:
+def format_dates(fragment: Mapping[str, Any]) -> str:
     values = fragment.get("dates") or {}
     if not isinstance(values, Mapping):
         return ""
@@ -129,11 +129,11 @@ class EvidencePanel(QWidget):
                 metadata = " · ".join(
                     item
                     for item in (
-                        _people(fragment),
+                        format_people(fragment),
                         str(fragment.get("edition") or ""),
-                        _dates(fragment),
+                        format_dates(fragment),
                         str(fragment.get("text_status") or ""),
-                        _location(fragment),
+                        format_location(fragment),
                     )
                     if item
                 )

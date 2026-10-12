@@ -1,11 +1,15 @@
 from pathlib import Path
+from threading import Event
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtCore import QSize
 from PySide6.QtWidgets import QLabel, QPushButton
 
 from persona_atlas.agent.final_response import FinalResponse
+from persona_atlas.agent.runner import TraceEvent
 from persona_atlas.agent.turn import AgentTurnResult
+from persona_atlas.llm.configuration import ModelConnectionManager
+from persona_atlas.llm.credentials import ApiKeyStore
 from persona_atlas.llm.settings import ModelSettings
 from persona_atlas.paths import resolve_app_paths
 from persona_atlas.storage.conversations import ConversationStore
@@ -82,6 +86,9 @@ def test_reader_shows_saved_adjacent_context_and_hides_internal_source_path(
     reader = window.open_reader(
         {
             "title": "测试作品",
+            "authors": ["卡尔·马克思"],
+            "contributors": [{"name": "弗里德里希·恩格斯", "role": "修订者"}],
+            "dates": {"written": "1844", "revised": "1891"},
             "context_before": "引用前的相邻内容",
             "text": "本次回答引用的片段",
             "context_after": "引用后的相邻内容",
@@ -96,6 +103,8 @@ def test_reader_shows_saved_adjacent_context_and_hides_internal_source_path(
     labels = [label.text() for label in reader.findChildren(QLabel)]
     assert "已保存的原文件" in labels
     assert not any("originals/private/hash.pdf" in label for label in labels)
+    assert any("恩格斯（修订者）" in label for label in labels)
+    assert any("写作：1844" in label and "修订：1891" in label for label in labels)
     reader.close()
 
 
@@ -116,6 +125,20 @@ class ReadyConnection:
         return "test-key"
 
 
+class FakeCredentialBackend:
+    def __init__(self) -> None:
+        self.values: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service: str, username: str) -> str | None:
+        return self.values.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        self.values[(service, username)] = password
+
+    def delete_password(self, service: str, username: str) -> None:
+        self.values.pop((service, username), None)
+
+
 def test_settings_window_is_singleton(tmp_path: Path, qtbot) -> None:
     window = make_window(tmp_path, qtbot)
 
@@ -125,6 +148,54 @@ def test_settings_window_is_singleton(tmp_path: Path, qtbot) -> None:
     assert second is first
     assert sum(1 for dialog in window._dialogs if dialog is first) == 1
     first.close()
+
+
+def test_closing_main_window_also_closes_settings_window(tmp_path: Path, qtbot) -> None:
+    window = make_window(tmp_path, qtbot)
+    window.show()
+    settings = window.open_settings()
+    settings.show()
+
+    window.close()
+
+    assert not window.isVisible()
+    assert not settings.isVisible()
+
+
+def test_closing_main_window_cancels_settings_connection_test(
+    tmp_path: Path,
+    qtbot,
+) -> None:
+    window = make_window(tmp_path, qtbot)
+    window.connection_manager = ModelConnectionManager(
+        window.store,
+        ApiKeyStore(FakeCredentialBackend()),
+    )
+    entered = Event()
+    cancelled = Event()
+
+    class BlockingClient:
+        def test_connection(self) -> bool:
+            entered.set()
+            cancelled.wait(5)
+            return False
+
+        def cancel(self) -> None:
+            cancelled.set()
+
+    settings = window.open_settings()
+    settings._client_factory = lambda _settings, _key: BlockingClient()
+    settings.api_key_edit.setText("secret-key")
+    settings.enabled_checkbox.setChecked(True)
+    settings.show()
+    settings.test_button.click()
+    qtbot.waitUntil(entered.is_set)
+
+    window.close()
+
+    assert cancelled.is_set()
+    assert not window.isVisible()
+    assert not settings.isVisible()
 
 
 class SuccessfulWorker(QObject):
@@ -157,6 +228,25 @@ class SuccessfulWorker(QObject):
 class CancelledWorker(SuccessfulWorker):
     def run(self) -> None:
         self.cancelled.emit((), None)
+        self.finished.emit()
+
+
+class FailedWorker(SuccessfulWorker):
+    def run(self) -> None:
+        self.failed.emit(
+            "模型请求失败",
+            (TraceEvent(0, "model_error", 12, {"message": "network"}),),
+            None,
+        )
+        self.finished.emit()
+
+
+class CancelledWithTraceWorker(SuccessfulWorker):
+    def run(self) -> None:
+        self.cancelled.emit(
+            (TraceEvent(0, "cancelled", 8, {"stage": "model"}),),
+            None,
+        )
         self.finished.emit()
 
 
@@ -283,6 +373,84 @@ def test_unsaved_completed_answer_stays_visible_as_retryable_failure(
         label.text() for label in window.message_container.findChildren(QLabel)
     )
     assert "回答已经生成，但无法保存到本地" in visible_text
+    assert any(
+        button.text() == "重试"
+        for button in window.findChildren(QPushButton)
+    )
+
+
+def test_unsaved_model_failure_keeps_failure_card_and_trace(
+    tmp_path: Path,
+    qtbot,
+    monkeypatch,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    monkeypatch.setattr(
+        store,
+        "fail_run",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("disk unavailable")),
+    )
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=ReadyConnection(),
+        worker_factory=lambda *_args, **_kwargs: FailedWorker(),
+    )
+    qtbot.addWidget(window)
+    window.developer_action.setChecked(True)
+    window.composer.setPlainText("失败状态不能消失")
+
+    window.send_button.click()
+    qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
+
+    visible_text = "\n".join(
+        label.text() for label in window.message_container.findChildren(QLabel)
+    )
+    assert "模型请求失败" in visible_text
+    trace_button = next(
+        button
+        for button in window.findChildren(QPushButton)
+        if button.text() == "查看运行过程"
+    )
+    trace_button.click()
+    trace_dialog = window._dialogs[-1]
+    assert "model_error" in trace_dialog.viewer.toPlainText()
+    trace_dialog.close()
+
+
+def test_unsaved_cancel_keeps_cancelled_card(
+    tmp_path: Path,
+    qtbot,
+    monkeypatch,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    monkeypatch.setattr(
+        store,
+        "fail_run",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("disk unavailable")),
+    )
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=ReadyConnection(),
+        worker_factory=lambda *_args, **_kwargs: CancelledWithTraceWorker(),
+    )
+    qtbot.addWidget(window)
+    window.composer.setPlainText("取消状态不能消失")
+
+    window.send_button.click()
+    qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
+
+    visible_text = "\n".join(
+        label.text() for label in window.message_container.findChildren(QLabel)
+    )
+    assert "本次回答已取消" in visible_text
     assert any(
         button.text() == "重试"
         for button in window.findChildren(QPushButton)

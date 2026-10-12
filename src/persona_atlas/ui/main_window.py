@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 import logging
@@ -32,11 +33,13 @@ from PySide6.QtWidgets import (
 
 from persona_atlas.paths import AppPaths, resolve_app_paths
 from persona_atlas.agent.context import ConversationSummary
+from persona_atlas.agent.runner import TraceEvent
 from persona_atlas.agent.turn import AgentTurnResult
 from persona_atlas.corpus.deployment import is_corpus_ready
 from persona_atlas.llm.configuration import ModelConnectionManager
 from persona_atlas.llm.credentials import ApiKeyStore
 from persona_atlas.storage.conversations import Conversation, ConversationStore
+from persona_atlas.ui.evidence import format_dates, format_location, format_people
 from persona_atlas.ui.messages import (
     AssistantMessage,
     RunStateMessage,
@@ -46,6 +49,17 @@ from persona_atlas.ui.messages import (
 from persona_atlas.ui.settings_dialog import SettingsDialog
 from persona_atlas.ui.style import APP_STYLE
 from persona_atlas.ui.worker import AgentWorker
+
+
+@dataclass(frozen=True, slots=True)
+class _EphemeralFailure:
+    status: str
+    detail: str
+    trace: tuple[TraceEvent, ...]
+
+    @property
+    def title(self) -> str:
+        return "已取消" if self.status == "cancelled" else "失败"
 
 
 class SourceReaderLayer(QFrame):
@@ -73,15 +87,11 @@ class SourceReaderLayer(QFrame):
         layout.addWidget(title)
 
         metadata_parts = [
-            "、".join(str(item) for item in fragment.get("authors") or () if item),
+            format_people(fragment),
             str(fragment.get("edition") or ""),
-            "、".join(
-                f"{key}：{value}"
-                for key, value in (fragment.get("dates") or {}).items()
-                if value
-            ),
+            format_dates(fragment),
             str(fragment.get("text_status") or ""),
-            " · ".join(str(item) for item in fragment.get("heading_path") or () if item),
+            format_location(fragment),
         ]
         metadata = QLabel(" · ".join(item for item in metadata_parts if item), self)
         metadata.setTextFormat(Qt.TextFormat.PlainText)
@@ -155,7 +165,7 @@ class MainWindow(QMainWindow):
         self.current_conversation_id: str | None = None
         self._reader_layer: SourceReaderLayer | None = None
         self._dialogs: list[QDialog] = []
-        self._ephemeral_failures: dict[str, str] = {}
+        self._ephemeral_failures: dict[str, _EphemeralFailure] = {}
         self._worker: AgentWorker | None = None
         self._worker_thread: QThread | None = None
         self._temporary_answer: AssistantMessage | None = None
@@ -363,15 +373,25 @@ class MainWindow(QMainWindow):
                 self.message_layout.addWidget(
                     UserMessage(user_message.display_text, self.message_container)
                 )
-            if run.id in self._ephemeral_failures:
+            ephemeral = self._ephemeral_failures.get(run.id)
+            if ephemeral is not None:
                 self.message_layout.addWidget(
                     RunStateMessage(
-                        "失败",
-                        self._ephemeral_failures[run.id],
+                        ephemeral.title,
+                        ephemeral.detail,
                         on_retry=(
                             lambda _checked=False, value=run.id: self.retry_ephemeral_run(
                                 value
                             )
+                        ),
+                        on_open_trace=(
+                            (
+                                lambda _checked=False, value=ephemeral.trace: self.open_trace_events(
+                                    value
+                                )
+                            )
+                            if self.developer_mode
+                            else None
                         ),
                         parent=self.message_container,
                     )
@@ -504,19 +524,24 @@ class MainWindow(QMainWindow):
     def retry_ephemeral_run(self, run_id: str) -> None:
         if self.active_run_id is not None or self._worker_thread is not None:
             return
-        detail = self._ephemeral_failures.get(run_id)
-        if detail is None:
+        failure = self._ephemeral_failures.get(run_id)
+        if failure is None:
             return
         if not self._ready_api_key():
             return
         try:
             run = self.store.get_run(run_id)
             if run.status == "running":
-                self.store.fail_run(run_id, "failed", detail, ())
+                self.store.fail_run(
+                    run_id,
+                    failure.status,
+                    failure.detail if failure.status != "cancelled" else None,
+                    failure.trace,
+                )
             self._ephemeral_failures.pop(run_id, None)
             self.retry_run(run_id)
         except Exception:
-            self._ephemeral_failures[run_id] = detail
+            self._ephemeral_failures[run_id] = failure
             self.run_status.setText("本地保存仍不可用，暂时无法重试。")
 
     def _start_worker(
@@ -628,8 +653,10 @@ class MainWindow(QMainWindow):
                 logging.getLogger("persona_atlas").exception(
                     "failed run state could not be saved"
                 )
-                self._ephemeral_failures[run_id] = (
-                    "回答已经生成，但无法保存到本地，可以重试。"
+                self._ephemeral_failures[run_id] = _EphemeralFailure(
+                    "failed",
+                    "回答已经生成，但无法保存到本地，可以重试。",
+                    tuple(result.trace),
                 )
             self._finish_run_ui("失败")
             return
@@ -647,6 +674,11 @@ class MainWindow(QMainWindow):
             logging.getLogger("persona_atlas").exception(
                 "failed run state could not be saved"
             )
+            self._ephemeral_failures[run_id] = _EphemeralFailure(
+                "failed",
+                message,
+                tuple(trace),
+            )
         self._save_summary_update(summary_update)
         self._finish_run_ui("失败")
 
@@ -660,6 +692,11 @@ class MainWindow(QMainWindow):
         except Exception:
             logging.getLogger("persona_atlas").exception(
                 "cancelled run state could not be saved"
+            )
+            self._ephemeral_failures[run_id] = _EphemeralFailure(
+                "cancelled",
+                "本次回答已取消，可以重新发送问题。",
+                tuple(trace),
             )
         self._save_summary_update(summary_update)
         self._finish_run_ui("已取消")
@@ -693,7 +730,10 @@ class MainWindow(QMainWindow):
             self._worker.cancel()
 
     def open_trace(self, run_id: str) -> TraceDialog:
-        dialog = TraceDialog(self.store.load_trace(run_id), self)
+        return self.open_trace_events(self.store.load_trace(run_id))
+
+    def open_trace_events(self, events) -> TraceDialog:
+        dialog = TraceDialog(events, self)
         self._dialogs.append(dialog)
         dialog.finished.connect(lambda _value, item=dialog: self._forget_dialog(item))
         dialog.show()
@@ -760,11 +800,14 @@ class MainWindow(QMainWindow):
             self._reader_layer.setGeometry(self.main_panel.rect())
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        for dialog in tuple(self._dialogs):
+        dialogs = tuple(self._dialogs)
+        for dialog in dialogs:
             if isinstance(dialog, SettingsDialog) and not dialog.shutdown():
                 self.run_status.setText("正在停止连接测试，请稍候再关闭。")
                 event.ignore()
                 return
+        for dialog in dialogs:
+            dialog.close()
         if self._worker is not None:
             self._worker.cancel()
         if self._worker_thread is not None and self._worker_thread.isRunning():
