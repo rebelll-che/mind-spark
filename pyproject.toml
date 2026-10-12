@@ -9,17 +9,25 @@ description = "A source-grounded desktop conversation agent for exploring a pers
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "beautifulsoup4>=4.12,<5",
+    "EbookLib>=0.19,<1",
+    "jieba>=0.42,<1",
+    "pypdf>=6,<7",
   "PySide6>=6.8,<7",
+    "PyYAML>=6,<7",
+    "python-docx>=1.2,<2",
 ]
 
 [project.optional-dependencies]
 dev = [
   "pytest>=8.3,<9",
   "pytest-qt>=4.4,<5",
+    "reportlab>=4.4,<5",
 ]
 
 [project.scripts]
 persona-atlas = "persona_atlas.main:main"
+persona-atlas-corpus = "persona_atlas.corpus.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

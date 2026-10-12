@@ -1,0 +1,164 @@
+"""Validate and safely install the fixed v0.1.0 corpus package."""
+
+from __future__ import annotations
+
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import shutil
+
+from persona_atlas.corpus.indexing import IndexBuildError, IndexBuildResult, build_index
+from persona_atlas.corpus.work_document import WorkDocumentError, load_work_document
+
+
+class CorpusDeploymentError(RuntimeError):
+    """Raised when a candidate corpus cannot safely replace the current corpus."""
+
+
+REQUIRED_WORK_TITLES = frozenset(
+    {
+        "1844年经济学哲学手稿",
+        "关于费尔巴哈的提纲",
+        "共产党宣言",
+        "雇佣劳动与资本",
+        "〈政治经济学批判〉序言",
+        "工资、价格和利润",
+        "路易·波拿巴的雾月十八日",
+        "法兰西内战",
+        "哥达纲领批判",
+    }
+)
+_HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _replace_directory(source: Path, destination: Path) -> None:
+    os.replace(source, destination)
+
+
+def _file_sha256(path: Path) -> str:
+    digest = sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _verify_original_files(originals: Path) -> None:
+    if not originals.is_dir():
+        raise CorpusDeploymentError("corpus package has no originals directory")
+    for original in (path for path in originals.rglob("*") if path.is_file()):
+        if not _HASH_PATTERN.fullmatch(original.stem):
+            raise CorpusDeploymentError(
+                f"original file is not named by its SHA-256: {original.name}"
+            )
+        if _file_sha256(original) != original.stem:
+            raise CorpusDeploymentError(
+                f"original file content does not match its SHA-256: {original.name}"
+            )
+
+
+def _copy_retained_originals(current: Path, candidate: Path) -> None:
+    current_originals = current / "originals"
+    if not current_originals.exists():
+        return
+    _verify_original_files(current_originals)
+    candidate_originals = candidate / "originals"
+    for old_source in (path for path in current_originals.rglob("*") if path.is_file()):
+        relative_path = old_source.relative_to(current_originals)
+        destination = candidate_originals / relative_path
+        if destination.exists():
+            if _file_sha256(destination) != _file_sha256(old_source):
+                raise CorpusDeploymentError(
+                    f"same original path has different content: {relative_path.as_posix()}"
+                )
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(old_source, destination)
+
+
+def _verify_required_works(candidate: Path) -> None:
+    works = candidate / "works"
+    if not works.is_dir():
+        raise CorpusDeploymentError("corpus package has no works directory")
+    try:
+        documents = [
+            load_work_document(path, candidate) for path in sorted(works.rglob("*.md"))
+        ]
+    except WorkDocumentError as error:
+        raise CorpusDeploymentError(str(error)) from error
+    titles = [document.metadata.title for document in documents]
+    if len(titles) != len(set(titles)):
+        raise CorpusDeploymentError("corpus package contains duplicate work titles")
+    missing = sorted(REQUIRED_WORK_TITLES - set(titles))
+    unexpected = sorted(set(titles) - REQUIRED_WORK_TITLES)
+    if missing:
+        raise CorpusDeploymentError(f"missing required works: {', '.join(missing)}")
+    if unexpected:
+        raise CorpusDeploymentError(f"unexpected works: {', '.join(unexpected)}")
+
+
+def _remove_directory(path: Path) -> None:
+    if path.exists():
+        shutil.rmtree(path)
+
+
+def prepare_corpus(package_directory: Path, target_corpus: Path) -> IndexBuildResult:
+    """Validate, index, and switch in a complete local corpus package."""
+
+    if not package_directory.is_dir():
+        raise CorpusDeploymentError("corpus package directory does not exist")
+    target_corpus.parent.mkdir(parents=True, exist_ok=True)
+    prepare_directory = target_corpus.with_name(f"{target_corpus.name}.prepare")
+    previous_directory = target_corpus.with_name(f"{target_corpus.name}.previous")
+    if prepare_directory.exists() or previous_directory.exists():
+        raise CorpusDeploymentError(
+            "an earlier corpus switch needs attention before preparing another package"
+        )
+
+    try:
+        shutil.copytree(package_directory, prepare_directory)
+        candidate_index = prepare_directory / "index.db"
+        candidate_index.unlink(missing_ok=True)
+        if target_corpus.exists():
+            _copy_retained_originals(target_corpus, prepare_directory)
+        _verify_original_files(prepare_directory / "originals")
+        _verify_required_works(prepare_directory)
+        result = build_index(
+            prepare_directory / "works",
+            candidate_index,
+            prepare_directory,
+        )
+    except (CorpusDeploymentError, IndexBuildError, OSError) as error:
+        _remove_directory(prepare_directory)
+        if isinstance(error, CorpusDeploymentError):
+            raise
+        raise CorpusDeploymentError(f"corpus preparation failed: {error}") from error
+
+    if not target_corpus.exists():
+        try:
+            _replace_directory(prepare_directory, target_corpus)
+        except OSError as error:
+            _remove_directory(prepare_directory)
+            raise CorpusDeploymentError(f"corpus switch failed: {error}") from error
+        return result
+
+    try:
+        _replace_directory(target_corpus, previous_directory)
+    except OSError as error:
+        _remove_directory(prepare_directory)
+        raise CorpusDeploymentError(f"corpus switch failed: {error}") from error
+    try:
+        _replace_directory(prepare_directory, target_corpus)
+    except OSError as error:
+        try:
+            _replace_directory(previous_directory, target_corpus)
+        except OSError as restore_error:
+            raise CorpusDeploymentError(
+                "corpus switch failed and the previous directory could not be restored"
+            ) from restore_error
+        finally:
+            _remove_directory(prepare_directory)
+        raise CorpusDeploymentError(f"corpus switch failed: {error}") from error
+    _remove_directory(previous_directory)
+    return result

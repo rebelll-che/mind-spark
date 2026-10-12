@@ -1,0 +1,321 @@
+"""Build the generated SQLite search index from formal Markdown works."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import sqlite3
+
+import jieba
+
+from persona_atlas.corpus.work_document import (
+    MaterialMetadata,
+    WorkDocument,
+    WorkDocumentError,
+    WorkParagraph,
+    load_work_document,
+)
+
+
+class IndexBuildError(RuntimeError):
+    """Raised when a complete replacement index cannot be built."""
+
+
+@dataclass(frozen=True, slots=True)
+class IndexBuildResult:
+    fragment_count: int
+    corpus_digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Fragment:
+    work_path: str
+    text: str
+    heading_path: tuple[str, ...]
+    paragraph_start: int
+    paragraph_end: int
+    page_start: int | None
+    page_end: int | None
+    metadata: MaterialMetadata
+
+
+_TARGET_FRAGMENT_LENGTH = 800
+_INDEX_SCHEMA_VERSION = 1
+_SENTENCE_PATTERN = re.compile(r".+?(?:[。！？!?]+|$)", re.DOTALL)
+
+jieba.setLogLevel(logging.WARNING)
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _split_long_paragraph(paragraph: WorkParagraph) -> list[str]:
+    if len(paragraph.text) <= _TARGET_FRAGMENT_LENGTH:
+        return [paragraph.text]
+    sentences = [match.group(0).strip() for match in _SENTENCE_PATTERN.finditer(paragraph.text)]
+    return [sentence for sentence in sentences if sentence] or [paragraph.text]
+
+
+def _same_fragment_group(fragment: _Fragment, paragraph: WorkParagraph) -> bool:
+    return (
+        fragment.heading_path == paragraph.heading_path
+        and fragment.metadata == paragraph.metadata
+    )
+
+
+def _fragments_for_document(
+    document: WorkDocument,
+    works_directory: Path,
+) -> list[_Fragment]:
+    work_path = document.path.relative_to(works_directory).as_posix()
+    fragments: list[_Fragment] = []
+    current: _Fragment | None = None
+
+    for paragraph in document.paragraphs:
+        for piece in _split_long_paragraph(paragraph):
+            if (
+                current is not None
+                and _same_fragment_group(current, paragraph)
+                and len(current.text) + 2 + len(piece) <= _TARGET_FRAGMENT_LENGTH
+            ):
+                current = _Fragment(
+                    work_path=current.work_path,
+                    text=f"{current.text}\n\n{piece}",
+                    heading_path=current.heading_path,
+                    paragraph_start=current.paragraph_start,
+                    paragraph_end=paragraph.paragraph_number,
+                    page_start=current.page_start,
+                    page_end=paragraph.page,
+                    metadata=current.metadata,
+                )
+                fragments[-1] = current
+                continue
+
+            current = _Fragment(
+                work_path=work_path,
+                text=piece,
+                heading_path=paragraph.heading_path,
+                paragraph_start=paragraph.paragraph_number,
+                paragraph_end=paragraph.paragraph_number,
+                page_start=paragraph.page,
+                page_end=paragraph.page,
+                metadata=paragraph.metadata,
+            )
+            fragments.append(current)
+    return fragments
+
+
+def _fragment_id(fragment: _Fragment) -> str:
+    identity = _json(
+        {
+            "heading_path": fragment.heading_path,
+            "page_end": fragment.page_end,
+            "page_start": fragment.page_start,
+            "paragraph_end": fragment.paragraph_end,
+            "paragraph_start": fragment.paragraph_start,
+            "text": fragment.text,
+            "title": fragment.metadata.title,
+            "work_path": fragment.work_path,
+        }
+    )
+    return f"frag_{sha256(identity.encode('utf-8')).hexdigest()[:16]}"
+
+
+def _search_text(text: str) -> str:
+    return " ".join(token.strip() for token in jieba.cut(text) if token.strip())
+
+
+def _load_documents(
+    works_directory: Path,
+    corpus_root: Path,
+) -> list[WorkDocument]:
+    work_paths = sorted(works_directory.rglob("*.md"))
+    if not work_paths:
+        raise IndexBuildError("works directory contains no formal Markdown")
+    try:
+        return [load_work_document(path, corpus_root) for path in work_paths]
+    except WorkDocumentError as error:
+        raise IndexBuildError(str(error)) from error
+
+
+def _corpus_digest(
+    documents: list[WorkDocument],
+    works_directory: Path,
+    corpus_root: Path,
+) -> str:
+    digest = sha256()
+    seen_sources: set[str] = set()
+    for document in documents:
+        relative_work = document.path.relative_to(works_directory).as_posix()
+        digest.update(relative_work.encode("utf-8"))
+        digest.update(document.path.read_bytes())
+        source_file = document.metadata.source_file
+        if source_file not in seen_sources:
+            digest.update(source_file.encode("utf-8"))
+            digest.update((corpus_root / source_file).read_bytes())
+            seen_sources.add(source_file)
+    return digest.hexdigest()
+
+
+def _create_schema(connection: sqlite3.Connection) -> None:
+    connection.executescript(
+        """
+        CREATE TABLE index_metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        CREATE TABLE fragments (
+            fragment_id TEXT PRIMARY KEY,
+            work_path TEXT NOT NULL,
+            text TEXT NOT NULL,
+            title TEXT NOT NULL,
+            authors_json TEXT NOT NULL,
+            contributors_json TEXT NOT NULL,
+            edition TEXT NOT NULL,
+            dates_json TEXT NOT NULL,
+            text_status TEXT NOT NULL,
+            heading_path_json TEXT NOT NULL,
+            paragraph_start INTEGER NOT NULL,
+            paragraph_end INTEGER NOT NULL,
+            page_start INTEGER,
+            page_end INTEGER,
+            source_file TEXT NOT NULL,
+            source_sha256 TEXT NOT NULL
+        );
+        CREATE VIRTUAL TABLE fragments_fts USING fts5(
+            fragment_id UNINDEXED,
+            search_text
+        );
+        """
+    )
+
+
+def _insert_fragment(
+    connection: sqlite3.Connection,
+    fragment_id: str,
+    fragment: _Fragment,
+) -> None:
+    metadata = fragment.metadata
+    connection.execute(
+        """
+        INSERT INTO fragments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            fragment_id,
+            fragment.work_path,
+            fragment.text,
+            metadata.title,
+            _json(metadata.authors),
+            _json(
+                [
+                    {"name": contributor.name, "role": contributor.role}
+                    for contributor in metadata.contributors
+                ]
+            ),
+            metadata.edition,
+            _json(metadata.dates),
+            metadata.text_status,
+            _json(fragment.heading_path),
+            fragment.paragraph_start,
+            fragment.paragraph_end,
+            fragment.page_start,
+            fragment.page_end,
+            metadata.source_file,
+            metadata.source_sha256,
+        ),
+    )
+    connection.execute(
+        "INSERT INTO fragments_fts (fragment_id, search_text) VALUES (?, ?)",
+        (fragment_id, _search_text(fragment.text)),
+    )
+
+
+def build_index(
+    works_directory: Path,
+    index_path: Path,
+    corpus_root: Path | None = None,
+) -> IndexBuildResult:
+    """Build a complete index beside the old one, then replace it atomically."""
+
+    resolved_root = corpus_root or works_directory.parent
+    documents = _load_documents(works_directory, resolved_root)
+    fragments = [
+        fragment
+        for document in documents
+        for fragment in _fragments_for_document(document, works_directory)
+    ]
+    fragment_ids: set[str] = set()
+    identified_fragments: list[tuple[str, _Fragment]] = []
+    for fragment in fragments:
+        identifier = _fragment_id(fragment)
+        if identifier in fragment_ids:
+            raise IndexBuildError(f"fragment_id collision: {identifier}")
+        fragment_ids.add(identifier)
+        identified_fragments.append((identifier, fragment))
+
+    corpus_digest = _corpus_digest(documents, works_directory, resolved_root)
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    build_path = index_path.with_name(f"{index_path.name}.build")
+    build_path.unlink(missing_ok=True)
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = sqlite3.connect(build_path)
+        _create_schema(connection)
+        connection.executemany(
+            "INSERT INTO index_metadata VALUES (?, ?)",
+            (
+                ("schema_version", str(_INDEX_SCHEMA_VERSION)),
+                ("corpus_digest", corpus_digest),
+            ),
+        )
+        for identifier, fragment in identified_fragments:
+            _insert_fragment(connection, identifier, fragment)
+        connection.execute(f"PRAGMA user_version = {_INDEX_SCHEMA_VERSION}")
+        connection.commit()
+        connection.close()
+        connection = None
+        os.replace(build_path, index_path)
+    except Exception as error:
+        if connection is not None:
+            connection.close()
+        build_path.unlink(missing_ok=True)
+        if isinstance(error, IndexBuildError):
+            raise
+        raise IndexBuildError(f"index build failed: {error}") from error
+
+    return IndexBuildResult(
+        fragment_count=len(identified_fragments),
+        corpus_digest=corpus_digest,
+    )
+
+
+def is_index_current(
+    works_directory: Path,
+    index_path: Path,
+    corpus_root: Path | None = None,
+) -> bool:
+    """Return whether the index matches the current formal works and sources."""
+
+    if not index_path.is_file():
+        return False
+    resolved_root = corpus_root or works_directory.parent
+    try:
+        documents = _load_documents(works_directory, resolved_root)
+        current_digest = _corpus_digest(documents, works_directory, resolved_root)
+        connection = sqlite3.connect(index_path)
+        try:
+            stored = dict(connection.execute("SELECT key, value FROM index_metadata"))
+        finally:
+            connection.close()
+        return (
+            stored.get("schema_version") == str(_INDEX_SCHEMA_VERSION)
+            and stored.get("corpus_digest") == current_digest
+        )
+    except (IndexBuildError, OSError, sqlite3.DatabaseError):
+        return False
