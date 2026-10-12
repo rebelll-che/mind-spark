@@ -353,6 +353,21 @@ def test_cancel_closes_client_while_connection_test_is_blocked() -> None:
     assert isinstance(caught[0], ModelRequestCancelled)
 
 
+def test_cancel_before_connection_test_prevents_request_from_starting() -> None:
+    completions = FakeCompletions([])
+    client = DeepSeekClient(
+        ModelSettings(),
+        "secret",
+        client=FakeOpenAI(completions),
+    )
+
+    client.cancel()
+
+    with pytest.raises(ModelRequestCancelled):
+        client.test_connection()
+    assert completions.calls == []
+
+
 def test_owned_sdk_client_is_rebuilt_after_create_stage_cancel(monkeypatch) -> None:
     entered = Event()
     released = Event()

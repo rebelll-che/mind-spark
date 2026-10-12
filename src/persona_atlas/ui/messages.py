@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from persona_atlas.agent.runner import TraceEvent
+from persona_atlas.storage.conversations import redact_authentication
 from persona_atlas.ui.evidence import EvidencePanel
 
 
@@ -140,7 +141,7 @@ class TraceDialog(QDialog):
         self.viewer.setReadOnly(True)
         rendered: list[str] = []
         for position, event in enumerate(events, start=1):
-            payload = deepcopy(event.payload)
+            payload = deepcopy(redact_authentication(event.payload))
             if "usage" in payload and payload["usage"] is None:
                 payload["usage"] = "供应商未提供"
             elif isinstance(payload.get("usage"), dict):

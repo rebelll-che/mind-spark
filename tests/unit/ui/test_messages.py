@@ -100,3 +100,25 @@ def test_trace_explains_each_missing_cache_usage_field(qtbot) -> None:
     qtbot.addWidget(dialog)
 
     assert dialog.viewer.toPlainText().count("供应商未提供") == 2
+
+
+def test_in_memory_trace_redacts_authentication_fields(qtbot) -> None:
+    dialog = TraceDialog(
+        (
+            TraceEvent(
+                0,
+                "model_request",
+                10,
+                {
+                    "Authorization": "Bearer secret",
+                    "nested": {"api_key": "secret-key", "content": "保留"},
+                },
+            ),
+        )
+    )
+    qtbot.addWidget(dialog)
+
+    text = dialog.viewer.toPlainText()
+    assert "secret" not in text
+    assert text.count("[REDACTED]") == 2
+    assert "保留" in text

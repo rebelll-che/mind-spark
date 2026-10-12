@@ -455,3 +455,52 @@ def test_unsaved_cancel_keeps_cancelled_card(
         button.text() == "重试"
         for button in window.findChildren(QPushButton)
     )
+
+
+def test_retrying_ephemeral_failure_reuses_original_question_and_trace(
+    tmp_path: Path,
+    qtbot,
+    monkeypatch,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    original_fail_run = store.fail_run
+    fail_attempts = 0
+
+    def fail_once(*args, **kwargs):
+        nonlocal fail_attempts
+        fail_attempts += 1
+        if fail_attempts == 1:
+            raise OSError("disk temporarily unavailable")
+        return original_fail_run(*args, **kwargs)
+
+    workers = iter((FailedWorker(), SuccessfulWorker()))
+    monkeypatch.setattr(store, "fail_run", fail_once)
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=ReadyConnection(),
+        worker_factory=lambda *_args, **_kwargs: next(workers),
+    )
+    qtbot.addWidget(window)
+    window.composer.setPlainText("复用这个原问题")
+
+    window.send_button.click()
+    qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
+    first_run = store.list_runs(window.current_conversation_id)[0]
+    retry_button = next(
+        button
+        for button in window.findChildren(QPushButton)
+        if button.text() == "重试"
+    )
+
+    retry_button.click()
+    qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
+
+    messages = store.load_messages(window.current_conversation_id)
+    assert [message.display_text for message in messages] == ["复用这个原问题", "测试回答"]
+    assert store.load_trace(first_run.id)[0].kind == "model_error"
+    assert len(window.findChildren(UserMessage)) == 1

@@ -151,6 +151,9 @@ class DeepSeekClient:
         with self._stream_lock:
             if self._request_active:
                 raise RuntimeError("a model request is already active")
+            if self._cancel_requested:
+                self._cancel_requested = False
+                raise ModelRequestCancelled("model request was cancelled")
             if self._client_needs_rebuild:
                 if not self._owns_client:
                     raise RuntimeError("cancelled injected model client cannot be reused")
@@ -158,7 +161,6 @@ class DeepSeekClient:
                 self._client_needs_rebuild = False
             client = self._client
             self._request_active = True
-            self._cancel_requested = False
             self._active_stream = None
         stream: Any | None = None
         try:
@@ -197,15 +199,17 @@ class DeepSeekClient:
                 if self._active_stream is stream:
                     self._active_stream = None
                 self._request_active = False
+                self._cancel_requested = False
             close = getattr(stream, "close", None) if stream is not None else None
             if callable(close):
                 close()
 
     def cancel(self) -> None:
-        """Close the current HTTP stream so cancellation need not wait for a delta."""
+        """Cancel an active request or the next request that is about to start."""
 
         with self._stream_lock:
             if not self._request_active:
+                self._cancel_requested = True
                 return
             self._cancel_requested = True
             stream = self._active_stream
@@ -221,6 +225,9 @@ class DeepSeekClient:
         with self._stream_lock:
             if self._request_active:
                 raise RuntimeError("a model request is already active")
+            if self._cancel_requested:
+                self._cancel_requested = False
+                raise ModelRequestCancelled("model request was cancelled")
             if self._client_needs_rebuild:
                 if not self._owns_client:
                     raise RuntimeError("cancelled injected model client cannot be reused")
@@ -228,7 +235,6 @@ class DeepSeekClient:
                 self._client_needs_rebuild = False
             client = self._client
             self._request_active = True
-            self._cancel_requested = False
             self._active_stream = None
         try:
             try:
@@ -255,6 +261,7 @@ class DeepSeekClient:
         finally:
             with self._stream_lock:
                 self._request_active = False
+                self._cancel_requested = False
         choices = getattr(response, "choices", ())
         if not choices:
             return False
@@ -271,6 +278,9 @@ class DeepSeekClient:
         with self._stream_lock:
             if self._request_active:
                 raise RuntimeError("a model request is already active")
+            if self._cancel_requested:
+                self._cancel_requested = False
+                raise ModelRequestCancelled("model request was cancelled")
             if self._client_needs_rebuild:
                 if not self._owns_client:
                     raise RuntimeError("cancelled injected model client cannot be reused")
@@ -278,7 +288,6 @@ class DeepSeekClient:
                 self._client_needs_rebuild = False
             client = self._client
             self._request_active = True
-            self._cancel_requested = False
             self._active_stream = None
         try:
             try:
@@ -302,6 +311,7 @@ class DeepSeekClient:
         finally:
             with self._stream_lock:
                 self._request_active = False
+                self._cancel_requested = False
         choices = getattr(response, "choices", ())
         if not choices:
             raise RuntimeError("summary response did not contain a message")

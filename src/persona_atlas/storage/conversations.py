@@ -38,20 +38,20 @@ _SECRET_FIELD_NAMES = {
 }
 
 
-def _redact_authentication(value: Any) -> Any:
+def redact_authentication(value: Any) -> Any:
     if isinstance(value, dict):
         return {
             key: (
                 "[REDACTED]"
                 if str(key).casefold() in _SECRET_FIELD_NAMES
-                else _redact_authentication(item)
+                else redact_authentication(item)
             )
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [_redact_authentication(item) for item in value]
+        return [redact_authentication(item) for item in value]
     if isinstance(value, tuple):
-        return [_redact_authentication(item) for item in value]
+        return [redact_authentication(item) for item in value]
     return value
 
 
@@ -293,7 +293,7 @@ class ConversationStore:
                     event.sequence,
                     event.kind,
                     event.elapsed_ms,
-                    _json(_redact_authentication(event.payload)),
+                    _json(redact_authentication(event.payload)),
                 ),
             )
 
