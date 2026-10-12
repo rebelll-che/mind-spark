@@ -68,6 +68,24 @@ def test_html_source_keeps_common_body_containers_in_document_order(
     )
 
 
+def test_html_source_preserves_visible_inline_boundaries_and_ignores_comments(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "inline.html"
+    source.write_text(
+        """<body>
+        <div><span>first</span> <span>second</span></div>
+        <div>first<br>second</div>
+        <div>Visible<!-- hidden comment -->Text</div>
+        </body>""",
+        encoding="utf-8",
+    )
+
+    converted = convert_source(source)
+
+    assert converted == "first second\n\nfirst\nsecond\n\nVisibleText\n"
+
+
 def test_fb2_source_keeps_section_titles_and_paragraphs(tmp_path: Path) -> None:
     source = tmp_path / "source.fb2"
     source.write_text(

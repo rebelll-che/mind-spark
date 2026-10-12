@@ -7,7 +7,7 @@ import re
 import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
-from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 from docx import Document
 from docx.table import Table
 from docx.text.paragraph import Paragraph
@@ -79,8 +79,19 @@ def _html_parts(html: str | bytes) -> list[str]:
         "li",
     }
 
+    def node_text(node: NavigableString | Tag) -> str:
+        if isinstance(node, Comment):
+            return ""
+        if isinstance(node, NavigableString):
+            return re.sub(r"\s+", " ", str(node))
+        if node.name == "br":
+            return "\n"
+        return "".join(node_text(child) for child in node.children)
+
     def readable_text(element: Tag) -> str:
-        return re.sub(r"\s+", " ", element.get_text("", strip=False)).strip()
+        text = node_text(element)
+        text = re.sub(r"[^\S\n]+", " ", text)
+        return re.sub(r" *\n *", "\n", text).strip()
 
     parts: list[str] = []
 
@@ -97,19 +108,16 @@ def _html_parts(html: str | bytes) -> list[str]:
         def flush_inline() -> None:
             if not inline_nodes:
                 return
-            raw = "".join(
-                str(node)
-                if isinstance(node, NavigableString)
-                else node.get_text("", strip=False)
-                for node in inline_nodes
-            )
-            append_text(re.sub(r"\s+", " ", raw).strip(), quoted=quoted)
+            raw = "".join(node_text(node) for node in inline_nodes)
+            raw = re.sub(r"[^\S\n]+", " ", raw)
+            append_text(re.sub(r" *\n *", "\n", raw).strip(), quoted=quoted)
             inline_nodes.clear()
 
         for child in element.children:
+            if isinstance(child, Comment):
+                continue
             if isinstance(child, NavigableString):
-                if str(child).strip():
-                    inline_nodes.append(child)
+                inline_nodes.append(child)
                 continue
             if not isinstance(child, Tag):
                 continue
@@ -138,13 +146,12 @@ def _html_parts(html: str | bytes) -> list[str]:
                 append_text(f"- {readable_text(element)}", quoted=quoted)
                 return
             own_text = "".join(
-                str(child)
-                if isinstance(child, NavigableString)
-                else child.get_text("", strip=False)
+                node_text(child)
                 for child in element.children
                 if not isinstance(child, Tag) or child.name not in {"ul", "ol"}
             )
-            own_text = re.sub(r"\s+", " ", own_text).strip()
+            own_text = re.sub(r"[^\S\n]+", " ", own_text)
+            own_text = re.sub(r" *\n *", "\n", own_text).strip()
             append_text(f"- {own_text}", quoted=quoted)
             render(nested, quoted=quoted)
             return
