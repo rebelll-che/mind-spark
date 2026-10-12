@@ -1,0 +1,97 @@
+"""Creation and structural upgrades for the local user database."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+import shutil
+import sqlite3
+
+from persona_atlas.paths import AppPaths, ensure_app_directories
+
+Migration = Callable[[sqlite3.Connection], None]
+
+
+class DatabaseMigrationError(RuntimeError):
+    """Raised when the user database cannot be opened at the current version."""
+
+
+def _create_schema_v1(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        """
+        CREATE TABLE settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+        """
+    )
+
+
+_MIGRATIONS: tuple[Migration, ...] = (_create_schema_v1,)
+CURRENT_SCHEMA_VERSION = len(_MIGRATIONS)
+
+
+def _read_schema_version(database_path: Path) -> int:
+    try:
+        with sqlite3.connect(database_path) as connection:
+            return connection.execute("PRAGMA user_version").fetchone()[0]
+    except sqlite3.DatabaseError as error:
+        raise DatabaseMigrationError(
+            "the user database version could not be read"
+        ) from error
+
+
+def _create_backup(database_path: Path, backups_directory: Path) -> Path:
+    timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
+    backup_path = backups_directory / f"user-{timestamp}.db"
+    with (
+        sqlite3.connect(database_path) as source,
+        sqlite3.connect(backup_path) as destination,
+    ):
+        source.backup(destination)
+    return backup_path
+
+
+def _restore_backup(backup_path: Path, database_path: Path) -> None:
+    for suffix in ("-wal", "-shm"):
+        Path(f"{database_path}{suffix}").unlink(missing_ok=True)
+    shutil.copy2(backup_path, database_path)
+
+
+def initialize_user_database(paths: AppPaths) -> None:
+    """Create or upgrade ``user.db``, restoring the old file on failure."""
+
+    ensure_app_directories(paths)
+    database_existed = paths.user_db.exists()
+    current_version = _read_schema_version(paths.user_db) if database_existed else 0
+
+    if current_version > CURRENT_SCHEMA_VERSION:
+        raise DatabaseMigrationError(
+            "the user database was created by a newer Persona Atlas version"
+        )
+    if current_version == CURRENT_SCHEMA_VERSION:
+        return
+
+    backup_path = (
+        _create_backup(paths.user_db, paths.backups) if database_existed else None
+    )
+    connection = sqlite3.connect(paths.user_db, isolation_level=None)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        for target_version, migration in enumerate(
+            _MIGRATIONS[current_version:], start=current_version + 1
+        ):
+            migration(connection)
+            connection.execute(f"PRAGMA user_version = {target_version}")
+        connection.commit()
+    except Exception as error:
+        connection.rollback()
+        connection.close()
+        if backup_path is not None:
+            _restore_backup(backup_path, paths.user_db)
+        else:
+            paths.user_db.unlink(missing_ok=True)
+        raise DatabaseMigrationError("user database upgrade failed") from error
+    else:
+        connection.close()

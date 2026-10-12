@@ -1,0 +1,77 @@
+from pathlib import Path
+import sqlite3
+
+import pytest
+
+from persona_atlas.paths import resolve_app_paths
+from persona_atlas.storage import database
+
+
+def read_schema_version(database_path: Path) -> int:
+    with sqlite3.connect(database_path) as connection:
+        return connection.execute("PRAGMA user_version").fetchone()[0]
+
+
+def test_initialize_user_database_creates_current_schema(tmp_path: Path) -> None:
+    paths = resolve_app_paths(tmp_path)
+
+    database.initialize_user_database(paths)
+
+    assert paths.user_db.is_file()
+    assert read_schema_version(paths.user_db) == database.CURRENT_SCHEMA_VERSION
+    with sqlite3.connect(paths.user_db) as connection:
+        settings_table = connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'settings'"
+        ).fetchone()
+    assert settings_table == ("settings",)
+
+
+def test_upgrade_backs_up_existing_database_and_preserves_data(
+    tmp_path: Path,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    paths.root.mkdir(parents=True)
+    with sqlite3.connect(paths.user_db) as connection:
+        connection.execute("CREATE TABLE existing_data (value TEXT NOT NULL)")
+        connection.execute("INSERT INTO existing_data VALUES ('keep me')")
+
+    database.initialize_user_database(paths)
+
+    backups = list(paths.backups.glob("user-*.db"))
+    assert len(backups) == 1
+    assert read_schema_version(backups[0]) == 0
+    assert read_schema_version(paths.user_db) == database.CURRENT_SCHEMA_VERSION
+    with sqlite3.connect(paths.user_db) as connection:
+        value = connection.execute("SELECT value FROM existing_data").fetchone()
+    assert value == ("keep me",)
+
+
+def test_failed_upgrade_restores_original_database_and_stops_startup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    paths.root.mkdir(parents=True)
+    with sqlite3.connect(paths.user_db) as connection:
+        connection.execute("CREATE TABLE existing_data (value TEXT NOT NULL)")
+        connection.execute("INSERT INTO existing_data VALUES ('original')")
+
+    def failing_migration(connection: sqlite3.Connection) -> None:
+        connection.execute("CREATE TABLE incomplete_change (value TEXT)")
+        raise RuntimeError("deliberate migration failure")
+
+    monkeypatch.setattr(database, "_MIGRATIONS", (failing_migration,))
+
+    with pytest.raises(database.DatabaseMigrationError, match="upgrade failed"):
+        database.initialize_user_database(paths)
+
+    assert read_schema_version(paths.user_db) == 0
+    with sqlite3.connect(paths.user_db) as connection:
+        value = connection.execute("SELECT value FROM existing_data").fetchone()
+        incomplete_table = connection.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'incomplete_change'"
+        ).fetchone()
+    assert value == ("original",)
+    assert incomplete_table is None
+    assert len(list(paths.backups.glob("user-*.db"))) == 1

@@ -1,0 +1,1 @@
+"""Persona Atlas desktop application."""
