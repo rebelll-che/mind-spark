@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any
+from typing import Any, Sequence
 
 import jieba
 
@@ -71,6 +71,7 @@ class SearchResponse:
     fragments: tuple[CorpusFragment, ...]
     searches_remaining: int
     search_closed: bool
+    corpus_digest: str | None = None
 
     def to_tool_dict(self) -> dict[str, Any]:
         return {
@@ -78,6 +79,7 @@ class SearchResponse:
             "fragments": [fragment.to_tool_dict() for fragment in self.fragments],
             "searches_remaining": self.searches_remaining,
             "search_closed": self.search_closed,
+            "corpus_digest": self.corpus_digest,
         }
 
 
@@ -199,11 +201,66 @@ def search_index(
     return tuple(_row_to_fragment(row) for row in rows)
 
 
+def read_corpus_digest(index_path: Path) -> str:
+    """Return the content digest recorded by the current search index."""
+
+    try:
+        connection = sqlite3.connect(
+            f"{index_path.resolve().as_uri()}?mode=ro",
+            uri=True,
+        )
+        try:
+            row = connection.execute(
+                "SELECT value FROM index_metadata WHERE key = 'corpus_digest'"
+            ).fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error as error:
+        raise RetrievalError(f"corpus metadata could not be read: {error}") from error
+    if row is None or not isinstance(row[0], str) or not row[0]:
+        raise RetrievalError("corpus index has no valid content digest")
+    return row[0]
+
+
+def load_fragments(
+    index_path: Path,
+    fragment_ids: Sequence[str],
+) -> dict[str, CorpusFragment]:
+    """Load current fragments by their one public internal identifier."""
+
+    unique_ids = tuple(dict.fromkeys(fragment_ids))
+    if not unique_ids:
+        return {}
+    placeholders = ",".join("?" for _ in unique_ids)
+    try:
+        connection = sqlite3.connect(
+            f"{index_path.resolve().as_uri()}?mode=ro",
+            uri=True,
+        )
+        connection.row_factory = sqlite3.Row
+        try:
+            rows = connection.execute(
+                f"SELECT * FROM fragments WHERE fragment_id IN ({placeholders})",
+                unique_ids,
+            ).fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error as error:
+        raise RetrievalError(f"corpus fragments could not be read: {error}") from error
+    found = {row["fragment_id"]: _row_to_fragment(row) for row in rows}
+    return {
+        identifier: found[identifier]
+        for identifier in unique_ids
+        if identifier in found
+    }
+
+
 class SearchSession:
     """Track search calls and unique material for one user message."""
 
     def __init__(self, index_path: Path) -> None:
         self._index_path = index_path
+        self._corpus_digest = read_corpus_digest(index_path)
         self._searches_used = 0
         self._seen_fragment_ids: set[str] = set()
         self._closed = False
@@ -242,4 +299,5 @@ class SearchSession:
             fragments=new_fragments,
             searches_remaining=searches_remaining,
             search_closed=self._closed,
+            corpus_digest=self._corpus_digest,
         )

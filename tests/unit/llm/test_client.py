@@ -108,3 +108,37 @@ def test_none_effort_disables_thinking_and_connection_test_is_small() -> None:
     assert test_request["max_tokens"] == 16
     assert test_request["stream"] is False
     assert "tools" not in test_request
+
+
+def test_summary_call_has_no_tools_or_thinking() -> None:
+    summary_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="保留的摘要"))]
+    )
+    completions = FakeCompletions([summary_response])
+    client = DeepSeekClient(
+        ModelSettings(),
+        "secret",
+        client=FakeOpenAI(completions),
+    )
+
+    result = client.summarize(
+        [
+            {"role": "system", "content": "摘要规则"},
+            {"role": "system", "content": "此前已有摘要：\n更早的摘要"},
+            {"role": "user", "content": "旧问题"},
+            {"role": "assistant", "content": "旧回答"},
+        ],
+    )
+
+    assert result == "保留的摘要"
+    request = completions.calls[0]
+    assert request["stream"] is False
+    assert request["max_tokens"] == 4096
+    assert request["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert request["messages"][0] == {"role": "system", "content": "摘要规则"}
+    assert request["messages"][1] == {
+        "role": "system",
+        "content": "此前已有摘要：\n更早的摘要",
+    }
+    assert "tools" not in request
+    assert "response_format" not in request

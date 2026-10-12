@@ -1,0 +1,554 @@
+"""Read and write local conversations as short main-thread transactions."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+import json
+from pathlib import Path
+import sqlite3
+from typing import Any, Sequence
+from uuid import uuid4
+
+from persona_atlas.agent.final_response import FinalResponse
+from persona_atlas.agent.runner import TraceEvent
+from persona_atlas.llm.settings import ModelSettings
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _id(prefix: str) -> str:
+    return f"{prefix}_{uuid4().hex}"
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+_SECRET_FIELD_NAMES = {
+    "authorization",
+    "api_key",
+    "apikey",
+    "api-key",
+    "access_token",
+    "access-token",
+    "credentials",
+}
+
+
+def _redact_authentication(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: (
+                "[REDACTED]"
+                if str(key).casefold() in _SECRET_FIELD_NAMES
+                else _redact_authentication(item)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_authentication(item) for item in value]
+    if isinstance(value, tuple):
+        return [_redact_authentication(item) for item in value]
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class Conversation:
+    id: str
+    title: str
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class RunStart:
+    run_id: str
+    user_message_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class StoredMessage:
+    id: str
+    run_id: str
+    sequence: int
+    kind: str
+    api_message: dict[str, Any]
+    display_text: str | None
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class StoredRun:
+    id: str
+    conversation_id: str
+    user_message_id: str
+    final_message_id: str | None
+    status: str
+    error: str | None
+    started_at: str
+    completed_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class StoredEvidenceFragment:
+    fragment_id: str
+    snapshot: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class StoredEvidenceClaim:
+    claim_text: str
+    kind: str
+    fragments: tuple[StoredEvidenceFragment, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StoredSummary:
+    content: str
+    through_sequence: int
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class StoredModelConfiguration:
+    settings: ModelSettings
+    key_revision: int
+    tested_signature: str | None
+
+    @property
+    def connection_tested(self) -> bool:
+        return self.tested_signature == self.settings.connection_signature(
+            self.key_revision
+        )
+
+
+class ConversationStore:
+    """Own one SQLite connection; callers must keep it on the UI thread."""
+
+    def __init__(self, database_path: Path) -> None:
+        self._connection = sqlite3.connect(database_path)
+        self._connection.row_factory = sqlite3.Row
+        self._connection.execute("PRAGMA foreign_keys = ON")
+
+    def close(self) -> None:
+        self._connection.close()
+
+    def create_conversation(self, title: str = "新对话") -> Conversation:
+        timestamp = _now()
+        conversation = Conversation(_id("conv"), title.strip() or "新对话", timestamp, timestamp)
+        with self._connection:
+            self._connection.execute(
+                "INSERT INTO conversations VALUES (?, ?, ?, ?)",
+                (
+                    conversation.id,
+                    conversation.title,
+                    conversation.created_at,
+                    conversation.updated_at,
+                ),
+            )
+        return conversation
+
+    def get_conversation(self, conversation_id: str) -> Conversation | None:
+        row = self._connection.execute(
+            "SELECT * FROM conversations WHERE id = ?", (conversation_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return Conversation(row["id"], row["title"], row["created_at"], row["updated_at"])
+
+    @staticmethod
+    def _title_from_message(content: str) -> str:
+        clean = " ".join(content.split())
+        return clean if len(clean) <= 30 else f"{clean[:30]}…"
+
+    def start_run(self, conversation_id: str, user_content: str) -> RunStart:
+        if not user_content.strip():
+            raise ValueError("user message must not be empty")
+        run_id = _id("run")
+        message_id = _id("msg")
+        timestamp = _now()
+        with self._connection:
+            conversation = self._connection.execute(
+                "SELECT title FROM conversations WHERE id = ?", (conversation_id,)
+            ).fetchone()
+            if conversation is None:
+                raise KeyError("conversation does not exist")
+            sequence = self._next_sequence(conversation_id)
+            self._connection.execute(
+                """
+                INSERT INTO runs (
+                    id, conversation_id, user_message_id, status, started_at
+                ) VALUES (?, ?, ?, 'running', ?)
+                """,
+                (run_id, conversation_id, message_id, timestamp),
+            )
+            message = {"role": "user", "content": user_content}
+            self._connection.execute(
+                """
+                INSERT INTO messages VALUES (?, ?, ?, ?, 'user', ?, ?, ?)
+                """,
+                (
+                    message_id,
+                    conversation_id,
+                    run_id,
+                    sequence,
+                    _json(message),
+                    user_content,
+                    timestamp,
+                ),
+            )
+            title = conversation["title"]
+            if title == "新对话" and sequence == 0:
+                title = self._title_from_message(user_content)
+            self._connection.execute(
+                "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
+                (title, timestamp, conversation_id),
+            )
+        return RunStart(run_id, message_id)
+
+    def _next_sequence(self, conversation_id: str) -> int:
+        row = self._connection.execute(
+            "SELECT COALESCE(MAX(sequence), -1) + 1 FROM messages WHERE conversation_id = ?",
+            (conversation_id,),
+        ).fetchone()
+        return int(row[0])
+
+    @staticmethod
+    def _message_kind(message: dict[str, Any], is_last: bool) -> str:
+        role = message.get("role")
+        if role == "tool":
+            return "tool"
+        if role == "assistant" and message.get("tool_calls"):
+            return "assistant_tool"
+        if role == "assistant" and is_last:
+            return "assistant_final"
+        raise ValueError("run contains an unsupported API message")
+
+    def _save_trace(self, run_id: str, trace: Sequence[TraceEvent]) -> None:
+        for event in trace:
+            self._connection.execute(
+                "INSERT INTO trace_events VALUES (?, ?, ?, ?, ?)",
+                (
+                    run_id,
+                    event.sequence,
+                    event.kind,
+                    event.elapsed_ms,
+                    _json(_redact_authentication(event.payload)),
+                ),
+            )
+
+    def complete_run(
+        self,
+        run_id: str,
+        api_messages: Sequence[dict[str, Any]],
+        response: FinalResponse,
+        trace: Sequence[TraceEvent],
+    ) -> str:
+        if not api_messages:
+            raise ValueError("completed run must include a final assistant message")
+        timestamp = _now()
+        with self._connection:
+            run = self._connection.execute(
+                "SELECT conversation_id, status FROM runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            if run is None:
+                raise KeyError("run does not exist")
+            if run["status"] != "running":
+                raise ValueError("run is not active")
+            conversation_id = run["conversation_id"]
+            sequence = self._next_sequence(conversation_id)
+            final_message_id = ""
+            for index, api_message in enumerate(api_messages):
+                is_last = index == len(api_messages) - 1
+                kind = self._message_kind(api_message, is_last)
+                message_id = _id("msg")
+                self._connection.execute(
+                    "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        message_id,
+                        conversation_id,
+                        run_id,
+                        sequence,
+                        kind,
+                        _json(api_message),
+                        response.answer if is_last else None,
+                        timestamp,
+                    ),
+                )
+                sequence += 1
+                if is_last:
+                    final_message_id = message_id
+
+            for claim_position, claim in enumerate(response.evidence):
+                cursor = self._connection.execute(
+                    """
+                    INSERT INTO evidence_claims (
+                        answer_message_id, position, claim_text, kind
+                    ) VALUES (?, ?, ?, ?)
+                    """,
+                    (final_message_id, claim_position, claim.claim_text, claim.kind),
+                )
+                claim_id = int(cursor.lastrowid)
+                for fragment_position, fragment in enumerate(claim.fragments):
+                    snapshot = fragment.to_tool_dict()
+                    snapshot["work_path"] = fragment.work_path
+                    snapshot["source_file"] = fragment.source_file
+                    self._connection.execute(
+                        "INSERT INTO evidence_fragments VALUES (?, ?, ?, ?)",
+                        (
+                            claim_id,
+                            fragment_position,
+                            fragment.fragment_id,
+                            _json(snapshot),
+                        ),
+                    )
+            self._save_trace(run_id, trace)
+            self._connection.execute(
+                """
+                UPDATE runs
+                SET final_message_id = ?, status = 'completed', completed_at = ?
+                WHERE id = ?
+                """,
+                (final_message_id, timestamp, run_id),
+            )
+            self._connection.execute(
+                "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                (timestamp, conversation_id),
+            )
+        return final_message_id
+
+    def fail_run(
+        self,
+        run_id: str,
+        status: str,
+        error: str | None,
+        trace: Sequence[TraceEvent],
+    ) -> None:
+        if status not in {"failed", "cancelled"}:
+            raise ValueError("failed run status must be failed or cancelled")
+        timestamp = _now()
+        with self._connection:
+            row = self._connection.execute(
+                "SELECT status FROM runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError("run does not exist")
+            if row["status"] != "running":
+                raise ValueError("run is not active")
+            self._save_trace(run_id, trace)
+            self._connection.execute(
+                """
+                UPDATE runs SET status = ?, error = ?, completed_at = ? WHERE id = ?
+                """,
+                (status, error, timestamp, run_id),
+            )
+
+    def load_messages(self, conversation_id: str) -> tuple[StoredMessage, ...]:
+        rows = self._connection.execute(
+            "SELECT * FROM messages WHERE conversation_id = ? ORDER BY sequence",
+            (conversation_id,),
+        ).fetchall()
+        return tuple(
+            StoredMessage(
+                id=row["id"],
+                run_id=row["run_id"],
+                sequence=row["sequence"],
+                kind=row["kind"],
+                api_message=json.loads(row["api_message_json"]),
+                display_text=row["display_text"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        )
+
+    def get_run(self, run_id: str) -> StoredRun:
+        row = self._connection.execute(
+            "SELECT * FROM runs WHERE id = ?", (run_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError("run does not exist")
+        return StoredRun(
+            id=row["id"],
+            conversation_id=row["conversation_id"],
+            user_message_id=row["user_message_id"],
+            final_message_id=row["final_message_id"],
+            status=row["status"],
+            error=row["error"],
+            started_at=row["started_at"],
+            completed_at=row["completed_at"],
+        )
+
+    def load_trace(self, run_id: str) -> tuple[TraceEvent, ...]:
+        rows = self._connection.execute(
+            "SELECT * FROM trace_events WHERE run_id = ? ORDER BY sequence",
+            (run_id,),
+        ).fetchall()
+        return tuple(
+            TraceEvent(
+                sequence=row["sequence"],
+                kind=row["kind"],
+                elapsed_ms=row["elapsed_ms"],
+                payload=json.loads(row["payload_json"]),
+            )
+            for row in rows
+        )
+
+    def load_evidence(
+        self, answer_message_id: str
+    ) -> tuple[StoredEvidenceClaim, ...]:
+        claims = self._connection.execute(
+            """
+            SELECT * FROM evidence_claims
+            WHERE answer_message_id = ? ORDER BY position
+            """,
+            (answer_message_id,),
+        ).fetchall()
+        result: list[StoredEvidenceClaim] = []
+        for claim in claims:
+            fragments = self._connection.execute(
+                """
+                SELECT * FROM evidence_fragments
+                WHERE claim_id = ? ORDER BY position
+                """,
+                (claim["id"],),
+            ).fetchall()
+            result.append(
+                StoredEvidenceClaim(
+                    claim_text=claim["claim_text"],
+                    kind=claim["kind"],
+                    fragments=tuple(
+                        StoredEvidenceFragment(
+                            fragment_id=fragment["fragment_id"],
+                            snapshot=json.loads(fragment["snapshot_json"]),
+                        )
+                        for fragment in fragments
+                    ),
+                )
+            )
+        return tuple(result)
+
+    def save_summary(
+        self,
+        conversation_id: str,
+        content: str,
+        through_sequence: int,
+    ) -> None:
+        if not content.strip():
+            raise ValueError("conversation summary must not be empty")
+        timestamp = _now()
+        with self._connection:
+            self._connection.execute(
+                """
+                INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)
+                ON CONFLICT(conversation_id) DO UPDATE SET
+                    content = excluded.content,
+                    through_sequence = excluded.through_sequence,
+                    created_at = excluded.created_at
+                """,
+                (conversation_id, content, through_sequence, timestamp),
+            )
+
+    def load_summary(self, conversation_id: str) -> StoredSummary | None:
+        row = self._connection.execute(
+            "SELECT * FROM conversation_summaries WHERE conversation_id = ?",
+            (conversation_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return StoredSummary(
+            content=row["content"],
+            through_sequence=row["through_sequence"],
+            created_at=row["created_at"],
+        )
+
+    def load_model_settings(self) -> StoredModelConfiguration:
+        row = self._connection.execute(
+            "SELECT value FROM settings WHERE key = 'model_connection'"
+        ).fetchone()
+        if row is None:
+            return StoredModelConfiguration(ModelSettings(), 0, None)
+        value = json.loads(row["value"])
+        if not isinstance(value, dict):
+            raise ValueError("saved model settings are invalid")
+        settings = ModelSettings(
+            provider=value.get("provider", ""),
+            base_url=value.get("base_url", ""),
+            model=value.get("model", ""),
+            reasoning_effort=value.get("reasoning_effort", ""),
+            enabled=value.get("enabled", False),
+        )
+        key_revision = value.get("key_revision", 0)
+        tested_signature = value.get("tested_signature")
+        if not isinstance(key_revision, int) or not isinstance(
+            tested_signature, (str, type(None))
+        ):
+            raise ValueError("saved model settings are invalid")
+        return StoredModelConfiguration(
+            settings,
+            key_revision,
+            tested_signature,
+        )
+
+    def _write_model_settings(
+        self,
+        settings: ModelSettings,
+        key_revision: int,
+        tested_signature: str | None,
+    ) -> None:
+        value = {
+            "provider": settings.provider,
+            "base_url": settings.base_url,
+            "model": settings.model,
+            "reasoning_effort": settings.reasoning_effort,
+            "enabled": settings.enabled,
+            "key_revision": key_revision,
+            "tested_signature": tested_signature,
+        }
+        with self._connection:
+            self._connection.execute(
+                """
+                INSERT INTO settings (key, value) VALUES ('model_connection', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (_json(value),),
+            )
+
+    def save_model_settings(
+        self,
+        settings: ModelSettings,
+        *,
+        key_revision: int,
+    ) -> None:
+        current = self.load_model_settings()
+        signature = settings.connection_signature(key_revision)
+        tested_signature = (
+            current.tested_signature
+            if current.tested_signature == signature
+            else None
+        )
+        self._write_model_settings(
+            settings,
+            key_revision,
+            tested_signature,
+        )
+
+    def mark_model_connection_tested(
+        self,
+        settings: ModelSettings,
+        *,
+        key_revision: int,
+    ) -> None:
+        self._write_model_settings(
+            settings,
+            key_revision,
+            settings.connection_signature(key_revision),
+        )
+
+    def delete_conversation(self, conversation_id: str) -> None:
+        with self._connection:
+            self._connection.execute(
+                "DELETE FROM conversations WHERE id = ?", (conversation_id,)
+            )

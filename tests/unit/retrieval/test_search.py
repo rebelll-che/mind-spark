@@ -7,6 +7,8 @@ from persona_atlas.corpus.indexing import build_index
 from persona_atlas.retrieval.search import (
     SearchClosedError,
     SearchSession,
+    load_fragments,
+    read_corpus_digest,
     search_index,
 )
 
@@ -109,9 +111,12 @@ def test_search_session_closes_after_no_new_fragment(tmp_path: Path) -> None:
 
     first = session.search("异化")
     second = session.search("异化")
+    digest = read_corpus_digest(index_path)
     index_path.unlink()
 
     assert first.fragments
+    assert first.corpus_digest == digest
+    assert first.to_tool_dict()["corpus_digest"] == first.corpus_digest
     assert first.searches_remaining == 2
     assert not first.search_closed
     assert second.fragments == ()
@@ -150,3 +155,16 @@ def test_search_session_limits_each_search_total_fragments_and_calls(
     assert responses[-1].searches_remaining == 0
     with pytest.raises(SearchClosedError, match="closed"):
         session.search("delta")
+
+
+def test_load_fragments_returns_current_records_by_public_fragment_id(
+    tmp_path: Path,
+) -> None:
+    index_path = build_small_index(tmp_path)
+    result = search_index(index_path, "异化")
+    wanted = [result[0].fragment_id]
+
+    loaded = load_fragments(index_path, wanted)
+
+    assert list(loaded) == wanted
+    assert loaded[wanted[0]] == result[0]

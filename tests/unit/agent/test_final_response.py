@@ -1,0 +1,138 @@
+import json
+
+import pytest
+
+from persona_atlas.agent.final_response import (
+    FinalResponseError,
+    parse_final_response,
+)
+from persona_atlas.retrieval.search import CorpusFragment
+
+
+def fragment(identifier: str, text: str) -> CorpusFragment:
+    return CorpusFragment(
+        fragment_id=identifier,
+        text=text,
+        title="测试作品",
+        authors=("卡尔·马克思",),
+        contributors=(),
+        edition="测试版",
+        dates={"written": "1844"},
+        text_status="complete",
+        heading_path=("第一章",),
+        paragraph_start=1,
+        paragraph_end=1,
+        character_start=0,
+        character_end=len(text),
+        page_start=1,
+        page_end=1,
+        work_path="works/test.md",
+        source_file="originals/test.pdf",
+    )
+
+
+def test_parse_final_response_accepts_answer_and_visible_evidence() -> None:
+    item = fragment("frag_1234567890abcdef", "劳动的对象是人的类生活的对象化。")
+    raw = json.dumps(
+        {
+            "answer": "马克思写道：“劳动的对象是人的类生活的对象化。”",
+            "evidence": [
+                {
+                    "claim_text": "劳动的对象是人的类生活的对象化",
+                    "type": "direct",
+                    "fragment_ids": [item.fragment_id],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+    response = parse_final_response(raw, {item.fragment_id: item})
+
+    assert response.answer.startswith("马克思写道")
+    assert response.evidence[0].kind == "direct"
+    assert response.evidence[0].fragments == (item,)
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ({"answer": "你好"}, "evidence"),
+        ({"answer": "", "evidence": []}, "answer"),
+        ({"answer": "你好", "evidence": {},}, "evidence"),
+        ({"answer": "你好", "evidence": [], "extra": True}, "top-level"),
+    ],
+)
+def test_parse_final_response_rejects_invalid_top_level(
+    payload: dict[str, object], message: str
+) -> None:
+    with pytest.raises(FinalResponseError, match=message):
+        parse_final_response(json.dumps(payload, ensure_ascii=False), {})
+
+
+def test_parse_final_response_rejects_invalid_or_invisible_material() -> None:
+    valid_id = "frag_1234567890abcdef"
+    visible = {valid_id: fragment(valid_id, "可见材料")}
+
+    invalid_items = [
+        {"claim_text": "判断", "type": "direct", "fragment_ids": []},
+        {"claim_text": "判断", "type": "unknown", "fragment_ids": [valid_id]},
+        {"claim_text": "判断", "type": "direct", "fragment_ids": ["bad"]},
+        {
+            "claim_text": "判断",
+            "type": "direct",
+            "fragment_ids": ["frag_ffffffffffffffff"],
+        },
+    ]
+    for item in invalid_items:
+        raw = json.dumps({"answer": "这里有一个判断", "evidence": [item]})
+        with pytest.raises(FinalResponseError):
+            parse_final_response(raw, visible)
+
+
+def test_parse_final_response_rejects_claim_not_in_answer_and_internal_ids() -> None:
+    identifier = "frag_1234567890abcdef"
+    visible = {identifier: fragment(identifier, "材料")}
+
+    with pytest.raises(FinalResponseError, match="claim_text"):
+        parse_final_response(
+            json.dumps(
+                {
+                    "answer": "回答正文",
+                    "evidence": [
+                        {
+                            "claim_text": "另一个判断",
+                            "type": "direct",
+                            "fragment_ids": [identifier],
+                        }
+                    ],
+                }
+            ),
+            visible,
+        )
+    with pytest.raises(FinalResponseError, match="internal"):
+        parse_final_response(
+            json.dumps({"answer": f"参见 {identifier}", "evidence": []}),
+            visible,
+        )
+
+
+def test_direct_quote_must_exist_in_one_of_its_fragments() -> None:
+    identifier = "frag_1234567890abcdef"
+    visible = {identifier: fragment(identifier, "原文并没有这句话")}
+    raw = json.dumps(
+        {
+            "answer": "马克思写道：“并不存在的引文。”",
+            "evidence": [
+                {
+                    "claim_text": "马克思写道：“并不存在的引文。”",
+                    "type": "direct",
+                    "fragment_ids": [identifier],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+    with pytest.raises(FinalResponseError, match="quotation"):
+        parse_final_response(raw, visible)

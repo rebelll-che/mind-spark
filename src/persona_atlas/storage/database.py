@@ -29,7 +29,97 @@ def _create_schema_v1(connection: sqlite3.Connection) -> None:
     )
 
 
-_MIGRATIONS: tuple[Migration, ...] = (_create_schema_v1,)
+def _create_schema_v2(connection: sqlite3.Connection) -> None:
+    statements = (
+        """
+        CREATE TABLE conversations (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE runs (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL
+                REFERENCES conversations(id) ON DELETE CASCADE,
+            user_message_id TEXT NOT NULL,
+            final_message_id TEXT,
+            status TEXT NOT NULL,
+            error TEXT,
+            started_at TEXT NOT NULL,
+            completed_at TEXT
+        )
+        """,
+        """
+        CREATE TABLE messages (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL
+                REFERENCES conversations(id) ON DELETE CASCADE,
+            run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+            sequence INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            api_message_json TEXT NOT NULL,
+            display_text TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE (conversation_id, sequence)
+        )
+        """,
+        """
+        CREATE TABLE evidence_claims (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            answer_message_id TEXT NOT NULL
+                REFERENCES messages(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            claim_text TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            UNIQUE (answer_message_id, position)
+        )
+        """,
+        """
+        CREATE TABLE evidence_fragments (
+            claim_id INTEGER NOT NULL
+                REFERENCES evidence_claims(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            fragment_id TEXT NOT NULL,
+            snapshot_json TEXT NOT NULL,
+            PRIMARY KEY (claim_id, position)
+        )
+        """,
+        """
+        CREATE TABLE trace_events (
+            run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+            sequence INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            elapsed_ms INTEGER NOT NULL,
+            payload_json TEXT NOT NULL,
+            PRIMARY KEY (run_id, sequence)
+        )
+        """,
+        """
+        CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY
+                REFERENCES conversations(id) ON DELETE CASCADE,
+            content TEXT NOT NULL,
+            through_sequence INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE INDEX messages_conversation_sequence
+            ON messages(conversation_id, sequence)
+        """,
+        """
+        CREATE INDEX runs_conversation_started
+            ON runs(conversation_id, started_at)
+        """,
+    )
+    for statement in statements:
+        connection.execute(statement)
+
+
+_MIGRATIONS: tuple[Migration, ...] = (_create_schema_v1, _create_schema_v2)
 CURRENT_SCHEMA_VERSION = len(_MIGRATIONS)
 
 

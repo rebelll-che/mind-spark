@@ -21,10 +21,22 @@ def test_initialize_user_database_creates_current_schema(tmp_path: Path) -> None
     assert paths.user_db.is_file()
     assert read_schema_version(paths.user_db) == database.CURRENT_SCHEMA_VERSION
     with closing(sqlite3.connect(paths.user_db)) as connection:
-        settings_table = connection.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'settings'"
-        ).fetchone()
-    assert settings_table == ("settings",)
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+    assert {
+        "settings",
+        "conversations",
+        "runs",
+        "messages",
+        "evidence_claims",
+        "evidence_fragments",
+        "trace_events",
+        "conversation_summaries",
+    } <= tables
 
 
 def test_upgrade_backs_up_existing_database_and_preserves_data(

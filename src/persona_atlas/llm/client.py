@@ -144,3 +144,24 @@ class DeepSeekClient:
             return False
         content = getattr(getattr(choices[0], "message", None), "content", None)
         return bool(content and content.strip())
+
+    def summarize(
+        self,
+        messages: list[dict[str, Any]],
+    ) -> str:
+        """Compress old complete turns without tools or model reasoning."""
+
+        response = self._client.chat.completions.create(
+            model=self.settings.model,
+            messages=messages,
+            max_tokens=4096,
+            stream=False,
+            extra_body={"thinking": {"type": "disabled"}},
+        )
+        choices = getattr(response, "choices", ())
+        if not choices:
+            raise RuntimeError("summary response did not contain a message")
+        content = getattr(getattr(choices[0], "message", None), "content", None)
+        if not isinstance(content, str) or not content.strip():
+            raise RuntimeError("summary response was empty")
+        return content.strip()

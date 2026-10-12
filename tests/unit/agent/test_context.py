@@ -1,0 +1,268 @@
+import json
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+
+from persona_atlas.agent.context import (
+    ContextBuilder,
+    ContextTooLongError,
+    ConversationSummary,
+)
+from persona_atlas.corpus.indexing import build_index
+from persona_atlas.retrieval.search import SearchResponse, SearchSession
+from persona_atlas.storage.conversations import StoredMessage
+
+
+class FakeSummarizer:
+    def __init__(self, result: str = "较早对话的摘要") -> None:
+        self.result = result
+        self.calls: list[tuple[str | None, list[dict[str, object]]]] = []
+
+    def summarize(
+        self,
+        messages: list[dict[str, object]],
+    ) -> str:
+        previous_summary = None
+        if len(messages) > 1 and messages[1]["role"] == "system":
+            previous_summary = str(messages[1]["content"])
+        self.calls.append((previous_summary, messages))
+        return self.result
+
+
+def stored(sequence: int, kind: str, api_message: dict[str, object]) -> StoredMessage:
+    return StoredMessage(
+        id=f"msg-{sequence}",
+        run_id=f"run-{sequence}",
+        sequence=sequence,
+        kind=kind,
+        api_message=api_message,
+        display_text=None,
+        created_at="2026-10-12T00:00:00+00:00",
+    )
+
+
+def build_index_with_one_fragment(tmp_path: Path) -> tuple[Path, object, str]:
+    source = b"source"
+    digest = sha256(source).hexdigest()
+    source_file = f"originals/test/{digest}.txt"
+    source_path = tmp_path / source_file
+    source_path.parent.mkdir(parents=True)
+    source_path.write_bytes(source)
+    works = tmp_path / "works"
+    works.mkdir()
+    (works / "test.md").write_text(
+        f"""---
+title: 测试作品
+authors: [卡尔·马克思]
+contributors: []
+edition: 测试版
+dates: {{written: 1844}}
+text_status: 完整
+source: 测试
+source_file: {source_file}
+source_sha256: "{digest}"
+checked_on: 2026-10-12
+---
+# 正文
+
+异化劳动表现为劳动者同自己的劳动产品相分离。
+""",
+        encoding="utf-8",
+    )
+    index_path = tmp_path / "index.db"
+    built = build_index(works, index_path, tmp_path)
+    result = SearchSession(index_path).search("异化")
+    return index_path, result.fragments[0], built.corpus_digest
+
+
+def tool_history(fragment: object, corpus_digest: str) -> list[StoredMessage]:
+    call = {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "查找材料",
+        "tool_calls": [
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {
+                    "name": "search_corpus",
+                    "arguments": '{"query":"异化"}',
+                },
+            }
+        ],
+    }
+    payload = SearchResponse(
+        query="异化",
+        fragments=(fragment,),
+        searches_remaining=2,
+        search_closed=False,
+        corpus_digest=corpus_digest,
+    ).to_tool_dict()
+    return [
+        stored(0, "user", {"role": "user", "content": "解释异化"}),
+        stored(1, "assistant_tool", call),
+        stored(
+            2,
+            "tool",
+            {
+                "role": "tool",
+                "tool_call_id": "call-1",
+                "content": json.dumps(payload, ensure_ascii=False),
+            },
+        ),
+        stored(
+            3,
+            "assistant_final",
+            {
+                "role": "assistant",
+                "content": '{"answer":"旧回答","evidence":[]}',
+            },
+        ),
+    ]
+
+
+def test_context_keeps_valid_tool_pair_and_loads_visible_material(
+    tmp_path: Path,
+) -> None:
+    index_path, material, digest = build_index_with_one_fragment(tmp_path)
+    history = tool_history(material, digest)
+    builder = ContextBuilder(index_path, FakeSummarizer(), system_prompt="规则")
+
+    plan = builder.build(history, {"role": "user", "content": "只说结论"})
+
+    assert [message["role"] for message in plan.messages] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+    ]
+    assert plan.visible_fragments == {material.fragment_id: material}
+    assert plan.summary_update is None
+
+
+def test_context_removes_stale_tool_call_and_result_as_one_pair(
+    tmp_path: Path,
+) -> None:
+    index_path, material, _digest = build_index_with_one_fragment(tmp_path)
+    history = tool_history(material, "old-corpus")
+    builder = ContextBuilder(index_path, FakeSummarizer(), system_prompt="规则")
+
+    plan = builder.build(history, {"role": "user", "content": "继续"})
+
+    assert [message["role"] for message in plan.messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert plan.visible_fragments == {}
+
+
+def test_context_compresses_oldest_complete_turn_only_after_threshold(
+    tmp_path: Path,
+) -> None:
+    index_path, _material, _digest = build_index_with_one_fragment(tmp_path)
+    summarizer = FakeSummarizer("保留用户早先要求和未解决问题。")
+    history = [
+        stored(0, "user", {"role": "user", "content": "第一问" * 25}),
+        stored(
+            1,
+            "assistant_final",
+            {"role": "assistant", "content": "第一答" * 25},
+        ),
+        stored(2, "user", {"role": "user", "content": "最近一问"}),
+        stored(
+            3,
+            "assistant_final",
+            {"role": "assistant", "content": "最近一答"},
+        ),
+    ]
+    builder = ContextBuilder(
+        index_path,
+        summarizer,
+        context_window=600,
+        max_output_tokens=50,
+        system_prompt="固定规则",
+    )
+
+    plan = builder.build(history, {"role": "user", "content": "当前问题"})
+
+    assert len(summarizer.calls) == 1
+    assert [message["content"] for message in summarizer.calls[0][1][1:]] == [
+        "第一问" * 25,
+        "第一答" * 25,
+    ]
+    assert plan.summary_update is not None
+    assert plan.summary_update.through_sequence == 1
+    assert plan.messages[1] == {
+        "role": "system",
+        "content": "此前会话摘要：\n保留用户早先要求和未解决问题。",
+    }
+    assert {message["content"] for message in plan.messages[-3:]} == {
+        "最近一问",
+        "最近一答",
+        "当前问题",
+    }
+
+
+def test_existing_summary_is_replaced_and_never_becomes_material() -> None:
+    summarizer = FakeSummarizer("错误摘要 frag_1234567890abcdef")
+    builder = ContextBuilder(
+        Path("unused.db"),
+        summarizer,
+        context_window=300,
+        max_output_tokens=20,
+        system_prompt="规则",
+        corpus_digest_reader=lambda _path: "digest",
+        fragment_loader=lambda _path, _ids: {},
+    )
+    history = [
+        stored(2, "user", {"role": "user", "content": "旧问题" * 20}),
+        stored(
+            3,
+            "assistant_final",
+            {"role": "assistant", "content": "旧回答" * 20},
+        ),
+        stored(4, "user", {"role": "user", "content": "最新问题"}),
+        stored(
+            5,
+            "assistant_final",
+            {"role": "assistant", "content": "最新回答"},
+        ),
+    ]
+    old = ConversationSummary("更早的摘要", 1)
+
+    with pytest.raises(ContextTooLongError, match="internal identifier"):
+        builder.build(history, {"role": "user", "content": "继续"}, old)
+
+
+def test_context_fails_without_dropping_history_when_it_cannot_fit() -> None:
+    builder = ContextBuilder(
+        Path("unused.db"),
+        FakeSummarizer(),
+        context_window=120,
+        max_output_tokens=20,
+        system_prompt="规则",
+        corpus_digest_reader=lambda _path: "digest",
+        fragment_loader=lambda _path, _ids: {},
+    )
+    history = [stored(0, "user", {"role": "user", "content": "未解决" * 30})]
+
+    with pytest.raises(ContextTooLongError, match="shorten"):
+        builder.build(history, {"role": "user", "content": "当前问题"})
+
+
+def test_ordinary_context_does_not_require_a_deployed_corpus(tmp_path: Path) -> None:
+    builder = ContextBuilder(
+        tmp_path / "missing-index.db",
+        FakeSummarizer(),
+        system_prompt="规则",
+    )
+
+    plan = builder.build([], {"role": "user", "content": "你好"})
+
+    assert plan.messages[-1] == {"role": "user", "content": "你好"}
+    assert plan.visible_fragments == {}

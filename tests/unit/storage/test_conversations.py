@@ -1,0 +1,226 @@
+from pathlib import Path
+
+from persona_atlas.agent.final_response import EvidenceClaim, FinalResponse
+from persona_atlas.agent.runner import TraceEvent
+from persona_atlas.paths import resolve_app_paths
+from persona_atlas.llm.settings import ModelSettings
+from persona_atlas.retrieval.search import CorpusFragment
+from persona_atlas.storage.conversations import ConversationStore
+from persona_atlas.storage.database import initialize_user_database
+
+
+def fragment() -> CorpusFragment:
+    return CorpusFragment(
+        fragment_id="frag_1234567890abcdef",
+        text="劳动的对象是人的类生活的对象化。",
+        title="1844年经济学哲学手稿",
+        authors=("卡尔·马克思",),
+        contributors=({"name": "测试译者", "role": "译者"},),
+        edition="测试版",
+        dates={"written": "1844"},
+        text_status="complete",
+        heading_path=("异化劳动",),
+        paragraph_start=1,
+        paragraph_end=1,
+        character_start=0,
+        character_end=17,
+        page_start=2,
+        page_end=2,
+        work_path="works/manuscripts.md",
+        source_file="originals/manuscripts/source.pdf",
+    )
+
+
+def create_store(tmp_path: Path) -> ConversationStore:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    return ConversationStore(paths.user_db)
+
+
+def test_successful_run_preserves_api_messages_evidence_and_trace(
+    tmp_path: Path,
+) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+    started = store.start_run(conversation.id, "解释异化劳动")
+    material = fragment()
+    assistant_tool = {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "先查材料",
+        "tool_calls": [
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {
+                    "name": "search_corpus",
+                    "arguments": '{"query":"异化劳动"}',
+                },
+            }
+        ],
+    }
+    tool = {
+        "role": "tool",
+        "tool_call_id": "call-1",
+        "content": '{"fragments":[]}',
+    }
+    final_api = {
+        "role": "assistant",
+        "content": '{"answer":"这是回答","evidence":[]}',
+        "reasoning_content": "形成回答",
+    }
+    response = FinalResponse(
+        answer="这是回答",
+        evidence=(
+            EvidenceClaim(
+                claim_text="这是回答",
+                kind="direct",
+                fragments=(material,),
+            ),
+        ),
+    )
+    trace = (
+        TraceEvent(0, "model_request", 0, {"messages": [{"role": "user"}]}),
+        TraceEvent(1, "final_validation", 12, {"passed": True}),
+    )
+
+    final_message_id = store.complete_run(
+        started.run_id,
+        [assistant_tool, tool, final_api],
+        response,
+        trace,
+    )
+
+    messages = store.load_messages(conversation.id)
+    assert [message.api_message for message in messages] == [
+        {"role": "user", "content": "解释异化劳动"},
+        assistant_tool,
+        tool,
+        final_api,
+    ]
+    assert messages[-1].id == final_message_id
+    assert messages[-1].display_text == "这是回答"
+    evidence = store.load_evidence(final_message_id)
+    assert evidence[0].claim_text == "这是回答"
+    assert evidence[0].fragments[0].fragment_id == material.fragment_id
+    assert evidence[0].fragments[0].snapshot["source_file"] == material.source_file
+    saved_trace = store.load_trace(started.run_id)
+    assert [event.kind for event in saved_trace] == [
+        "model_request",
+        "final_validation",
+    ]
+    assert store.get_run(started.run_id).status == "completed"
+    assert store.get_run(started.run_id).final_message_id == final_message_id
+    store.close()
+
+
+def test_failed_run_keeps_user_message_and_trace_but_no_temporary_answer(
+    tmp_path: Path,
+) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+    started = store.start_run(conversation.id, "没有完成的问题")
+    trace = (TraceEvent(0, "error", 9, {"message": "network failed"}),)
+
+    store.fail_run(started.run_id, "failed", "network failed", trace)
+
+    messages = store.load_messages(conversation.id)
+    assert [message.api_message for message in messages] == [
+        {"role": "user", "content": "没有完成的问题"}
+    ]
+    run = store.get_run(started.run_id)
+    assert run.status == "failed"
+    assert run.error == "network failed"
+    assert store.load_trace(started.run_id)[0].payload == {
+        "message": "network failed"
+    }
+    store.close()
+
+
+def test_deleting_one_conversation_cascades_its_local_records_only(
+    tmp_path: Path,
+) -> None:
+    store = create_store(tmp_path)
+    first = store.create_conversation("第一段对话")
+    second = store.create_conversation("第二段对话")
+    first_run = store.start_run(first.id, "第一条消息")
+    second_run = store.start_run(second.id, "第二条消息")
+    store.fail_run(first_run.run_id, "cancelled", None, ())
+    store.fail_run(second_run.run_id, "failed", "测试失败", ())
+
+    store.delete_conversation(first.id)
+
+    assert store.get_conversation(first.id) is None
+    assert store.get_conversation(second.id) is not None
+    assert store.load_messages(second.id)[0].display_text == "第二条消息"
+    assert store.get_run(second_run.run_id).status == "failed"
+    store.close()
+
+
+def test_conversation_summary_is_replaced_in_one_current_row(tmp_path: Path) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+
+    store.save_summary(conversation.id, "第一份摘要", 3)
+    store.save_summary(conversation.id, "更新后的摘要", 7)
+
+    summary = store.load_summary(conversation.id)
+    assert summary is not None
+    assert summary.content == "更新后的摘要"
+    assert summary.through_sequence == 7
+    store.delete_conversation(conversation.id)
+    assert store.load_summary(conversation.id) is None
+    store.close()
+
+
+def test_trace_redacts_authentication_fields_before_writing(tmp_path: Path) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+    started = store.start_run(conversation.id, "测试")
+    trace = (
+        TraceEvent(
+            0,
+            "request",
+            1,
+            {
+                "Authorization": "Bearer secret-token",
+                "nested": {"api_key": "secret-key", "content": "保留"},
+            },
+        ),
+    )
+
+    store.fail_run(started.run_id, "failed", "测试", trace)
+
+    payload = store.load_trace(started.run_id)[0].payload
+    assert payload == {
+        "Authorization": "[REDACTED]",
+        "nested": {"api_key": "[REDACTED]", "content": "保留"},
+    }
+    database_bytes = resolve_app_paths(tmp_path).user_db.read_bytes()
+    assert b"secret-token" not in database_bytes
+    assert b"secret-key" not in database_bytes
+    store.close()
+
+
+def test_model_settings_keep_only_current_connection_and_test_signature(
+    tmp_path: Path,
+) -> None:
+    store = create_store(tmp_path)
+    original = ModelSettings(reasoning_effort="low")
+
+    store.save_model_settings(original, key_revision=1)
+    assert not store.load_model_settings().connection_tested
+    store.mark_model_connection_tested(original, key_revision=1)
+    tested = store.load_model_settings()
+    assert tested.settings == original
+    assert tested.connection_tested
+
+    changed = ModelSettings(
+        base_url="https://api.deepseek.com/v1",
+        reasoning_effort="low",
+    )
+    store.save_model_settings(changed, key_revision=1)
+    loaded = store.load_model_settings()
+    assert loaded.settings == changed
+    assert not loaded.connection_tested
+    store.close()
