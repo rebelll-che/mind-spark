@@ -218,16 +218,43 @@ class DeepSeekClient:
             close()
 
     def test_connection(self) -> bool:
-        response = self._usable_client().chat.completions.create(
-            model=self.settings.model,
-            messages=[
-                {"role": "system", "content": "Reply with ok."},
-                {"role": "user", "content": "Connection test."},
-            ],
-            max_tokens=16,
-            stream=False,
-            extra_body={"thinking": {"type": "disabled"}},
-        )
+        with self._stream_lock:
+            if self._request_active:
+                raise RuntimeError("a model request is already active")
+            if self._client_needs_rebuild:
+                if not self._owns_client:
+                    raise RuntimeError("cancelled injected model client cannot be reused")
+                self._client = self._new_client()
+                self._client_needs_rebuild = False
+            client = self._client
+            self._request_active = True
+            self._cancel_requested = False
+            self._active_stream = None
+        try:
+            try:
+                response = client.chat.completions.create(
+                    model=self.settings.model,
+                    messages=[
+                        {"role": "system", "content": "Reply with ok."},
+                        {"role": "user", "content": "Connection test."},
+                    ],
+                    max_tokens=16,
+                    stream=False,
+                    extra_body={"thinking": {"type": "disabled"}},
+                )
+            except Exception as error:
+                with self._stream_lock:
+                    cancelled = self._cancel_requested
+                if cancelled:
+                    raise ModelRequestCancelled("model request was cancelled") from error
+                raise
+            with self._stream_lock:
+                cancelled = self._cancel_requested
+            if cancelled:
+                raise ModelRequestCancelled("model request was cancelled")
+        finally:
+            with self._stream_lock:
+                self._request_active = False
         choices = getattr(response, "choices", ())
         if not choices:
             return False

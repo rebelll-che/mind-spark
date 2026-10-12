@@ -2,7 +2,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtCore import QSize
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QLabel, QPushButton
 
 from persona_atlas.agent.final_response import FinalResponse
 from persona_atlas.agent.turn import AgentTurnResult
@@ -74,12 +74,57 @@ def test_composer_draft_survives_opening_and_closing_reader(tmp_path: Path, qtbo
     assert window.composer.toPlainText() == "尚未发送的草稿"
 
 
+def test_reader_shows_saved_adjacent_context_and_hides_internal_source_path(
+    tmp_path: Path,
+    qtbot,
+) -> None:
+    window = make_window(tmp_path, qtbot)
+    reader = window.open_reader(
+        {
+            "title": "测试作品",
+            "context_before": "引用前的相邻内容",
+            "text": "本次回答引用的片段",
+            "context_after": "引用后的相邻内容",
+            "source_file": "originals/private/hash.pdf",
+        }
+    )
+
+    assert reader.viewer.toPlainText() == (
+        "引用前的相邻内容\n\n本次回答引用的片段\n\n引用后的相邻内容"
+    )
+    assert reader.viewer.textCursor().selectedText() == "本次回答引用的片段"
+    labels = [label.text() for label in reader.findChildren(QLabel)]
+    assert "已保存的原文件" in labels
+    assert not any("originals/private/hash.pdf" in label for label in labels)
+    reader.close()
+
+
+def test_window_can_close_while_reader_layer_is_open(tmp_path: Path, qtbot) -> None:
+    window = make_window(tmp_path, qtbot)
+    window.open_reader({"title": "测试作品", "text": "材料上下文"})
+
+    window.close()
+
+    assert not window.isVisible()
+
+
 class ReadyConnection:
     def is_ready(self) -> bool:
         return True
 
     def load_api_key(self) -> str:
         return "test-key"
+
+
+def test_settings_window_is_singleton(tmp_path: Path, qtbot) -> None:
+    window = make_window(tmp_path, qtbot)
+
+    first = window.open_settings()
+    second = window.open_settings()
+
+    assert second is first
+    assert sum(1 for dialog in window._dialogs if dialog is first) == 1
+    first.close()
 
 
 class SuccessfulWorker(QObject):
@@ -205,3 +250,40 @@ def test_retry_reuses_question_without_duplicate_history(tmp_path: Path, qtbot) 
     messages = store.load_messages(conversation.id)
     assert [message.kind for message in messages] == ["user", "assistant_final"]
     assert len(window.findChildren(UserMessage)) == 1
+
+
+def test_unsaved_completed_answer_stays_visible_as_retryable_failure(
+    tmp_path: Path,
+    qtbot,
+    monkeypatch,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+
+    def fail_write(*_args, **_kwargs):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(store, "complete_run", fail_write)
+    monkeypatch.setattr(store, "fail_run", fail_write)
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=ReadyConnection(),
+        worker_factory=lambda *_args, **_kwargs: SuccessfulWorker(),
+    )
+    qtbot.addWidget(window)
+    window.composer.setPlainText("无法保存时也要留下失败卡片")
+
+    window.send_button.click()
+    qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
+
+    visible_text = "\n".join(
+        label.text() for label in window.message_container.findChildren(QLabel)
+    )
+    assert "回答已经生成，但无法保存到本地" in visible_text
+    assert any(
+        button.text() == "重试"
+        for button in window.findChildren(QPushButton)
+    )

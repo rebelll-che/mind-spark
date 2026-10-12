@@ -115,3 +115,30 @@ def test_connection_fields_are_locked_until_test_finishes(tmp_path: Path, qtbot)
     assert dialog.base_url_edit.isEnabled()
     assert dialog.save_button.isEnabled()
     dialog.close()
+
+
+def test_closing_dialog_cancels_running_connection_test(tmp_path: Path, qtbot) -> None:
+    dialog, _store, _manager = make_dialog(tmp_path, qtbot)
+    entered = Event()
+    cancelled = Event()
+
+    class BlockingClient:
+        def test_connection(self) -> bool:
+            entered.set()
+            cancelled.wait(5)
+            return False
+
+        def cancel(self) -> None:
+            cancelled.set()
+
+    dialog._client_factory = lambda _settings, _key: BlockingClient()
+    dialog.api_key_edit.setText("secret-key")
+    dialog.enabled_checkbox.setChecked(True)
+    dialog.show()
+    dialog.test_button.click()
+    qtbot.waitUntil(entered.is_set)
+
+    dialog.close()
+
+    assert cancelled.is_set()
+    assert not dialog.isVisible()

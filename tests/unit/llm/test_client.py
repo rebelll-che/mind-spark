@@ -310,6 +310,49 @@ def test_cancel_closes_client_while_summary_is_blocked() -> None:
     assert isinstance(caught[0], ModelRequestCancelled)
 
 
+def test_cancel_closes_client_while_connection_test_is_blocked() -> None:
+    entered = Event()
+    released = Event()
+    caught: list[BaseException] = []
+
+    class BlockingCompletions:
+        def create(self, **kwargs: object) -> object:
+            entered.set()
+            released.wait(5)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))]
+            )
+
+    class BlockingOpenAI:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=BlockingCompletions())
+
+        def close(self) -> None:
+            released.set()
+
+    client = DeepSeekClient(
+        ModelSettings(),
+        "secret",
+        client=BlockingOpenAI(),
+    )
+
+    def execute() -> None:
+        try:
+            client.test_connection()
+        except BaseException as error:
+            caught.append(error)
+
+    thread = Thread(target=execute)
+    thread.start()
+    assert entered.wait(1)
+    client.cancel()
+    thread.join(1)
+
+    assert not thread.is_alive()
+    assert len(caught) == 1
+    assert isinstance(caught[0], ModelRequestCancelled)
+
+
 def test_owned_sdk_client_is_rebuilt_after_create_stage_cancel(monkeypatch) -> None:
     entered = Event()
     released = Event()

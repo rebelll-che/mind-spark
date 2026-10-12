@@ -1,6 +1,11 @@
 from pathlib import Path
 
-from persona_atlas.llm.configuration import ModelConnectionManager
+import pytest
+
+from persona_atlas.llm.configuration import (
+    ModelConnectionManager,
+    StaleConnectionTestError,
+)
 from persona_atlas.llm.credentials import ApiKeyStore
 from persona_atlas.llm.settings import ModelSettings
 from persona_atlas.paths import resolve_app_paths
@@ -63,5 +68,26 @@ def test_changing_connection_settings_invalidates_previous_test(tmp_path: Path) 
     )
     connection.save_settings(changed)
 
+    assert not connection.is_ready()
+    store.close()
+
+
+def test_finished_test_cannot_restore_settings_changed_while_it_was_running(
+    tmp_path: Path,
+) -> None:
+    connection, store = manager(tmp_path)
+    original = ModelSettings(enabled=True, reasoning_effort="low")
+    connection.save_key(original, "secret")
+    tested_revision = store.load_model_settings().key_revision
+    changed = ModelSettings(enabled=True, reasoning_effort="high")
+    connection.save_settings(changed)
+
+    with pytest.raises(StaleConnectionTestError):
+        connection.mark_tested(
+            original,
+            expected_key_revision=tested_revision,
+        )
+
+    assert store.load_model_settings().settings == changed
     assert not connection.is_ready()
     store.close()

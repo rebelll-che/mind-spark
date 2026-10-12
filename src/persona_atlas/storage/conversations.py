@@ -472,7 +472,28 @@ class ConversationStore:
 
         timestamp = _now()
         with self._connection:
-            cursor = self._connection.execute(
+            running = self._connection.execute(
+                """
+                SELECT runs.id,
+                       COALESCE(MAX(trace_events.sequence), -1) + 1 AS next_sequence
+                FROM runs
+                LEFT JOIN trace_events ON trace_events.run_id = runs.id
+                WHERE runs.status = 'running'
+                GROUP BY runs.id
+                """
+            ).fetchall()
+            for row in running:
+                self._connection.execute(
+                    "INSERT INTO trace_events VALUES (?, ?, ?, ?, ?)",
+                    (
+                        row["id"],
+                        row["next_sequence"],
+                        "process_interrupted",
+                        0,
+                        _json({"reason": "previous process ended before completion"}),
+                    ),
+                )
+            self._connection.execute(
                 """
                 UPDATE runs
                 SET status = 'failed',
@@ -482,7 +503,7 @@ class ConversationStore:
                 """,
                 (timestamp,),
             )
-        return cursor.rowcount
+        return len(running)
 
     def load_trace(self, run_id: str) -> tuple[TraceEvent, ...]:
         rows = self._connection.execute(

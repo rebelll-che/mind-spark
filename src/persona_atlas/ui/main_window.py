@@ -6,8 +6,14 @@ from pathlib import Path
 from typing import Any, Mapping
 import logging
 
-from PySide6.QtCore import QThread, Qt, QUrl, Slot
-from PySide6.QtGui import QAction, QDesktopServices
+from PySide6.QtCore import QThread, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QDesktopServices,
+    QTextCharFormat,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -45,6 +51,8 @@ from persona_atlas.ui.worker import AgentWorker
 class SourceReaderLayer(QFrame):
     """Temporarily cover the conversation with its saved material snapshot."""
 
+    closed = Signal()
+
     def __init__(
         self,
         paths: AppPaths,
@@ -81,10 +89,26 @@ class SourceReaderLayer(QFrame):
         metadata.setWordWrap(True)
         layout.addWidget(metadata)
 
+        context_before = str(fragment.get("context_before") or "")
         content = str(fragment.get("text") or "")
+        context_after = str(fragment.get("context_after") or "")
+        displayed_parts = [
+            part for part in (context_before, content, context_after) if part
+        ]
+        displayed_content = "\n\n".join(displayed_parts)
         self.viewer = QTextEdit(self)
         self.viewer.setReadOnly(True)
-        self.viewer.setPlainText(content)
+        self.viewer.setPlainText(displayed_content)
+        if content:
+            content_start = len(context_before) + (2 if context_before else 0)
+            cursor = self.viewer.textCursor()
+            cursor.setPosition(content_start)
+            cursor.setPosition(content_start + len(content), QTextCursor.MoveMode.KeepAnchor)
+            highlight = QTextCharFormat()
+            highlight.setBackground(QColor("#f3e6c8"))
+            cursor.mergeCharFormat(highlight)
+            self.viewer.setTextCursor(cursor)
+            self.viewer.ensureCursorVisible()
         layout.addWidget(self.viewer)
 
         source_file = fragment.get("source_file")
@@ -92,7 +116,7 @@ class SourceReaderLayer(QFrame):
             source_path = (paths.corpus / Path(source_file)).resolve()
             corpus_root = paths.corpus.resolve()
             if source_path.is_relative_to(corpus_root):
-                source_label = QLabel(f"原文件：{source_file}", self)
+                source_label = QLabel("已保存的原文件", self)
                 source_label.setTextFormat(Qt.TextFormat.PlainText)
                 source_label.setObjectName("subtleLabel")
                 layout.addWidget(source_label)
@@ -104,6 +128,10 @@ class SourceReaderLayer(QFrame):
                         )
                     )
                     layout.addWidget(open_location, alignment=Qt.AlignmentFlag.AlignLeft)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.closed.emit()
+        super().closeEvent(event)
 
 
 class MainWindow(QMainWindow):
@@ -127,6 +155,7 @@ class MainWindow(QMainWindow):
         self.current_conversation_id: str | None = None
         self._reader_layer: SourceReaderLayer | None = None
         self._dialogs: list[QDialog] = []
+        self._ephemeral_failures: dict[str, str] = {}
         self._worker: AgentWorker | None = None
         self._worker_thread: QThread | None = None
         self._temporary_answer: AssistantMessage | None = None
@@ -334,6 +363,20 @@ class MainWindow(QMainWindow):
                 self.message_layout.addWidget(
                     UserMessage(user_message.display_text, self.message_container)
                 )
+            if run.id in self._ephemeral_failures:
+                self.message_layout.addWidget(
+                    RunStateMessage(
+                        "失败",
+                        self._ephemeral_failures[run.id],
+                        on_retry=(
+                            lambda _checked=False, value=run.id: self.retry_ephemeral_run(
+                                value
+                            )
+                        ),
+                        parent=self.message_container,
+                    )
+                )
+                continue
             if run.status == "completed" and run.final_message_id:
                 final_message = by_id.get(run.final_message_id)
                 if final_message is not None and final_message.display_text is not None:
@@ -458,6 +501,24 @@ class MainWindow(QMainWindow):
             clear_composer=False,
         )
 
+    def retry_ephemeral_run(self, run_id: str) -> None:
+        if self.active_run_id is not None or self._worker_thread is not None:
+            return
+        detail = self._ephemeral_failures.get(run_id)
+        if detail is None:
+            return
+        if not self._ready_api_key():
+            return
+        try:
+            run = self.store.get_run(run_id)
+            if run.status == "running":
+                self.store.fail_run(run_id, "failed", detail, ())
+            self._ephemeral_failures.pop(run_id, None)
+            self.retry_run(run_id)
+        except Exception:
+            self._ephemeral_failures[run_id] = detail
+            self.run_status.setText("本地保存仍不可用，暂时无法重试。")
+
     def _start_worker(
         self,
         conversation_id: str,
@@ -567,6 +628,9 @@ class MainWindow(QMainWindow):
                 logging.getLogger("persona_atlas").exception(
                     "failed run state could not be saved"
                 )
+                self._ephemeral_failures[run_id] = (
+                    "回答已经生成，但无法保存到本地，可以重试。"
+                )
             self._finish_run_ui("失败")
             return
         self._save_summary_update(result.summary_update)
@@ -636,6 +700,12 @@ class MainWindow(QMainWindow):
         return dialog
 
     def open_settings(self) -> SettingsDialog:
+        for existing in self._dialogs:
+            if isinstance(existing, SettingsDialog):
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return existing
         dialog = SettingsDialog(self.store, self.connection_manager, self)
         self._dialogs.append(dialog)
         dialog.finished.connect(lambda _value, item=dialog: self._forget_dialog(item))
@@ -674,9 +744,7 @@ class MainWindow(QMainWindow):
         scroll_position = self.message_scroll.verticalScrollBar().value()
         reader = SourceReaderLayer(self.paths, fragment, self.main_panel)
         reader.setGeometry(self.main_panel.rect())
-        reader.destroyed.connect(
-            lambda: self._restore_after_reader(scroll_position)
-        )
+        reader.closed.connect(lambda: self._restore_after_reader(scroll_position))
         self._reader_layer = reader
         reader.show()
         reader.raise_()
@@ -692,6 +760,11 @@ class MainWindow(QMainWindow):
             self._reader_layer.setGeometry(self.main_panel.rect())
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        for dialog in tuple(self._dialogs):
+            if isinstance(dialog, SettingsDialog) and not dialog.shutdown():
+                self.run_status.setText("正在停止连接测试，请稍候再关闭。")
+                event.ignore()
+                return
         if self._worker is not None:
             self._worker.cancel()
         if self._worker_thread is not None and self._worker_thread.isRunning():

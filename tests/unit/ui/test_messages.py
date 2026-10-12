@@ -78,3 +78,25 @@ def test_trace_explains_when_provider_did_not_return_usage(qtbot) -> None:
     qtbot.addWidget(dialog)
 
     assert "供应商未提供" in dialog.viewer.toPlainText()
+
+
+def test_trace_explains_each_missing_cache_usage_field(qtbot) -> None:
+    dialog = TraceDialog(
+        (
+            TraceEvent(
+                0,
+                "model_response",
+                10,
+                {
+                    "usage": {
+                        "prompt_tokens": 12,
+                        "prompt_cache_hit_tokens": None,
+                        "prompt_cache_miss_tokens": None,
+                    }
+                },
+            ),
+        )
+    )
+    qtbot.addWidget(dialog)
+
+    assert dialog.viewer.toPlainText().count("供应商未提供") == 2

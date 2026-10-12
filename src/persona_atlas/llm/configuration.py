@@ -27,6 +27,10 @@ class ModelSettingsStore(Protocol):
     ) -> None: ...
 
 
+class StaleConnectionTestError(RuntimeError):
+    """Raised when settings or credentials changed during a connection test."""
+
+
 class ModelConnectionManager:
     """Provide one safe application entry point for connection changes."""
 
@@ -80,14 +84,20 @@ class ModelConnectionManager:
             self._key_store.save(settings, previous_key)
             raise
 
-    def mark_tested(self, settings: ModelSettings) -> None:
+    def mark_tested(
+        self,
+        settings: ModelSettings,
+        *,
+        expected_key_revision: int | None = None,
+    ) -> None:
         current = self._settings_store.load_model_settings()
-        if current.settings != settings:
-            self._settings_store.save_model_settings(
-                settings,
-                key_revision=current.key_revision,
+        if current.settings != settings or (
+            expected_key_revision is not None
+            and current.key_revision != expected_key_revision
+        ):
+            raise StaleConnectionTestError(
+                "model settings changed while the connection test was running"
             )
-            current = self._settings_store.load_model_settings()
         if self._key_store.load(settings) is None:
             raise ValueError("API key must be saved before testing the connection")
         self._settings_store.mark_model_connection_tested(

@@ -143,6 +143,13 @@ class TraceDialog(QDialog):
             payload = deepcopy(event.payload)
             if "usage" in payload and payload["usage"] is None:
                 payload["usage"] = "供应商未提供"
+            elif isinstance(payload.get("usage"), dict):
+                for field in (
+                    "prompt_cache_hit_tokens",
+                    "prompt_cache_miss_tokens",
+                ):
+                    if payload["usage"].get(field) is None:
+                        payload["usage"][field] = "供应商未提供"
             rendered.append(
                 f"{position}. {event.kind} · {event.elapsed_ms} ms\n"
                 + json.dumps(payload, ensure_ascii=False, indent=2)

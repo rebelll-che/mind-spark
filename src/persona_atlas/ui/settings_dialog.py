@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from threading import Event
 
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 from PySide6.QtWidgets import (
@@ -19,7 +20,10 @@ from PySide6.QtWidgets import (
 )
 
 from persona_atlas.llm.client import DeepSeekClient
-from persona_atlas.llm.configuration import ModelConnectionManager
+from persona_atlas.llm.configuration import (
+    ModelConnectionManager,
+    StaleConnectionTestError,
+)
 from persona_atlas.llm.settings import ModelSettings, SettingsError
 from persona_atlas.storage.conversations import ConversationStore
 
@@ -39,18 +43,34 @@ class _ConnectionTestWorker(QObject):
         self._settings = settings
         self._api_key = api_key
         self._client_factory = client_factory
+        self._cancelled = Event()
+        self._client: DeepSeekClient | None = None
 
     @Slot()
     def run(self) -> None:
         try:
-            if not self._client_factory(self._settings, self._api_key).test_connection():
+            client = self._client_factory(self._settings, self._api_key)
+            self._client = client
+            if self._cancelled.is_set():
+                client.cancel()
+                return
+            if not client.test_connection():
                 raise RuntimeError("empty response")
         except Exception:
-            self.failed.emit("连接测试失败，请检查地址、模型和 API Key。")
+            if not self._cancelled.is_set():
+                self.failed.emit("连接测试失败，请检查地址、模型和 API Key。")
         else:
-            self.succeeded.emit()
+            if not self._cancelled.is_set():
+                self.succeeded.emit()
         finally:
+            self._client = None
             self.finished.emit()
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+        client = self._client
+        if client is not None:
+            client.cancel()
 
 
 class SettingsDialog(QDialog):
@@ -73,6 +93,7 @@ class SettingsDialog(QDialog):
         self._thread: QThread | None = None
         self._worker: _ConnectionTestWorker | None = None
         self._testing_settings: ModelSettings | None = None
+        self._testing_key_revision: int | None = None
         self._loaded = store.load_model_settings()
 
         layout = QVBoxLayout(self)
@@ -189,7 +210,8 @@ class SettingsDialog(QDialog):
             return
         if not self._save():
             return
-        settings = self._store.load_model_settings().settings
+        configuration = self._store.load_model_settings()
+        settings = configuration.settings
         try:
             api_key = self._manager.load_api_key()
         except Exception:
@@ -212,6 +234,7 @@ class SettingsDialog(QDialog):
         self._thread = thread
         self._worker = worker
         self._testing_settings = settings
+        self._testing_key_revision = configuration.key_revision
         thread.start()
 
     @Slot()
@@ -220,7 +243,12 @@ class SettingsDialog(QDialog):
         if settings is None:
             return
         try:
-            self._manager.mark_tested(settings)
+            self._manager.mark_tested(
+                settings,
+                expected_key_revision=self._testing_key_revision,
+            )
+        except StaleConnectionTestError:
+            self.feedback_label.setText("连接测试期间设置发生了变化，请重新测试。")
         except Exception:
             self.feedback_label.setText("连接成功，但保存测试结果失败。")
         else:
@@ -231,14 +259,24 @@ class SettingsDialog(QDialog):
         self._thread = None
         self._worker = None
         self._testing_settings = None
+        self._testing_key_revision = None
         self.test_button.setEnabled(True)
         self._set_form_enabled(True)
         if thread is not None:
             thread.deleteLater()
 
+    def shutdown(self, wait_ms: int = 5000) -> bool:
+        thread = self._thread
+        if thread is None or not thread.isRunning():
+            return True
+        if self._worker is not None:
+            self._worker.cancel()
+        thread.quit()
+        return thread.wait(wait_ms)
+
     def closeEvent(self, event) -> None:  # noqa: N802
-        if self._thread is not None and self._thread.isRunning():
-            self.feedback_label.setText("连接测试正在进行，请等待测试结束后关闭。")
+        if not self.shutdown():
+            self.feedback_label.setText("连接测试仍在停止，请稍后再关闭。")
             event.ignore()
             return
         super().closeEvent(event)

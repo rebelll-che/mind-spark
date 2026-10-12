@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 import sqlite3
@@ -43,6 +43,8 @@ class CorpusFragment:
     work_path: str
     source_file: str
     source_sha256: str = ""
+    context_before: str = ""
+    context_after: str = ""
 
     def to_tool_dict(self) -> dict[str, Any]:
         """Return the material fields the model is allowed to receive."""
@@ -73,6 +75,8 @@ class CorpusFragment:
             "work_path": self.work_path,
             "source_file": self.source_file,
             "source_sha256": self.source_sha256,
+            "context_before": self.context_before,
+            "context_after": self.context_after,
         }
 
 
@@ -175,6 +179,62 @@ def _row_to_fragment(row: sqlite3.Row) -> CorpusFragment:
     )
 
 
+def _with_adjacent_context(
+    connection: sqlite3.Connection,
+    rows: Sequence[sqlite3.Row],
+) -> tuple[CorpusFragment, ...]:
+    fragments: list[CorpusFragment] = []
+    for row in rows:
+        previous = connection.execute(
+            """
+            SELECT text FROM fragments
+            WHERE work_path = ?
+              AND fragment_id <> ?
+              AND (
+                  paragraph_end < ?
+                  OR (paragraph_end = ? AND character_end <= ?)
+              )
+            ORDER BY paragraph_end DESC, character_end DESC
+            LIMIT 1
+            """,
+            (
+                row["work_path"],
+                row["fragment_id"],
+                row["paragraph_start"],
+                row["paragraph_start"],
+                row["character_start"],
+            ),
+        ).fetchone()
+        following = connection.execute(
+            """
+            SELECT text FROM fragments
+            WHERE work_path = ?
+              AND fragment_id <> ?
+              AND (
+                  paragraph_start > ?
+                  OR (paragraph_start = ? AND character_start >= ?)
+              )
+            ORDER BY paragraph_start, character_start
+            LIMIT 1
+            """,
+            (
+                row["work_path"],
+                row["fragment_id"],
+                row["paragraph_end"],
+                row["paragraph_end"],
+                row["character_end"],
+            ),
+        ).fetchone()
+        fragments.append(
+            replace(
+                _row_to_fragment(row),
+                context_before=previous["text"] if previous is not None else "",
+                context_after=following["text"] if following is not None else "",
+            )
+        )
+    return tuple(fragments)
+
+
 def search_index(
     index_path: Path,
     query: str,
@@ -205,11 +265,12 @@ def search_index(
                 """,
                 (fts_query, limit),
             ).fetchall()
+            fragments = _with_adjacent_context(connection, rows)
         finally:
             connection.close()
     except sqlite3.Error as error:
         raise RetrievalError(f"corpus search failed: {error}") from error
-    return tuple(_row_to_fragment(row) for row in rows)
+    return fragments
 
 
 def read_corpus_digest(index_path: Path) -> str:
@@ -254,11 +315,12 @@ def load_fragments(
                 f"SELECT * FROM fragments WHERE fragment_id IN ({placeholders})",
                 unique_ids,
             ).fetchall()
+            fragments = _with_adjacent_context(connection, rows)
         finally:
             connection.close()
     except sqlite3.Error as error:
         raise RetrievalError(f"corpus fragments could not be read: {error}") from error
-    found = {row["fragment_id"]: _row_to_fragment(row) for row in rows}
+    found = {fragment.fragment_id: fragment for fragment in fragments}
     return {
         identifier: found[identifier]
         for identifier in unique_ids

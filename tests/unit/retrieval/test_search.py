@@ -97,6 +97,31 @@ def test_search_uses_or_candidates_bm25_and_returns_source_details(
     assert results[0].work_path == "both.md"
 
 
+def test_search_snapshot_keeps_adjacent_context_without_sending_it_to_model(
+    tmp_path: Path,
+) -> None:
+    create_work(
+        tmp_path,
+        name="context",
+        title="上下文测试",
+        body=(
+            f"{'前文。' * 170}\n\n"
+            f"{'需要引用的中间段。' * 90}\n\n"
+            f"{'后文。' * 170}"
+        ),
+    )
+    index_path = tmp_path / "index.db"
+    build_index(tmp_path / "works", index_path, tmp_path)
+
+    result = search_index(index_path, "需要引用的中间段")[0]
+
+    assert "前文" in result.context_before
+    assert "后文" in result.context_after
+    assert "context_before" not in result.to_tool_dict()
+    assert result.to_snapshot_dict()["context_before"] == result.context_before
+    assert result.to_snapshot_dict()["context_after"] == result.context_after
+
+
 def test_search_quotes_fts_control_characters(tmp_path: Path) -> None:
     index_path = build_small_index(tmp_path)
 
