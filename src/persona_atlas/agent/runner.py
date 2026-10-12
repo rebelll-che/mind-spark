@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 import json
+from threading import Event
 from time import monotonic
 from typing import Any, Protocol
 
@@ -84,6 +85,7 @@ class AgentRunError(RuntimeError):
 class AgentRunResult:
     response: FinalResponse
     messages: tuple[dict[str, Any], ...]
+    message_metadata: tuple[dict[str, Any], ...]
     visible_fragments: dict[str, CorpusFragment]
     trace: tuple[TraceEvent, ...]
 
@@ -149,6 +151,15 @@ class AgentRunner:
         self._max_run_seconds = max_run_seconds
         self._trace: list[TraceEvent] = []
         self._started = 0.0
+        self._cancelled = Event()
+
+    def cancel(self) -> None:
+        """Cancel this run and close a blocked model stream when supported."""
+
+        self._cancelled.set()
+        cancel = getattr(self._client, "cancel", None)
+        if callable(cancel):
+            cancel()
 
     def _record(self, kind: str, payload: dict[str, Any]) -> None:
         self._trace.append(
@@ -165,7 +176,7 @@ class AgentRunner:
         return AgentRunError(message, self._trace)
 
     def _check_limits(self) -> None:
-        if self._is_cancelled():
+        if self._cancelled.is_set() or self._is_cancelled():
             raise self._fail("Agent run was cancelled")
         if self._clock() - self._started >= self._max_run_seconds:
             raise self._fail("Agent run exceeded the total time limit")
@@ -174,8 +185,9 @@ class AgentRunner:
         self,
         messages: Sequence[dict[str, Any]],
         tools: Sequence[dict[str, Any]],
+        forbidden_identifiers: set[str],
     ) -> tuple[_CompleteModelResponse, AnswerStreamDecoder, FinalResponseError | None]:
-        decoder = AnswerStreamDecoder()
+        decoder = AnswerStreamDecoder(forbidden_identifiers)
         stream_error: FinalResponseError | None = None
         contents: list[str] = []
         reasoning: list[str] = []
@@ -184,6 +196,42 @@ class AgentRunner:
         response_id: str | None = None
         model: str | None = None
         usage: TokenUsage | None = None
+
+        def complete_response() -> _CompleteModelResponse:
+            return _CompleteModelResponse(
+                response_id=response_id,
+                model=model,
+                content="".join(contents),
+                reasoning_content="".join(reasoning),
+                tool_calls=tuple(
+                    tool_calls[index] for index in sorted(tool_calls)
+                ),
+                finish_reason=finish_reason,
+                usage=usage,
+            )
+
+        def record_response(
+            response: _CompleteModelResponse,
+            *,
+            completed: bool,
+            error_type: str | None = None,
+        ) -> None:
+            self._record(
+                "model_response",
+                {
+                    "response_id": response.response_id,
+                    "model": response.model,
+                    "content": response.content,
+                    "reasoning_content": response.reasoning_content,
+                    "tool_calls": [
+                        call.to_api_dict() for call in response.tool_calls
+                    ],
+                    "finish_reason": response.finish_reason,
+                    "usage": asdict(response.usage) if response.usage else None,
+                    "completed": completed,
+                    "error_type": error_type,
+                },
+            )
 
         try:
             for delta in self._client.stream(messages, tools):
@@ -215,33 +263,31 @@ class AgentRunner:
                     finish_reason = delta.finish_reason
                 if delta.usage is not None:
                     usage = delta.usage
-        except AgentRunError:
-            raise
+            self._check_limits()
+        except AgentRunError as error:
+            if self._trace and self._trace[-1].kind == "error":
+                self._trace.pop()
+            response = complete_response()
+            record_response(
+                response,
+                completed=False,
+                error_type=type(error).__name__,
+            )
+            raise self._fail(str(error)) from error
         except Exception as error:
+            response = complete_response()
+            record_response(
+                response,
+                completed=False,
+                error_type=type(error).__name__,
+            )
+            if self._cancelled.is_set() or self._is_cancelled():
+                raise self._fail("Agent run was cancelled") from error
             message = f"model request failed ({type(error).__name__})"
             raise self._fail(message) from error
 
-        response = _CompleteModelResponse(
-            response_id=response_id,
-            model=model,
-            content="".join(contents),
-            reasoning_content="".join(reasoning),
-            tool_calls=tuple(tool_calls[index] for index in sorted(tool_calls)),
-            finish_reason=finish_reason,
-            usage=usage,
-        )
-        self._record(
-            "model_response",
-            {
-                "response_id": response.response_id,
-                "model": response.model,
-                "content": response.content,
-                "reasoning_content": response.reasoning_content,
-                "tool_calls": [call.to_api_dict() for call in response.tool_calls],
-                "finish_reason": response.finish_reason,
-                "usage": asdict(response.usage) if response.usage else None,
-            },
-        )
+        response = complete_response()
+        record_response(response, completed=True)
         return response, decoder, stream_error
 
     @staticmethod
@@ -259,7 +305,7 @@ class AgentRunner:
             raise ValueError("search query must be non-empty text")
         return query.strip()
 
-    def run(
+    def _run(
         self,
         messages: Sequence[dict[str, Any]],
         *,
@@ -267,8 +313,25 @@ class AgentRunner:
     ) -> AgentRunResult:
         self._trace = []
         self._started = self._clock()
+        self._cancelled.clear()
         working_messages = [deepcopy(message) for message in messages]
+        message_metadata: list[dict[str, Any]] = [
+            {} for _message in working_messages
+        ]
         available = dict(visible_fragments or {})
+        internal_identifiers: set[str] = set()
+        for message in working_messages:
+            tool_call_id = message.get("tool_call_id")
+            if isinstance(tool_call_id, str) and tool_call_id:
+                internal_identifiers.add(tool_call_id)
+            calls = message.get("tool_calls")
+            if isinstance(calls, list):
+                for call in calls:
+                    if not isinstance(call, dict):
+                        continue
+                    call_id = call.get("id")
+                    if isinstance(call_id, str) and call_id:
+                        internal_identifiers.add(call_id)
         tools = [deepcopy(SEARCH_TOOL)]
 
         for request_number in range(1, 5):
@@ -284,7 +347,9 @@ class AgentRunner:
                 },
             )
             response, decoder, stream_error = self._read_response(
-                request_messages, request_tools
+                request_messages,
+                request_tools,
+                internal_identifiers,
             )
             if response.tool_calls:
                 self._on_answer_reset()
@@ -306,6 +371,8 @@ class AgentRunner:
                 for fragment in search_result.fragments:
                     available[fragment.fragment_id] = fragment
                 tool_payload = search_result.to_tool_dict()
+                if call.id:
+                    internal_identifiers.add(call.id)
                 self._record(
                     "tool_result",
                     {
@@ -336,6 +403,12 @@ class AgentRunner:
                         },
                     ]
                 )
+                message_metadata.extend(
+                    [
+                        {},
+                        {"corpus_digest": search_result.corpus_digest},
+                    ]
+                )
                 continue
 
             if response.finish_reason != "stop":
@@ -348,7 +421,11 @@ class AgentRunner:
                 tail = decoder.finish()
                 if tail:
                     self._on_answer_delta(tail)
-                final_response = parse_final_response(response.content, available)
+                final_response = parse_final_response(
+                    response.content,
+                    available,
+                    forbidden_identifiers=internal_identifiers,
+                )
             except FinalResponseError as error:
                 raise self._fail(str(error)) from error
             final_message: dict[str, Any] = {
@@ -358,6 +435,7 @@ class AgentRunner:
             if response.reasoning_content:
                 final_message["reasoning_content"] = response.reasoning_content
             working_messages.append(final_message)
+            message_metadata.append({})
             self._record(
                 "final_validation",
                 {
@@ -378,8 +456,21 @@ class AgentRunner:
             return AgentRunResult(
                 response=final_response,
                 messages=tuple(working_messages),
+                message_metadata=tuple(message_metadata),
                 visible_fragments=available,
                 trace=tuple(self._trace),
             )
 
         raise self._fail("model request limit reached")
+
+    def run(
+        self,
+        messages: Sequence[dict[str, Any]],
+        *,
+        visible_fragments: Mapping[str, CorpusFragment] | None = None,
+    ) -> AgentRunResult:
+        try:
+            return self._run(messages, visible_fragments=visible_fragments)
+        except AgentRunError:
+            self._on_answer_reset()
+            raise

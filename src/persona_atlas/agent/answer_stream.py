@@ -24,7 +24,7 @@ _ESCAPES = {
 class AnswerStreamDecoder:
     """Read JSON chunks while keeping evidence and internal IDs hidden."""
 
-    def __init__(self) -> None:
+    def __init__(self, forbidden_identifiers: set[str] | None = None) -> None:
         self._depth = 0
         self._expect_top_key = False
         self._pending_key: str | None = None
@@ -38,6 +38,13 @@ class AnswerStreamDecoder:
         self._answer_started = False
         self._answer_complete = False
         self._safe_buffer = ""
+        self._forbidden_identifiers = {
+            value for value in (forbidden_identifiers or set()) if value
+        }
+        longest = max(
+            [_ID_LENGTH, *(len(value) for value in self._forbidden_identifiers)]
+        )
+        self._safe_suffix_length = longest - 1
 
     def _start_string(self) -> None:
         self._in_string = True
@@ -48,6 +55,8 @@ class AnswerStreamDecoder:
         if self._depth == 1 and self._expect_top_key:
             self._string_kind = "key"
         elif self._depth == 1 and self._awaiting_top_value == "answer":
+            if self._answer_started:
+                raise FinalResponseError("final JSON contains a duplicate answer field")
             self._string_kind = "answer"
             self._answer_started = True
             self._awaiting_top_value = None
@@ -63,9 +72,11 @@ class AnswerStreamDecoder:
         if self._string_kind != "answer":
             return ""
         self._safe_buffer += character
-        if _FRAGMENT_ID.search(self._safe_buffer):
-            raise FinalResponseError("answer contains an internal fragment identifier")
-        safe_count = len(self._safe_buffer) - (_ID_LENGTH - 1)
+        if _FRAGMENT_ID.search(self._safe_buffer) or any(
+            value in self._safe_buffer for value in self._forbidden_identifiers
+        ):
+            raise FinalResponseError("answer contains an internal identifier")
+        safe_count = len(self._safe_buffer) - self._safe_suffix_length
         if safe_count <= 0:
             return ""
         visible = self._safe_buffer[:safe_count]
@@ -162,8 +173,10 @@ class AnswerStreamDecoder:
 
         if not self._answer_started or not self._answer_complete:
             raise FinalResponseError("stream did not contain a complete answer string")
-        if _FRAGMENT_ID.search(self._safe_buffer):
-            raise FinalResponseError("answer contains an internal fragment identifier")
+        if _FRAGMENT_ID.search(self._safe_buffer) or any(
+            value in self._safe_buffer for value in self._forbidden_identifiers
+        ):
+            raise FinalResponseError("answer contains an internal identifier")
         visible = self._safe_buffer
         self._safe_buffer = ""
         return visible

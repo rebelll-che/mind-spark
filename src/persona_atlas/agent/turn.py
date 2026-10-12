@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Protocol
 
-from persona_atlas.agent.context import ConversationSummary
+from persona_atlas.agent.context import ConversationSummary, SummaryCallError
 from persona_atlas.agent.final_response import FinalResponse
 from persona_atlas.agent.runner import (
     AgentRunError,
@@ -29,6 +29,7 @@ class ContextPreparer(Protocol):
 class AgentTurnResult:
     response: FinalResponse
     api_messages: tuple[dict[str, Any], ...]
+    message_metadata: tuple[dict[str, Any], ...]
     summary_update: ConversationSummary | None
     trace: tuple[TraceEvent, ...]
 
@@ -78,11 +79,32 @@ class AgentTurn:
                 current_user_message,
                 summary,
             )
+        except SummaryCallError as error:
+            _append_event(
+                trace,
+                "summary_request",
+                {
+                    "messages": list(error.request),
+                    "tools": [],
+                    "reasoning": "disabled",
+                    "max_output_tokens": 4096,
+                },
+            )
+            _append_event(
+                trace,
+                "summary_error",
+                {"error_type": error.error_type},
+            )
+            raise AgentTurnError(str(error), trace, None) from error
         except Exception as error:
             _append_event(trace, "context_error", {"message": str(error)})
             raise AgentTurnError(str(error), trace, None) from error
 
-        if plan.summary_request is not None and plan.summary_update is not None:
+        if (
+            plan.summary_request is not None
+            and plan.summary_update is not None
+            and plan.summary_response is not None
+        ):
             _append_event(
                 trace,
                 "summary_request",
@@ -96,7 +118,17 @@ class AgentTurn:
             _append_event(
                 trace,
                 "summary_response",
-                {"content": plan.summary_update.content},
+                {
+                    "content": plan.summary_response.content,
+                    "response_id": plan.summary_response.response_id,
+                    "model": plan.summary_response.model,
+                    "usage": (
+                        asdict(plan.summary_response.usage)
+                        if plan.summary_response.usage
+                        else None
+                    ),
+                    "elapsed_ms": plan.summary_response.elapsed_ms,
+                },
             )
         _append_event(
             trace,
@@ -123,9 +155,11 @@ class AgentTurn:
         for event in result.trace:
             _append_event(trace, event.kind, event.payload, event.elapsed_ms)
         new_messages = result.messages[len(plan.messages) :]
+        new_metadata = result.message_metadata[len(plan.messages) :]
         return AgentTurnResult(
             response=result.response,
             api_messages=new_messages,
+            message_metadata=new_metadata,
             summary_update=plan.summary_update,
             trace=tuple(trace),
         )

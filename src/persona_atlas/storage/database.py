@@ -119,7 +119,17 @@ def _create_schema_v2(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
 
 
-_MIGRATIONS: tuple[Migration, ...] = (_create_schema_v1, _create_schema_v2)
+def _create_schema_v3(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        "ALTER TABLE messages ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'"
+    )
+
+
+_MIGRATIONS: tuple[Migration, ...] = (
+    _create_schema_v1,
+    _create_schema_v2,
+    _create_schema_v3,
+)
 CURRENT_SCHEMA_VERSION = len(_MIGRATIONS)
 
 

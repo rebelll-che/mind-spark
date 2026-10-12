@@ -136,3 +136,40 @@ def test_direct_quote_must_exist_in_one_of_its_fragments() -> None:
 
     with pytest.raises(FinalResponseError, match="quotation"):
         parse_final_response(raw, visible)
+
+
+def test_duplicate_json_fields_are_rejected() -> None:
+    raw = '{"answer":"第一段","answer":"第二段","evidence":[]}'
+
+    with pytest.raises(FinalResponseError, match="duplicate"):
+        parse_final_response(raw, {})
+
+
+def test_tool_call_identifier_is_rejected_from_final_answer() -> None:
+    call_id = "call_sensitive_123"
+    raw = json.dumps({"answer": f"内部编号 {call_id}", "evidence": []})
+
+    with pytest.raises(FinalResponseError, match="internal"):
+        parse_final_response(raw, {}, forbidden_identifiers={call_id})
+
+
+@pytest.mark.parametrize("kind", ["synthesis", "inference"])
+def test_any_material_quote_must_be_covered_and_exist_in_source(kind: str) -> None:
+    identifier = "frag_1234567890abcdef"
+    visible = {identifier: fragment(identifier, "原文并没有这句话")}
+    raw = json.dumps(
+        {
+            "answer": "可以概括为：“并不存在的引文。”",
+            "evidence": [
+                {
+                    "claim_text": "可以概括为",
+                    "type": kind,
+                    "fragment_ids": [identifier],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+    with pytest.raises(FinalResponseError, match="quotation"):
+        parse_final_response(raw, visible)

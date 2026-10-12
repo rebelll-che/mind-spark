@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import json
 from pathlib import Path
@@ -78,6 +78,7 @@ class StoredMessage:
     api_message: dict[str, Any]
     display_text: str | None
     created_at: str
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,7 +189,10 @@ class ConversationStore:
             message = {"role": "user", "content": user_content}
             self._connection.execute(
                 """
-                INSERT INTO messages VALUES (?, ?, ?, ?, 'user', ?, ?, ?)
+                INSERT INTO messages (
+                    id, conversation_id, run_id, sequence, kind,
+                    api_message_json, display_text, created_at
+                ) VALUES (?, ?, ?, ?, 'user', ?, ?, ?)
                 """,
                 (
                     message_id,
@@ -246,9 +250,14 @@ class ConversationStore:
         api_messages: Sequence[dict[str, Any]],
         response: FinalResponse,
         trace: Sequence[TraceEvent],
+        *,
+        message_metadata: Sequence[dict[str, Any]] | None = None,
     ) -> str:
         if not api_messages:
             raise ValueError("completed run must include a final assistant message")
+        metadata_values = list(message_metadata or ({} for _ in api_messages))
+        if len(metadata_values) != len(api_messages):
+            raise ValueError("message metadata must align with API messages")
         timestamp = _now()
         with self._connection:
             run = self._connection.execute(
@@ -266,7 +275,12 @@ class ConversationStore:
                 kind = self._message_kind(api_message, is_last)
                 message_id = _id("msg")
                 self._connection.execute(
-                    "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    """
+                    INSERT INTO messages (
+                        id, conversation_id, run_id, sequence, kind,
+                        api_message_json, display_text, created_at, metadata_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
                     (
                         message_id,
                         conversation_id,
@@ -276,6 +290,7 @@ class ConversationStore:
                         _json(api_message),
                         response.answer if is_last else None,
                         timestamp,
+                        _json(metadata_values[index]),
                     ),
                 )
                 sequence += 1
@@ -293,9 +308,7 @@ class ConversationStore:
                 )
                 claim_id = int(cursor.lastrowid)
                 for fragment_position, fragment in enumerate(claim.fragments):
-                    snapshot = fragment.to_tool_dict()
-                    snapshot["work_path"] = fragment.work_path
-                    snapshot["source_file"] = fragment.source_file
+                    snapshot = fragment.to_snapshot_dict()
                     self._connection.execute(
                         "INSERT INTO evidence_fragments VALUES (?, ?, ?, ?)",
                         (
@@ -360,6 +373,7 @@ class ConversationStore:
                 api_message=json.loads(row["api_message_json"]),
                 display_text=row["display_text"],
                 created_at=row["created_at"],
+                metadata=json.loads(row["metadata_json"]),
             )
             for row in rows
         )

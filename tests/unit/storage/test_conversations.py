@@ -28,6 +28,7 @@ def fragment() -> CorpusFragment:
         page_end=2,
         work_path="works/manuscripts.md",
         source_file="originals/manuscripts/source.pdf",
+        source_sha256="a" * 64,
     )
 
 
@@ -89,6 +90,7 @@ def test_successful_run_preserves_api_messages_evidence_and_trace(
         [assistant_tool, tool, final_api],
         response,
         trace,
+        message_metadata=[{}, {"corpus_digest": "digest-1"}, {}],
     )
 
     messages = store.load_messages(conversation.id)
@@ -100,10 +102,12 @@ def test_successful_run_preserves_api_messages_evidence_and_trace(
     ]
     assert messages[-1].id == final_message_id
     assert messages[-1].display_text == "这是回答"
+    assert messages[2].metadata == {"corpus_digest": "digest-1"}
     evidence = store.load_evidence(final_message_id)
     assert evidence[0].claim_text == "这是回答"
     assert evidence[0].fragments[0].fragment_id == material.fragment_id
     assert evidence[0].fragments[0].snapshot["source_file"] == material.source_file
+    assert evidence[0].fragments[0].snapshot["source_sha256"] == material.source_sha256
     saved_trace = store.load_trace(started.run_id)
     assert [event.kind for event in saved_trace] == [
         "model_request",

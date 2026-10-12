@@ -9,7 +9,8 @@ from pathlib import Path
 import re
 from typing import Any, Protocol
 
-from persona_atlas.agent.runner import SYSTEM_PROMPT
+from persona_atlas.agent.runner import SEARCH_TOOL, SYSTEM_PROMPT
+from persona_atlas.llm.client import SummaryResult
 from persona_atlas.retrieval.search import (
     CorpusFragment,
     RetrievalError,
@@ -26,11 +27,24 @@ class ContextTooLongError(RuntimeError):
     """Raised when necessary context cannot fit without silent data loss."""
 
 
+class SummaryCallError(RuntimeError):
+    """Carry a safe summary failure and the request needed for Trace."""
+
+    def __init__(
+        self,
+        request: Sequence[dict[str, Any]],
+        error_type: str,
+    ) -> None:
+        super().__init__(f"conversation summary failed ({error_type})")
+        self.request = tuple(request)
+        self.error_type = error_type
+
+
 class Summarizer(Protocol):
     def summarize(
         self,
         messages: list[dict[str, Any]],
-    ) -> str: ...
+    ) -> SummaryResult: ...
 
 
 SUMMARY_SYSTEM_PROMPT = (
@@ -52,15 +66,21 @@ class ContextPlan:
     summary_update: ConversationSummary | None
     estimated_bytes: int
     summary_request: tuple[dict[str, Any], ...] | None = None
+    summary_response: SummaryResult | None = None
 
 
-def estimate_context_bytes(messages: Sequence[dict[str, Any]]) -> int:
+def estimate_context_bytes(
+    messages: Sequence[dict[str, Any]],
+    tools: Sequence[dict[str, Any]] = (),
+) -> int:
     """Conservatively use UTF-8 bytes as the input token estimate."""
 
     return len(
-        json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode(
-            "utf-8"
-        )
+        json.dumps(
+            {"messages": messages, "tools": tools},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
     )
 
 
@@ -73,6 +93,7 @@ class ContextBuilder:
         context_window: int = 1_000_000,
         max_output_tokens: int = 8192,
         system_prompt: str = SYSTEM_PROMPT,
+        tools: Sequence[dict[str, Any]] = (SEARCH_TOOL,),
         corpus_digest_reader: Callable[[Path], str] = read_corpus_digest,
         fragment_loader: Callable[
             [Path, Sequence[str]], dict[str, CorpusFragment]
@@ -85,6 +106,7 @@ class ContextBuilder:
         self._context_window = context_window
         self._max_output_tokens = max_output_tokens
         self._system_prompt = system_prompt
+        self._tools = tuple(tools)
         self._read_digest = corpus_digest_reader
         self._load_fragments = fragment_loader
 
@@ -127,7 +149,7 @@ class ContextBuilder:
             payload = json.loads(content)
         except json.JSONDecodeError:
             return None
-        if not isinstance(payload, dict) or payload.get("corpus_digest") != current_digest:
+        if tool.metadata.get("corpus_digest") != current_digest:
             return None
         fragment_values = payload.get("fragments")
         if not isinstance(fragment_values, list):
@@ -220,7 +242,8 @@ class ContextBuilder:
         available_input = self._context_window - self._max_output_tokens
         trigger = int(available_input * 0.8)
         target = int(available_input * 0.6)
-        estimated = estimate_context_bytes(messages)
+        summary_reserve = min(16_384, int(available_input * 0.05))
+        estimated = estimate_context_bytes(messages, self._tools)
         if estimated < trigger:
             return ContextPlan(tuple(messages), visible, None, estimated)
 
@@ -246,7 +269,10 @@ class ContextBuilder:
             without_new_summary = self._messages(
                 remaining, current_user_message, summary
             )
-            if estimate_context_bytes(without_new_summary) <= target:
+            if (
+                estimate_context_bytes(without_new_summary, self._tools)
+                <= target - summary_reserve
+            ):
                 break
 
         summary_request: list[dict[str, Any]] = [
@@ -260,7 +286,11 @@ class ContextBuilder:
                 }
             )
         summary_request.extend(message.api_message for message in removed)
-        new_summary_text = self._summarizer.summarize(summary_request).strip()
+        try:
+            summary_result = self._summarizer.summarize(summary_request)
+        except Exception as error:
+            raise SummaryCallError(summary_request, type(error).__name__) from error
+        new_summary_text = summary_result.content.strip()
         if not new_summary_text:
             raise ContextTooLongError("conversation summary was empty")
         if _FRAGMENT_ID.search(new_summary_text):
@@ -274,7 +304,7 @@ class ContextBuilder:
         final_messages = self._messages(
             remaining, current_user_message, new_summary
         )
-        final_estimate = estimate_context_bytes(final_messages)
+        final_estimate = estimate_context_bytes(final_messages, self._tools)
         if final_estimate >= trigger:
             raise ContextTooLongError(
                 "necessary context is still too long; ask the user to shorten the question"
@@ -289,4 +319,5 @@ class ContextBuilder:
             new_summary,
             final_estimate,
             tuple(summary_request),
+            summary_result,
         )

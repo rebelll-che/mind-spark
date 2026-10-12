@@ -1,4 +1,8 @@
-from persona_atlas.agent.context import ContextPlan, ConversationSummary
+from persona_atlas.agent.context import (
+    ContextPlan,
+    ConversationSummary,
+    SummaryCallError,
+)
 from persona_atlas.agent.final_response import FinalResponse
 from persona_atlas.agent.runner import (
     AgentRunError,
@@ -6,6 +10,7 @@ from persona_atlas.agent.runner import (
     TraceEvent,
 )
 from persona_atlas.agent.turn import AgentTurn, AgentTurnError
+from persona_atlas.llm.client import SummaryResult
 
 
 class FakeContextBuilder:
@@ -14,6 +19,17 @@ class FakeContextBuilder:
 
     def build(self, history, current_user_message, summary=None):
         return self.plan
+
+
+class FailingSummaryBuilder:
+    def build(self, history, current_user_message, summary=None):
+        raise SummaryCallError(
+            (
+                {"role": "system", "content": "摘要规则"},
+                {"role": "user", "content": "旧问题"},
+            ),
+            "RuntimeError",
+        )
 
 
 class FakeRunner:
@@ -46,6 +62,13 @@ def plan_with_summary() -> ContextPlan:
             {"role": "system", "content": "摘要规则"},
             {"role": "user", "content": "旧问题"},
         ),
+        summary_response=SummaryResult(
+            content="此前摘要",
+            response_id="summary-1",
+            model="deepseek-flash",
+            usage=None,
+            elapsed_ms=18,
+        ),
     )
 
 
@@ -58,6 +81,7 @@ def test_turn_returns_only_new_api_messages_and_one_complete_trace() -> None:
     runner_result = AgentRunResult(
         response=FinalResponse("回答", ()),
         messages=(*plan.messages, final_api),
+        message_metadata=({}, {}, {}, {}),
         visible_fragments={},
         trace=(TraceEvent(0, "model_request", 1, {"messages": []}),),
     )
@@ -67,6 +91,7 @@ def test_turn_returns_only_new_api_messages_and_one_complete_trace() -> None:
     result = turn.execute([], {"role": "user", "content": "当前问题"})
 
     assert result.api_messages == (final_api,)
+    assert result.message_metadata == ({},)
     assert result.summary_update == plan.summary_update
     assert [event.kind for event in result.trace] == [
         "summary_request",
@@ -76,6 +101,8 @@ def test_turn_returns_only_new_api_messages_and_one_complete_trace() -> None:
     ]
     assert [event.sequence for event in result.trace] == [0, 1, 2, 3]
     assert runner.calls[0][0] == plan.messages
+    assert result.trace[1].payload["response_id"] == "summary-1"
+    assert result.trace[1].payload["elapsed_ms"] == 18
 
 
 def test_turn_error_keeps_summary_update_and_combined_trace() -> None:
@@ -92,5 +119,21 @@ def test_turn_error_keeps_summary_update_and_combined_trace() -> None:
             "context_ready",
             "error",
         ]
+    else:
+        raise AssertionError("AgentTurnError was not raised")
+
+
+def test_summary_failure_keeps_request_and_safe_error_in_trace() -> None:
+    turn = AgentTurn(FailingSummaryBuilder(), FakeRunner())
+
+    try:
+        turn.execute([], {"role": "user", "content": "当前问题"})
+    except AgentTurnError as error:
+        assert [event.kind for event in error.trace] == [
+            "summary_request",
+            "summary_error",
+        ]
+        assert error.trace[0].payload["messages"][-1]["content"] == "旧问题"
+        assert error.trace[1].payload == {"error_type": "RuntimeError"}
     else:
         raise AssertionError("AgentTurnError was not raised")

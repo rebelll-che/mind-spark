@@ -116,7 +116,8 @@ def test_search_session_closes_after_no_new_fragment(tmp_path: Path) -> None:
 
     assert first.fragments
     assert first.corpus_digest == digest
-    assert first.to_tool_dict()["corpus_digest"] == first.corpus_digest
+    assert "corpus_digest" not in first.to_tool_dict()
+    assert first.corpus_digest == digest
     assert first.searches_remaining == 2
     assert not first.search_closed
     assert second.fragments == ()

@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from threading import Event, Thread
 
 from persona_atlas.llm.client import DeepSeekClient
 from persona_atlas.llm.settings import ModelSettings
@@ -130,7 +131,10 @@ def test_summary_call_has_no_tools_or_thinking() -> None:
         ],
     )
 
-    assert result == "保留的摘要"
+    assert result.content == "保留的摘要"
+    assert result.response_id is None
+    assert result.model is None
+    assert result.usage is None
     request = completions.calls[0]
     assert request["stream"] is False
     assert request["max_tokens"] == 4096
@@ -142,3 +146,72 @@ def test_summary_call_has_no_tools_or_thinking() -> None:
     }
     assert "tools" not in request
     assert "response_format" not in request
+
+
+def test_sdk_client_disables_automatic_paid_retries(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_openai(**kwargs: object) -> FakeOpenAI:
+        captured.update(kwargs)
+        return FakeOpenAI(FakeCompletions([]))
+
+    monkeypatch.setattr("persona_atlas.llm.client.OpenAI", fake_openai)
+
+    DeepSeekClient(ModelSettings(), "secret")
+
+    assert captured["max_retries"] == 0
+
+
+def test_missing_cache_usage_is_kept_unknown() -> None:
+    usage = SimpleNamespace(
+        prompt_tokens=12,
+        completion_tokens=4,
+        total_tokens=16,
+    )
+    completions = FakeCompletions(
+        [[chunk(content='{"answer":"你好","evidence":[]}', finish_reason="stop", usage=usage)]]
+    )
+    client = DeepSeekClient(
+        ModelSettings(),
+        "secret",
+        client=FakeOpenAI(completions),
+    )
+
+    result = list(client.stream([{"role": "user", "content": "你好"}], []))[-1]
+
+    assert result.usage is not None
+    assert result.usage.prompt_cache_hit_tokens is None
+    assert result.usage.prompt_cache_miss_tokens is None
+
+
+def test_cancel_closes_the_active_sdk_stream() -> None:
+    entered = Event()
+    closed = Event()
+
+    class BlockingStream:
+        def __iter__(self):
+            entered.set()
+            closed.wait(5)
+            return iter(())
+
+        def close(self) -> None:
+            closed.set()
+
+    client = DeepSeekClient(
+        ModelSettings(),
+        "secret",
+        client=FakeOpenAI(FakeCompletions([BlockingStream()])),
+    )
+    thread = Thread(
+        target=lambda: list(
+            client.stream([{"role": "user", "content": "问题"}], [])
+        )
+    )
+
+    thread.start()
+    assert entered.wait(1)
+    client.cancel()
+    thread.join(1)
+
+    assert closed.is_set()
+    assert not thread.is_alive()

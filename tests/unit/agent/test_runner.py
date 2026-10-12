@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from threading import Event, Thread
 
 import pytest
 
@@ -256,10 +257,17 @@ def test_fourth_search_request_is_rejected_without_a_fifth_model_call() -> None:
     ],
 )
 def test_invalid_finish_reason_never_becomes_a_final_answer(delta: ModelDelta) -> None:
+    resets: list[bool] = []
     with pytest.raises(AgentRunError, match="finish reason"):
-        AgentRunner(FakeClient([[delta]]), FakeSearch([])).run(
+        AgentRunner(
+            FakeClient([[delta]]),
+            FakeSearch([]),
+            on_answer_reset=lambda: resets.append(True),
+        ).run(
             [{"role": "user", "content": "问题"}]
         )
+
+    assert resets == [True]
 
 
 def test_cancelled_run_does_not_start_a_paid_request() -> None:
@@ -288,3 +296,129 @@ def test_model_exception_is_wrapped_without_copying_secret_text() -> None:
 
     assert "secret-value" not in str(caught.value)
     assert "secret-value" not in str(caught.value.trace)
+    assert [event.kind for event in caught.value.trace] == [
+        "model_request",
+        "model_response",
+        "error",
+    ]
+    assert caught.value.trace[1].payload["completed"] is False
+
+
+def test_invalid_final_json_clears_temporary_streamed_answer() -> None:
+    visible: list[str] = []
+    resets: list[bool] = []
+    delta = ModelDelta(
+        response_id="bad",
+        model="deepseek-flash",
+        content='{"answer":"临时回答","evidence":',
+        finish_reason="stop",
+    )
+
+    with pytest.raises(AgentRunError):
+        AgentRunner(
+            FakeClient([[delta]]),
+            FakeSearch([]),
+            on_answer_delta=visible.append,
+            on_answer_reset=lambda: resets.append(True),
+        ).run([{"role": "user", "content": "问题"}])
+
+    assert visible
+    assert resets == [True]
+
+
+def test_cancel_actively_closes_a_blocked_stream_and_clears_output() -> None:
+    entered = Event()
+    released = Event()
+    resets: list[bool] = []
+    caught: list[BaseException] = []
+
+    class BlockingClient:
+        def stream(self, messages, tools):
+            yield ModelDelta(
+                response_id="partial",
+                model="deepseek-flash",
+                content='{"answer":"临时内容',
+            )
+            entered.set()
+            released.wait(5)
+            raise RuntimeError("stream closed")
+
+        def cancel(self) -> None:
+            released.set()
+
+    runner = AgentRunner(
+        BlockingClient(),
+        FakeSearch([]),
+        on_answer_reset=lambda: resets.append(True),
+    )
+
+    def execute() -> None:
+        try:
+            runner.run([{"role": "user", "content": "问题"}])
+        except BaseException as error:
+            caught.append(error)
+
+    thread = Thread(target=execute)
+    thread.start()
+    assert entered.wait(1)
+    runner.cancel()
+    thread.join(1)
+
+    assert not thread.is_alive()
+    assert len(caught) == 1
+    assert isinstance(caught[0], AgentRunError)
+    assert "cancelled" in str(caught[0])
+    assert resets == [True]
+
+
+def test_tool_result_hides_corpus_digest_from_model() -> None:
+    material = fragment()
+    search_result = SearchResponse(
+        query="异化劳动",
+        fragments=(material,),
+        searches_remaining=2,
+        search_closed=False,
+        corpus_digest="private-corpus-digest",
+    )
+    client = FakeClient(
+        [tool_response(), [final_delta("你好", [])]]
+    )
+
+    result = AgentRunner(client, FakeSearch([search_result])).run(
+        [{"role": "user", "content": "问题"}]
+    )
+
+    assert "private-corpus-digest" not in client.calls[1][0][-1]["content"]
+    tool_index = next(
+        index for index, message in enumerate(result.messages)
+        if message.get("role") == "tool"
+    )
+    assert result.message_metadata[tool_index] == {
+        "corpus_digest": "private-corpus-digest"
+    }
+
+
+def test_historical_tool_call_identifier_cannot_be_echoed() -> None:
+    old_call_id = "call_old_sensitive"
+    history = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": old_call_id,
+                    "type": "function",
+                    "function": {
+                        "name": "search_corpus",
+                        "arguments": '{"query":"异化"}',
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": old_call_id, "content": "{}"},
+        {"role": "user", "content": "继续"},
+    ]
+    client = FakeClient([[final_delta(f"内部编号 {old_call_id}", [])]])
+
+    with pytest.raises(AgentRunError, match="internal"):
+        AgentRunner(client, FakeSearch([])).run(history)

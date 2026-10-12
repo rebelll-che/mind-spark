@@ -8,7 +8,10 @@ from persona_atlas.agent.context import (
     ContextBuilder,
     ContextTooLongError,
     ConversationSummary,
+    estimate_context_bytes,
 )
+from persona_atlas.agent.runner import SEARCH_TOOL
+from persona_atlas.llm.client import SummaryResult
 from persona_atlas.corpus.indexing import build_index
 from persona_atlas.retrieval.search import SearchResponse, SearchSession
 from persona_atlas.storage.conversations import StoredMessage
@@ -22,15 +25,26 @@ class FakeSummarizer:
     def summarize(
         self,
         messages: list[dict[str, object]],
-    ) -> str:
+    ) -> SummaryResult:
         previous_summary = None
         if len(messages) > 1 and messages[1]["role"] == "system":
             previous_summary = str(messages[1]["content"])
         self.calls.append((previous_summary, messages))
-        return self.result
+        return SummaryResult(
+            content=self.result,
+            response_id="summary-response",
+            model="deepseek-flash",
+            usage=None,
+            elapsed_ms=12,
+        )
 
 
-def stored(sequence: int, kind: str, api_message: dict[str, object]) -> StoredMessage:
+def stored(
+    sequence: int,
+    kind: str,
+    api_message: dict[str, object],
+    metadata: dict[str, object] | None = None,
+) -> StoredMessage:
     return StoredMessage(
         id=f"msg-{sequence}",
         run_id=f"run-{sequence}",
@@ -39,6 +53,7 @@ def stored(sequence: int, kind: str, api_message: dict[str, object]) -> StoredMe
         api_message=api_message,
         display_text=None,
         created_at="2026-10-12T00:00:00+00:00",
+        metadata=dict(metadata or {}),
     )
 
 
@@ -110,6 +125,7 @@ def tool_history(fragment: object, corpus_digest: str) -> list[StoredMessage]:
                 "tool_call_id": "call-1",
                 "content": json.dumps(payload, ensure_ascii=False),
             },
+            {"corpus_digest": corpus_digest},
         ),
         stored(
             3,
@@ -186,6 +202,7 @@ def test_context_compresses_oldest_complete_turn_only_after_threshold(
         context_window=600,
         max_output_tokens=50,
         system_prompt="固定规则",
+        tools=(),
     )
 
     plan = builder.build(history, {"role": "user", "content": "当前问题"})
@@ -266,3 +283,45 @@ def test_ordinary_context_does_not_require_a_deployed_corpus(tmp_path: Path) -> 
 
     assert plan.messages[-1] == {"role": "user", "content": "你好"}
     assert plan.visible_fragments == {}
+
+
+def test_context_budget_includes_the_tool_definition() -> None:
+    history = [
+        stored(0, "user", {"role": "user", "content": "较早问题" * 12}),
+        stored(
+            1,
+            "assistant_final",
+            {"role": "assistant", "content": "较早回答" * 12},
+        ),
+        stored(2, "user", {"role": "user", "content": "最近问题"}),
+        stored(
+            3,
+            "assistant_final",
+            {"role": "assistant", "content": "最近回答"},
+        ),
+    ]
+    messages = [
+        {"role": "system", "content": "规则"},
+        *(message.api_message for message in history),
+        {"role": "user", "content": "当前问题"},
+    ]
+    without_tools = estimate_context_bytes(messages)
+    with_tools = estimate_context_bytes(messages, [SEARCH_TOOL])
+    assert with_tools > without_tools
+    trigger_between = (without_tools + with_tools) // 2
+    available_input = (trigger_between * 10 + 7) // 8
+    summarizer = FakeSummarizer()
+    builder = ContextBuilder(
+        Path("unused.db"),
+        summarizer,
+        context_window=available_input + 20,
+        max_output_tokens=20,
+        system_prompt="规则",
+        corpus_digest_reader=lambda _path: "digest",
+        fragment_loader=lambda _path, _ids: {},
+    )
+
+    plan = builder.build(history, {"role": "user", "content": "当前问题"})
+
+    assert plan.summary_update is not None
+    assert len(summarizer.calls) == 1

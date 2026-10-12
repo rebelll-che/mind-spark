@@ -63,3 +63,28 @@ def test_stream_requires_a_complete_answer_string() -> None:
 
     with pytest.raises(FinalResponseError, match="complete answer"):
         decoder.finish()
+
+
+def test_stream_rejects_a_second_answer_field_before_emitting_it() -> None:
+    raw = '{"answer":"第一段","answer":"第二段","evidence":[]}'
+    decoder = AnswerStreamDecoder()
+    visible = ""
+
+    with pytest.raises(FinalResponseError, match="duplicate answer"):
+        for character in raw:
+            visible += decoder.feed(character)
+
+    assert "第二段" not in visible
+
+
+def test_stream_never_emits_a_current_tool_call_identifier() -> None:
+    call_id = "call_sensitive_123"
+    raw = json.dumps({"answer": f"内部编号 {call_id}", "evidence": []})
+    decoder = AnswerStreamDecoder(forbidden_identifiers={call_id})
+    visible = ""
+
+    with pytest.raises(FinalResponseError, match="internal"):
+        for character in raw:
+            visible += decoder.feed(character)
+
+    assert call_id not in visible

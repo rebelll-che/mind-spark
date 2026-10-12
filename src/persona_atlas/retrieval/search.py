@@ -42,6 +42,7 @@ class CorpusFragment:
     page_end: int | None
     work_path: str
     source_file: str
+    source_sha256: str = ""
 
     def to_tool_dict(self) -> dict[str, Any]:
         """Return the material fields the model is allowed to receive."""
@@ -64,6 +65,16 @@ class CorpusFragment:
             "page_end": self.page_end,
         }
 
+    def to_snapshot_dict(self) -> dict[str, Any]:
+        """Return the visible fields plus local source identity for saved evidence."""
+
+        return {
+            **self.to_tool_dict(),
+            "work_path": self.work_path,
+            "source_file": self.source_file,
+            "source_sha256": self.source_sha256,
+        }
+
 
 @dataclass(frozen=True, slots=True)
 class SearchResponse:
@@ -79,7 +90,6 @@ class SearchResponse:
             "fragments": [fragment.to_tool_dict() for fragment in self.fragments],
             "searches_remaining": self.searches_remaining,
             "search_closed": self.search_closed,
-            "corpus_digest": self.corpus_digest,
         }
 
 
@@ -161,6 +171,7 @@ def _row_to_fragment(row: sqlite3.Row) -> CorpusFragment:
         page_end=row["page_end"],
         work_path=row["work_path"],
         source_file=row["source_file"],
+        source_sha256=row["source_sha256"],
     )
 
 

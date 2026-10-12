@@ -32,9 +32,18 @@ class FinalResponse:
     evidence: tuple[EvidenceClaim, ...]
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise FinalResponseError(f"final JSON contains duplicate field: {key}")
+        result[key] = value
+    return result
+
+
 def _decode(raw: str) -> dict[str, Any]:
     try:
-        value = json.loads(raw)
+        value = json.loads(raw, object_pairs_hook=_unique_object)
     except json.JSONDecodeError as error:
         raise FinalResponseError("final content is not valid JSON") from error
     if not isinstance(value, dict):
@@ -59,6 +68,23 @@ def _quotes_covering_claim(answer: str, claim: str) -> tuple[str, ...]:
         ):
             quotes.append(quoted)
     return tuple(quotes)
+
+
+def _claim_overlaps_range(
+    answer: str,
+    claim: str,
+    start: int,
+    end: int,
+) -> bool:
+    search_from = 0
+    while True:
+        claim_start = answer.find(claim, search_from)
+        if claim_start < 0:
+            return False
+        claim_end = claim_start + len(claim)
+        if claim_start < end and start < claim_end:
+            return True
+        search_from = claim_start + 1
 
 
 def _parse_claim(
@@ -115,6 +141,8 @@ def _parse_claim(
 def parse_final_response(
     raw: str,
     visible_fragments: Mapping[str, CorpusFragment],
+    *,
+    forbidden_identifiers: set[str] | None = None,
 ) -> FinalResponse:
     """Return a saveable answer after all deterministic checks pass."""
 
@@ -123,8 +151,10 @@ def parse_final_response(
     evidence = value["evidence"]
     if not isinstance(answer, str) or not answer.strip():
         raise FinalResponseError("answer must be non-empty text")
-    if _FRAGMENT_ID.search(answer):
-        raise FinalResponseError("answer contains an internal fragment identifier")
+    if _FRAGMENT_ID.search(answer) or any(
+        value and value in answer for value in (forbidden_identifiers or set())
+    ):
+        raise FinalResponseError("answer contains an internal identifier")
     if not isinstance(evidence, list):
         raise FinalResponseError("evidence must be an array")
     claims = tuple(
@@ -135,4 +165,25 @@ def parse_final_response(
         )
         for item in evidence
     )
+    if claims:
+        for match in _QUOTED_TEXT.finditer(answer):
+            quotation = next(group for group in match.groups() if group is not None)
+            supporting = [
+                claim
+                for claim in claims
+                if _claim_overlaps_range(
+                    answer,
+                    claim.claim_text,
+                    match.start(),
+                    match.end(),
+                )
+            ]
+            if not supporting or not any(
+                quotation in fragment.text
+                for claim in supporting
+                for fragment in claim.fragments
+            ):
+                raise FinalResponseError(
+                    "quotation must be covered by evidence and occur in its source"
+                )
     return FinalResponse(answer=answer, evidence=claims)
