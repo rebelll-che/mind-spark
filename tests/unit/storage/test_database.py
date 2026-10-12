@@ -1,3 +1,4 @@
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 
@@ -8,7 +9,7 @@ from persona_atlas.storage import database
 
 
 def read_schema_version(database_path: Path) -> int:
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection:
         return connection.execute("PRAGMA user_version").fetchone()[0]
 
 
@@ -19,7 +20,7 @@ def test_initialize_user_database_creates_current_schema(tmp_path: Path) -> None
 
     assert paths.user_db.is_file()
     assert read_schema_version(paths.user_db) == database.CURRENT_SCHEMA_VERSION
-    with sqlite3.connect(paths.user_db) as connection:
+    with closing(sqlite3.connect(paths.user_db)) as connection:
         settings_table = connection.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'settings'"
         ).fetchone()
@@ -31,9 +32,10 @@ def test_upgrade_backs_up_existing_database_and_preserves_data(
 ) -> None:
     paths = resolve_app_paths(tmp_path)
     paths.root.mkdir(parents=True)
-    with sqlite3.connect(paths.user_db) as connection:
+    with closing(sqlite3.connect(paths.user_db)) as connection:
         connection.execute("CREATE TABLE existing_data (value TEXT NOT NULL)")
         connection.execute("INSERT INTO existing_data VALUES ('keep me')")
+        connection.commit()
 
     database.initialize_user_database(paths)
 
@@ -41,7 +43,7 @@ def test_upgrade_backs_up_existing_database_and_preserves_data(
     assert len(backups) == 1
     assert read_schema_version(backups[0]) == 0
     assert read_schema_version(paths.user_db) == database.CURRENT_SCHEMA_VERSION
-    with sqlite3.connect(paths.user_db) as connection:
+    with closing(sqlite3.connect(paths.user_db)) as connection:
         value = connection.execute("SELECT value FROM existing_data").fetchone()
     assert value == ("keep me",)
 
@@ -52,12 +54,14 @@ def test_failed_upgrade_restores_original_database_and_stops_startup(
 ) -> None:
     paths = resolve_app_paths(tmp_path)
     paths.root.mkdir(parents=True)
-    with sqlite3.connect(paths.user_db) as connection:
+    with closing(sqlite3.connect(paths.user_db)) as connection:
         connection.execute("CREATE TABLE existing_data (value TEXT NOT NULL)")
         connection.execute("INSERT INTO existing_data VALUES ('original')")
+        connection.commit()
 
     def failing_migration(connection: sqlite3.Connection) -> None:
         connection.execute("CREATE TABLE incomplete_change (value TEXT)")
+        connection.commit()
         raise RuntimeError("deliberate migration failure")
 
     monkeypatch.setattr(database, "_MIGRATIONS", (failing_migration,))
@@ -66,7 +70,7 @@ def test_failed_upgrade_restores_original_database_and_stops_startup(
         database.initialize_user_database(paths)
 
     assert read_schema_version(paths.user_db) == 0
-    with sqlite3.connect(paths.user_db) as connection:
+    with closing(sqlite3.connect(paths.user_db)) as connection:
         value = connection.execute("SELECT value FROM existing_data").fetchone()
         incomplete_table = connection.execute(
             "SELECT name FROM sqlite_master "
@@ -75,3 +79,39 @@ def test_failed_upgrade_restores_original_database_and_stops_startup(
     assert value == ("original",)
     assert incomplete_table is None
     assert len(list(paths.backups.glob("user-*.db"))) == 1
+
+
+def test_restore_failure_does_not_overwrite_the_current_database(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_path = tmp_path / "user.db"
+    backup_path = tmp_path / "backup.db"
+    database_path.write_bytes(b"current database contents")
+    backup_path.write_bytes(b"known good backup")
+
+    def failing_copy(source: Path, destination: Path) -> None:
+        Path(destination).write_bytes(b"partial copy")
+        raise OSError("deliberate copy failure")
+
+    monkeypatch.setattr(database.shutil, "copy2", failing_copy)
+
+    with pytest.raises(database.DatabaseMigrationError, match="restore failed"):
+        database._restore_backup(backup_path, database_path)
+
+    assert database_path.read_bytes() == b"current database contents"
+    assert not (tmp_path / "user.db.restore").exists()
+
+
+def test_negative_schema_version_stops_startup(tmp_path: Path) -> None:
+    paths = resolve_app_paths(tmp_path)
+    paths.root.mkdir(parents=True)
+    with closing(sqlite3.connect(paths.user_db)) as connection:
+        connection.execute("PRAGMA user_version = -1")
+        connection.commit()
+
+    with pytest.raises(database.DatabaseMigrationError, match="invalid"):
+        database.initialize_user_database(paths)
+
+    assert read_schema_version(paths.user_db) == -1
+    assert not list(paths.backups.glob("user-*.db"))

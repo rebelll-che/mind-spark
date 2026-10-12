@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -33,30 +34,46 @@ CURRENT_SCHEMA_VERSION = len(_MIGRATIONS)
 
 
 def _read_schema_version(database_path: Path) -> int:
+    connection: sqlite3.Connection | None = None
     try:
-        with sqlite3.connect(database_path) as connection:
-            return connection.execute("PRAGMA user_version").fetchone()[0]
+        connection = sqlite3.connect(database_path)
+        return connection.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.DatabaseError as error:
         raise DatabaseMigrationError(
             "the user database version could not be read"
         ) from error
+    finally:
+        if connection is not None:
+            connection.close()
 
 
 def _create_backup(database_path: Path, backups_directory: Path) -> Path:
     timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     backup_path = backups_directory / f"user-{timestamp}.db"
-    with (
-        sqlite3.connect(database_path) as source,
-        sqlite3.connect(backup_path) as destination,
-    ):
+    source = sqlite3.connect(database_path)
+    destination = sqlite3.connect(backup_path)
+    try:
         source.backup(destination)
+        destination.commit()
+    finally:
+        destination.close()
+        source.close()
     return backup_path
 
 
 def _restore_backup(backup_path: Path, database_path: Path) -> None:
-    for suffix in ("-wal", "-shm"):
-        Path(f"{database_path}{suffix}").unlink(missing_ok=True)
-    shutil.copy2(backup_path, database_path)
+    restore_path = database_path.with_name(f"{database_path.name}.restore")
+    try:
+        shutil.copy2(backup_path, restore_path)
+        for suffix in ("-wal", "-shm"):
+            Path(f"{database_path}{suffix}").unlink(missing_ok=True)
+        os.replace(restore_path, database_path)
+    except OSError as error:
+        try:
+            restore_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise DatabaseMigrationError("user database restore failed") from error
 
 
 def initialize_user_database(paths: AppPaths) -> None:
@@ -66,6 +83,8 @@ def initialize_user_database(paths: AppPaths) -> None:
     database_existed = paths.user_db.exists()
     current_version = _read_schema_version(paths.user_db) if database_existed else 0
 
+    if current_version < 0:
+        raise DatabaseMigrationError("the user database has an invalid version")
     if current_version > CURRENT_SCHEMA_VERSION:
         raise DatabaseMigrationError(
             "the user database was created by a newer Persona Atlas version"
