@@ -284,6 +284,17 @@ def test_cancelled_run_does_not_start_a_paid_request() -> None:
     assert caught.value.trace[-1].kind == "error"
 
 
+def test_cancel_just_before_worker_starts_is_not_lost() -> None:
+    client = FakeClient([[final_delta("不应调用", [])]])
+    runner = AgentRunner(client, FakeSearch([]))
+
+    runner.cancel()
+    with pytest.raises(AgentRunError, match="cancelled"):
+        runner.run([{"role": "user", "content": "问题"}])
+
+    assert client.calls == []
+
+
 def test_model_exception_is_wrapped_without_copying_secret_text() -> None:
     class FailingClient:
         def stream(self, messages, tools):

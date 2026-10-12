@@ -8,6 +8,7 @@ from persona_atlas.agent.context import (
     ContextBuilder,
     ContextTooLongError,
     ConversationSummary,
+    SummaryCallError,
     estimate_context_bytes,
 )
 from persona_atlas.agent.runner import SEARCH_TOOL
@@ -177,6 +178,37 @@ def test_context_removes_stale_tool_call_and_result_as_one_pair(
     assert plan.visible_fragments == {}
 
 
+@pytest.mark.parametrize("invalid_content", ["[]", '"text"', "1"])
+def test_context_discards_non_object_tool_history(
+    tmp_path: Path,
+    invalid_content: str,
+) -> None:
+    index_path, material, digest = build_index_with_one_fragment(tmp_path)
+    history = tool_history(material, digest)
+    old_tool = history[2]
+    history[2] = stored(
+        old_tool.sequence,
+        old_tool.kind,
+        {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "content": invalid_content,
+        },
+        {"corpus_digest": digest},
+    )
+    builder = ContextBuilder(index_path, FakeSummarizer(), system_prompt="规则")
+
+    plan = builder.build(history, {"role": "user", "content": "继续"})
+
+    assert [message["role"] for message in plan.messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert plan.visible_fragments == {}
+
+
 def test_context_compresses_oldest_complete_turn_only_after_threshold(
     tmp_path: Path,
 ) -> None:
@@ -325,3 +357,41 @@ def test_context_budget_includes_the_tool_definition() -> None:
 
     assert plan.summary_update is not None
     assert len(summarizer.calls) == 1
+
+
+def test_summary_failure_reports_actual_elapsed_time() -> None:
+    class FailingSummarizer:
+        def summarize(self, messages):
+            raise RuntimeError("network failed")
+
+    times = iter((10.0, 10.05))
+    builder = ContextBuilder(
+        Path("unused.db"),
+        FailingSummarizer(),
+        context_window=300,
+        max_output_tokens=20,
+        system_prompt="规则",
+        tools=(),
+        clock=lambda: next(times),
+        corpus_digest_reader=lambda _path: "digest",
+        fragment_loader=lambda _path, _ids: {},
+    )
+    history = [
+        stored(0, "user", {"role": "user", "content": "旧问题" * 20}),
+        stored(
+            1,
+            "assistant_final",
+            {"role": "assistant", "content": "旧回答" * 20},
+        ),
+        stored(2, "user", {"role": "user", "content": "最近问题"}),
+        stored(
+            3,
+            "assistant_final",
+            {"role": "assistant", "content": "最近回答"},
+        ),
+    ]
+
+    with pytest.raises(SummaryCallError) as caught:
+        builder.build(history, {"role": "user", "content": "继续"})
+
+    assert getattr(caught.value, "elapsed_ms") == 50

@@ -313,7 +313,6 @@ class AgentRunner:
     ) -> AgentRunResult:
         self._trace = []
         self._started = self._clock()
-        self._cancelled.clear()
         working_messages = [deepcopy(message) for message in messages]
         message_metadata: list[dict[str, Any]] = [
             {} for _message in working_messages
@@ -474,3 +473,5 @@ class AgentRunner:
         except AgentRunError:
             self._on_answer_reset()
             raise
+        finally:
+            self._cancelled.clear()

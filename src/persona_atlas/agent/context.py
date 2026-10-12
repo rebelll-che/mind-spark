@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
+from time import monotonic
 from typing import Any, Protocol
 
 from persona_atlas.agent.runner import SEARCH_TOOL, SYSTEM_PROMPT
@@ -34,10 +35,12 @@ class SummaryCallError(RuntimeError):
         self,
         request: Sequence[dict[str, Any]],
         error_type: str,
+        elapsed_ms: int,
     ) -> None:
         super().__init__(f"conversation summary failed ({error_type})")
         self.request = tuple(request)
         self.error_type = error_type
+        self.elapsed_ms = elapsed_ms
 
 
 class Summarizer(Protocol):
@@ -94,6 +97,7 @@ class ContextBuilder:
         max_output_tokens: int = 8192,
         system_prompt: str = SYSTEM_PROMPT,
         tools: Sequence[dict[str, Any]] = (SEARCH_TOOL,),
+        clock: Callable[[], float] = monotonic,
         corpus_digest_reader: Callable[[Path], str] = read_corpus_digest,
         fragment_loader: Callable[
             [Path, Sequence[str]], dict[str, CorpusFragment]
@@ -107,6 +111,7 @@ class ContextBuilder:
         self._max_output_tokens = max_output_tokens
         self._system_prompt = system_prompt
         self._tools = tuple(tools)
+        self._clock = clock
         self._read_digest = corpus_digest_reader
         self._load_fragments = fragment_loader
 
@@ -148,6 +153,8 @@ class ContextBuilder:
         try:
             payload = json.loads(content)
         except json.JSONDecodeError:
+            return None
+        if not isinstance(payload, dict):
             return None
         if tool.metadata.get("corpus_digest") != current_digest:
             return None
@@ -286,10 +293,16 @@ class ContextBuilder:
                 }
             )
         summary_request.extend(message.api_message for message in removed)
+        summary_started = self._clock()
         try:
             summary_result = self._summarizer.summarize(summary_request)
         except Exception as error:
-            raise SummaryCallError(summary_request, type(error).__name__) from error
+            elapsed_ms = int((self._clock() - summary_started) * 1000)
+            raise SummaryCallError(
+                summary_request,
+                type(error).__name__,
+                elapsed_ms,
+            ) from error
         new_summary_text = summary_result.content.strip()
         if not new_summary_text:
             raise ContextTooLongError("conversation summary was empty")

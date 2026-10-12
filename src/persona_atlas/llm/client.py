@@ -41,6 +41,10 @@ class SummaryResult:
     elapsed_ms: int
 
 
+class ModelRequestCancelled(RuntimeError):
+    """Raised when the current model transport is closed by the user."""
+
+
 @dataclass(frozen=True, slots=True)
 class ModelDelta:
     response_id: str | None
@@ -98,14 +102,31 @@ class DeepSeekClient:
         client: Any | None = None,
     ) -> None:
         self.settings = settings
+        self._api_key = api_key
+        self._owns_client = client is None
         self._stream_lock = Lock()
         self._active_stream: Any | None = None
-        self._client = client or OpenAI(
-            api_key=api_key,
-            base_url=settings.base_url,
+        self._request_active = False
+        self._cancel_requested = False
+        self._client_needs_rebuild = False
+        self._client = client or self._new_client()
+
+    def _new_client(self) -> Any:
+        return OpenAI(
+            api_key=self._api_key,
+            base_url=self.settings.base_url,
             timeout=httpx.Timeout(180.0, connect=15.0),
             max_retries=0,
         )
+
+    def _usable_client(self) -> Any:
+        with self._stream_lock:
+            if self._client_needs_rebuild:
+                if not self._owns_client:
+                    raise RuntimeError("cancelled injected model client cannot be reused")
+                self._client = self._new_client()
+                self._client_needs_rebuild = False
+            return self._client
 
     def stream(
         self,
@@ -127,10 +148,37 @@ class DeepSeekClient:
             request["reasoning_effort"] = self.settings.reasoning_effort
             request["extra_body"] = {"thinking": {"type": "enabled"}}
 
-        stream = self._client.chat.completions.create(**request)
         with self._stream_lock:
-            self._active_stream = stream
+            if self._request_active:
+                raise RuntimeError("a model request is already active")
+            if self._client_needs_rebuild:
+                if not self._owns_client:
+                    raise RuntimeError("cancelled injected model client cannot be reused")
+                self._client = self._new_client()
+                self._client_needs_rebuild = False
+            client = self._client
+            self._request_active = True
+            self._cancel_requested = False
+            self._active_stream = None
+        stream: Any | None = None
         try:
+            try:
+                stream = client.chat.completions.create(**request)
+            except Exception as error:
+                with self._stream_lock:
+                    cancelled = self._cancel_requested
+                if cancelled:
+                    raise ModelRequestCancelled("model request was cancelled") from error
+                raise
+            with self._stream_lock:
+                cancelled = self._cancel_requested
+                if not cancelled:
+                    self._active_stream = stream
+            if cancelled:
+                close = getattr(stream, "close", None)
+                if callable(close):
+                    close()
+                raise ModelRequestCancelled("model request was cancelled")
             for chunk in stream:
                 choices = getattr(chunk, "choices", ())
                 choice = choices[0] if choices else None
@@ -148,7 +196,8 @@ class DeepSeekClient:
             with self._stream_lock:
                 if self._active_stream is stream:
                     self._active_stream = None
-            close = getattr(stream, "close", None)
+                self._request_active = False
+            close = getattr(stream, "close", None) if stream is not None else None
             if callable(close):
                 close()
 
@@ -156,13 +205,20 @@ class DeepSeekClient:
         """Close the current HTTP stream so cancellation need not wait for a delta."""
 
         with self._stream_lock:
+            if not self._request_active:
+                return
+            self._cancel_requested = True
             stream = self._active_stream
-        close = getattr(stream, "close", None)
+            client = self._client
+            if stream is None:
+                self._client_needs_rebuild = self._owns_client
+        target = stream if stream is not None else client
+        close = getattr(target, "close", None)
         if callable(close):
             close()
 
     def test_connection(self) -> bool:
-        response = self._client.chat.completions.create(
+        response = self._usable_client().chat.completions.create(
             model=self.settings.model,
             messages=[
                 {"role": "system", "content": "Reply with ok."},
@@ -185,7 +241,7 @@ class DeepSeekClient:
         """Compress old complete turns without tools or model reasoning."""
 
         started = monotonic()
-        response = self._client.chat.completions.create(
+        response = self._usable_client().chat.completions.create(
             model=self.settings.model,
             messages=messages,
             max_tokens=4096,

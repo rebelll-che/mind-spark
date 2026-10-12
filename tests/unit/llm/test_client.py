@@ -1,7 +1,9 @@
 from types import SimpleNamespace
 from threading import Event, Thread
 
-from persona_atlas.llm.client import DeepSeekClient
+import pytest
+
+from persona_atlas.llm.client import DeepSeekClient, ModelRequestCancelled
 from persona_atlas.llm.settings import ModelSettings
 
 
@@ -215,3 +217,110 @@ def test_cancel_closes_the_active_sdk_stream() -> None:
 
     assert closed.is_set()
     assert not thread.is_alive()
+
+
+def test_cancel_closes_client_while_sdk_create_is_blocked() -> None:
+    entered = Event()
+    released = Event()
+    caught: list[BaseException] = []
+
+    class EmptyStream:
+        def __iter__(self):
+            return iter(())
+
+        def close(self) -> None:
+            pass
+
+    class BlockingCompletions:
+        def create(self, **kwargs: object) -> EmptyStream:
+            entered.set()
+            released.wait(5)
+            return EmptyStream()
+
+    class BlockingOpenAI:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=BlockingCompletions())
+
+        def close(self) -> None:
+            released.set()
+
+    client = DeepSeekClient(
+        ModelSettings(),
+        "secret",
+        client=BlockingOpenAI(),
+    )
+
+    def execute() -> None:
+        try:
+            list(client.stream([{"role": "user", "content": "问题"}], []))
+        except BaseException as error:
+            caught.append(error)
+
+    thread = Thread(target=execute)
+    thread.start()
+    assert entered.wait(1)
+    client.cancel()
+    thread.join(1)
+
+    assert not thread.is_alive()
+    assert len(caught) == 1
+    assert isinstance(caught[0], ModelRequestCancelled)
+
+
+def test_owned_sdk_client_is_rebuilt_after_create_stage_cancel(monkeypatch) -> None:
+    entered = Event()
+    released = Event()
+    created: list[object] = []
+
+    class EmptyStream:
+        def __iter__(self):
+            return iter(())
+
+        def close(self) -> None:
+            pass
+
+    class BlockingClient:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=self)
+
+        def create(self, **kwargs: object) -> EmptyStream:
+            entered.set()
+            released.wait(5)
+            return EmptyStream()
+
+        def close(self) -> None:
+            released.set()
+
+    healthy_stream = [
+        chunk(content='{"answer":"恢复","evidence":[]}', finish_reason="stop")
+    ]
+
+    def factory(**kwargs: object) -> object:
+        if not created:
+            value: object = BlockingClient()
+        else:
+            value = FakeOpenAI(FakeCompletions([healthy_stream]))
+        created.append(value)
+        return value
+
+    monkeypatch.setattr("persona_atlas.llm.client.OpenAI", factory)
+    client = DeepSeekClient(ModelSettings(), "secret")
+    first_errors: list[BaseException] = []
+
+    def first_request() -> None:
+        try:
+            list(client.stream([{"role": "user", "content": "问题"}], []))
+        except BaseException as error:
+            first_errors.append(error)
+
+    thread = Thread(target=first_request)
+    thread.start()
+    assert entered.wait(1)
+    client.cancel()
+    thread.join(1)
+
+    second = list(client.stream([{"role": "user", "content": "再试"}], []))
+
+    assert isinstance(first_errors[0], ModelRequestCancelled)
+    assert second[-1].finish_reason == "stop"
+    assert len(created) == 2

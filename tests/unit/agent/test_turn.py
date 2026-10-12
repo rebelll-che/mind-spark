@@ -29,6 +29,7 @@ class FailingSummaryBuilder:
                 {"role": "user", "content": "旧问题"},
             ),
             "RuntimeError",
+            27,
         )
 
 
@@ -102,7 +103,7 @@ def test_turn_returns_only_new_api_messages_and_one_complete_trace() -> None:
     assert [event.sequence for event in result.trace] == [0, 1, 2, 3]
     assert runner.calls[0][0] == plan.messages
     assert result.trace[1].payload["response_id"] == "summary-1"
-    assert result.trace[1].payload["elapsed_ms"] == 18
+    assert result.trace[1].elapsed_ms == 18
 
 
 def test_turn_error_keeps_summary_update_and_combined_trace() -> None:
@@ -135,5 +136,6 @@ def test_summary_failure_keeps_request_and_safe_error_in_trace() -> None:
         ]
         assert error.trace[0].payload["messages"][-1]["content"] == "旧问题"
         assert error.trace[1].payload == {"error_type": "RuntimeError"}
+        assert error.trace[1].elapsed_ms == 27
     else:
         raise AssertionError("AgentTurnError was not raised")

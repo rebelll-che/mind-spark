@@ -94,6 +94,7 @@ class AgentTurn:
                 trace,
                 "summary_error",
                 {"error_type": error.error_type},
+                error.elapsed_ms,
             )
             raise AgentTurnError(str(error), trace, None) from error
         except Exception as error:
@@ -127,8 +128,8 @@ class AgentTurn:
                         if plan.summary_response.usage
                         else None
                     ),
-                    "elapsed_ms": plan.summary_response.elapsed_ms,
                 },
+                plan.summary_response.elapsed_ms,
             )
         _append_event(
             trace,
