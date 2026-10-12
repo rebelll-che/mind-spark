@@ -1,0 +1,146 @@
+"""Small OpenAI-compatible client for the approved DeepSeek model."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+from openai import OpenAI
+
+from persona_atlas.llm.settings import ModelSettings
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallDelta:
+    index: int
+    id: str | None
+    type: str | None
+    name: str | None
+    arguments: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class TokenUsage:
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    prompt_cache_hit_tokens: int
+    prompt_cache_miss_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
+class ModelDelta:
+    response_id: str | None
+    model: str | None
+    content: str | None = None
+    reasoning_content: str | None = None
+    tool_calls: tuple[ToolCallDelta, ...] = ()
+    finish_reason: str | None = None
+    usage: TokenUsage | None = None
+
+
+def _usage(value: Any) -> TokenUsage | None:
+    if value is None:
+        return None
+    prompt_details = getattr(value, "prompt_tokens_details", None)
+    cache_hit = getattr(value, "prompt_cache_hit_tokens", None)
+    if cache_hit is None and prompt_details is not None:
+        cache_hit = getattr(prompt_details, "cached_tokens", 0)
+    return TokenUsage(
+        prompt_tokens=getattr(value, "prompt_tokens", 0) or 0,
+        completion_tokens=getattr(value, "completion_tokens", 0) or 0,
+        total_tokens=getattr(value, "total_tokens", 0) or 0,
+        prompt_cache_hit_tokens=cache_hit or 0,
+        prompt_cache_miss_tokens=(
+            getattr(value, "prompt_cache_miss_tokens", 0) or 0
+        ),
+    )
+
+
+def _tool_calls(values: Iterable[Any] | None) -> tuple[ToolCallDelta, ...]:
+    if values is None:
+        return ()
+    result: list[ToolCallDelta] = []
+    for value in values:
+        function = getattr(value, "function", None)
+        result.append(
+            ToolCallDelta(
+                index=getattr(value, "index", 0),
+                id=getattr(value, "id", None),
+                type=getattr(value, "type", None),
+                name=getattr(function, "name", None),
+                arguments=getattr(function, "arguments", None),
+            )
+        )
+    return tuple(result)
+
+
+class DeepSeekClient:
+    """Send the parameters approved for the first DeepSeek integration."""
+
+    def __init__(
+        self,
+        settings: ModelSettings,
+        api_key: str,
+        *,
+        client: Any | None = None,
+    ) -> None:
+        self.settings = settings
+        self._client = client or OpenAI(
+            api_key=api_key,
+            base_url=settings.base_url,
+            timeout=httpx.Timeout(180.0, connect=15.0),
+        )
+
+    def stream(
+        self,
+        messages: Sequence[dict[str, Any]],
+        tools: Sequence[dict[str, Any]],
+    ) -> Iterator[ModelDelta]:
+        request: dict[str, Any] = {
+            "model": self.settings.model,
+            "messages": list(messages),
+            "tools": list(tools),
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "response_format": {"type": "json_object"},
+            "max_tokens": self.settings.max_output_tokens,
+        }
+        if self.settings.reasoning_effort == "none":
+            request["extra_body"] = {"thinking": {"type": "disabled"}}
+        else:
+            request["reasoning_effort"] = self.settings.reasoning_effort
+            request["extra_body"] = {"thinking": {"type": "enabled"}}
+
+        for chunk in self._client.chat.completions.create(**request):
+            choices = getattr(chunk, "choices", ())
+            choice = choices[0] if choices else None
+            delta = getattr(choice, "delta", None)
+            yield ModelDelta(
+                response_id=getattr(chunk, "id", None),
+                model=getattr(chunk, "model", None),
+                content=getattr(delta, "content", None),
+                reasoning_content=getattr(delta, "reasoning_content", None),
+                tool_calls=_tool_calls(getattr(delta, "tool_calls", None)),
+                finish_reason=getattr(choice, "finish_reason", None),
+                usage=_usage(getattr(chunk, "usage", None)),
+            )
+
+    def test_connection(self) -> bool:
+        response = self._client.chat.completions.create(
+            model=self.settings.model,
+            messages=[
+                {"role": "system", "content": "Reply with ok."},
+                {"role": "user", "content": "Connection test."},
+            ],
+            max_tokens=16,
+            stream=False,
+            extra_body={"thinking": {"type": "disabled"}},
+        )
+        choices = getattr(response, "choices", ())
+        if not choices:
+            return False
+        content = getattr(getattr(choices[0], "message", None), "content", None)
+        return bool(content and content.strip())

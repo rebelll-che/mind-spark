@@ -1,0 +1,42 @@
+import pytest
+
+from persona_atlas.llm.settings import ModelSettings, SettingsError
+
+
+def test_default_settings_match_the_approved_deepseek_connection() -> None:
+    settings = ModelSettings()
+
+    assert settings.provider == "deepseek"
+    assert settings.base_url == "https://api.deepseek.com"
+    assert settings.model == "deepseek-flash"
+    assert settings.reasoning_effort == "high"
+    assert not settings.enabled
+    assert settings.context_window == 1_000_000
+    assert settings.max_output_tokens == 8192
+
+
+def test_settings_normalize_https_url_and_reject_unsupported_values() -> None:
+    settings = ModelSettings(
+        base_url="HTTPS://API.DeepSeek.com/custom/path/",
+        reasoning_effort="none",
+    )
+
+    assert settings.base_url == "https://api.deepseek.com/custom/path"
+
+    with pytest.raises(SettingsError, match="HTTPS"):
+        ModelSettings(base_url="http://api.deepseek.com")
+    with pytest.raises(SettingsError, match="model"):
+        ModelSettings(model="unknown-model")
+    with pytest.raises(SettingsError, match="reasoning effort"):
+        ModelSettings(reasoning_effort="medium")
+    with pytest.raises(SettingsError, match="credentials"):
+        ModelSettings(base_url="https://user:secret@api.deepseek.com")
+
+
+def test_connection_signature_changes_with_connection_or_key_revision() -> None:
+    original = ModelSettings()
+    changed_path = ModelSettings(base_url="https://api.deepseek.com/v1")
+
+    assert original.connection_signature(1) == original.connection_signature(1)
+    assert original.connection_signature(1) != original.connection_signature(2)
+    assert original.connection_signature(1) != changed_path.connection_signature(1)
