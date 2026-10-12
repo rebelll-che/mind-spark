@@ -226,6 +226,23 @@ def test_index_current_state_tracks_markdown_and_active_source(tmp_path: Path) -
     assert not indexing.is_index_current(tmp_path / "works", index_path, tmp_path)
 
 
+def test_index_schema_change_requires_rebuild(tmp_path: Path) -> None:
+    create_work(tmp_path, "# 正文\n\n原来的正文。")
+    index_path = tmp_path / "index.db"
+    indexing.build_index(tmp_path / "works", index_path, tmp_path)
+
+    with sqlite3.connect(index_path) as connection:
+        schema_version = connection.execute(
+            "SELECT value FROM index_metadata WHERE key = 'schema_version'"
+        ).fetchone()[0]
+        connection.execute(
+            "UPDATE index_metadata SET value = '1' WHERE key = 'schema_version'"
+        )
+
+    assert schema_version == "2"
+    assert not indexing.is_index_current(tmp_path / "works", index_path, tmp_path)
+
+
 def test_fragment_id_collision_stops_the_build(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

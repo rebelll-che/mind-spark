@@ -54,7 +54,7 @@ class _Fragment:
 
 
 _TARGET_FRAGMENT_LENGTH = 800
-_INDEX_SCHEMA_VERSION = 1
+_INDEX_SCHEMA_VERSION = 2
 _SENTENCE_PATTERN = re.compile(r".+?(?:[。！？!?]+|$)", re.DOTALL)
 
 jieba.setLogLevel(logging.WARNING)

@@ -122,6 +122,9 @@ def _dates(data: dict[str, Any]) -> dict[str, str]:
     for name, raw_date in value.items():
         if not isinstance(name, str) or not name.strip():
             raise WorkDocumentError("date names must be non-empty text")
+        if isinstance(raw_date, date):
+            dates[name.strip()] = raw_date.isoformat()
+            continue
         if not isinstance(raw_date, (str, int)) or not str(raw_date).strip():
             raise WorkDocumentError("date values must be text or a year")
         dates[name.strip()] = str(raw_date).strip()

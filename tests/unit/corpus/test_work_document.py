@@ -109,6 +109,24 @@ def test_optional_metadata_is_not_invented(tmp_path: Path) -> None:
     assert document.metadata.check_notes is None
 
 
+def test_unquoted_yaml_date_is_normalized(tmp_path: Path) -> None:
+    work_path = create_work(
+        tmp_path,
+        "# 正文\n\n一段正文。",
+    )
+    work_path.write_text(
+        work_path.read_text(encoding="utf-8").replace(
+            "written: 1848",
+            "written: 1848-02-21",
+        ),
+        encoding="utf-8",
+    )
+
+    document = load_work_document(work_path, tmp_path)
+
+    assert document.metadata.dates == {"written": "1848-02-21"}
+
+
 def test_source_hash_mismatch_is_rejected(tmp_path: Path) -> None:
     work_path = create_work(
         tmp_path,
