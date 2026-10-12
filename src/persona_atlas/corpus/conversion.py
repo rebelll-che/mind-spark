@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import xml.etree.ElementTree as ET
+from zipfile import BadZipFile, ZipFile
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 from docx import Document
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 from ebooklib import ITEM_DOCUMENT, epub
 from pypdf import PdfReader
 
 
 class CorpusConversionError(ValueError):
     """Raised when a source cannot produce a trustworthy Markdown draft."""
+
+
+_WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_WORD_ID = f"{{{_WORD_NAMESPACE}}}id"
 
 
 def _read_text(source: Path) -> str:
@@ -40,36 +48,123 @@ def _html_parts(html: str | bytes) -> list[str]:
     for unwanted in soup.find_all(["script", "style", "noscript"]):
         unwanted.decompose()
 
-    block_names = {
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "p",
-        "li",
-        "blockquote",
+    heading_names = {"h1", "h2", "h3", "h4", "h5", "h6"}
+    block_names = heading_names | {
+        "address",
+        "article",
         "aside",
+        "blockquote",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "figcaption",
+        "figure",
+        "footer",
+        "header",
+        "main",
+        "nav",
+        "ol",
+        "p",
+        "pre",
+        "section",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "tr",
+        "ul",
+        "li",
     }
+
+    def readable_text(element: Tag) -> str:
+        return re.sub(r"\s+", " ", element.get_text("", strip=False)).strip()
+
     parts: list[str] = []
-    for element in soup.find_all(block_names):
-        if any(parent.name in block_names for parent in element.parents):
-            continue
-        text = element.get_text(" ", strip=True)
+
+    def append_text(text: str, *, quoted: bool = False) -> None:
         if not text:
-            continue
-        if element.name.startswith("h"):
-            parts.append(f"{'#' * int(element.name[1])} {text}")
-        elif element.name == "li":
-            parts.append(f"- {text}")
-        elif element.name == "blockquote":
-            parts.append(f"> {text}")
-        else:
-            parts.append(text)
+            return
+        if quoted:
+            text = "\n".join(f"> {line}" for line in text.splitlines())
+        parts.append(text)
+
+    def render_children(element: Tag, *, quoted: bool = False) -> None:
+        inline_nodes: list[NavigableString | Tag] = []
+
+        def flush_inline() -> None:
+            if not inline_nodes:
+                return
+            raw = "".join(
+                str(node)
+                if isinstance(node, NavigableString)
+                else node.get_text("", strip=False)
+                for node in inline_nodes
+            )
+            append_text(re.sub(r"\s+", " ", raw).strip(), quoted=quoted)
+            inline_nodes.clear()
+
+        for child in element.children:
+            if isinstance(child, NavigableString):
+                if str(child).strip():
+                    inline_nodes.append(child)
+                continue
+            if not isinstance(child, Tag):
+                continue
+            if child.name in {"head", "meta", "link", "title"}:
+                continue
+            if child.name in block_names:
+                flush_inline()
+                render(child, quoted=quoted)
+            else:
+                inline_nodes.append(child)
+        flush_inline()
+
+    def render(element: Tag, *, quoted: bool = False) -> None:
+        name = element.name.lower()
+        if name in heading_names:
+            text = readable_text(element)
+            if text:
+                parts.append(f"{'#' * int(name[1])} {text}")
+            return
+        if name in {"p", "pre", "dt", "dd", "figcaption", "address"}:
+            append_text(readable_text(element), quoted=quoted)
+            return
+        if name == "li":
+            nested = element.find(["ul", "ol"], recursive=False)
+            if nested is None:
+                append_text(f"- {readable_text(element)}", quoted=quoted)
+                return
+            own_text = "".join(
+                str(child)
+                if isinstance(child, NavigableString)
+                else child.get_text("", strip=False)
+                for child in element.children
+                if not isinstance(child, Tag) or child.name not in {"ul", "ol"}
+            )
+            own_text = re.sub(r"\s+", " ", own_text).strip()
+            append_text(f"- {own_text}", quoted=quoted)
+            render(nested, quoted=quoted)
+            return
+        if name == "tr":
+            cells = [
+                readable_text(cell)
+                for cell in element.find_all(["td", "th"], recursive=False)
+            ]
+            append_text(" | ".join(cell for cell in cells if cell), quoted=quoted)
+            return
+        if name == "blockquote":
+            render_children(element, quoted=True)
+            return
+        render_children(element, quoted=quoted)
+
+    root = soup.body or soup
+    render(root)
 
     if not any(part.startswith("#") for part in parts) and soup.title:
-        title = soup.title.get_text(" ", strip=True)
+        title = readable_text(soup.title)
         if title:
             parts.insert(0, f"# {title}")
     return parts
@@ -139,26 +234,118 @@ def _convert_epub(source: Path) -> str:
     return _finish_markdown(parts)
 
 
+def _docx_text(
+    element: object,
+    note_references: list[tuple[str, str]],
+) -> str:
+    text: list[str] = []
+    for node in element.iter():
+        name = node.tag.rsplit("}", 1)[-1]
+        if name == "t" and node.text:
+            text.append(node.text)
+        elif name == "tab":
+            text.append("\t")
+        elif name in {"br", "cr"}:
+            text.append("\n")
+        elif name in {"footnoteReference", "endnoteReference"}:
+            note_id = node.get(_WORD_ID)
+            if note_id is None:
+                raise CorpusConversionError("DOCX note reference has no id")
+            kind = "footnote" if name == "footnoteReference" else "endnote"
+            note_references.append((kind, note_id))
+            label = "脚注" if kind == "footnote" else "尾注"
+            text.append(f"[{label} {note_id}]")
+    return "".join(text).strip()
+
+
+def _read_docx_notes(source: Path) -> dict[str, dict[str, str]]:
+    notes: dict[str, dict[str, str]] = {"footnote": {}, "endnote": {}}
+    try:
+        with ZipFile(source) as archive:
+            for kind, filename in (
+                ("footnote", "word/footnotes.xml"),
+                ("endnote", "word/endnotes.xml"),
+            ):
+                if filename not in archive.namelist():
+                    continue
+                root = ET.fromstring(archive.read(filename))
+                for note in root.findall(f"{{{_WORD_NAMESPACE}}}{kind}"):
+                    note_id = note.get(_WORD_ID)
+                    if note_id is None or note_id in {"-1", "0"}:
+                        continue
+                    paragraphs: list[str] = []
+                    for paragraph in note.findall(
+                        f".//{{{_WORD_NAMESPACE}}}p"
+                    ):
+                        paragraph_text = _docx_text(paragraph, [])
+                        if paragraph_text:
+                            paragraphs.append(paragraph_text)
+                    notes[kind][note_id] = "\n".join(paragraphs)
+    except (BadZipFile, KeyError, ET.ParseError, OSError) as error:
+        raise CorpusConversionError("DOCX notes could not be parsed") from error
+    return notes
+
+
+def _docx_paragraph(
+    paragraph: Paragraph,
+    note_references: list[tuple[str, str]],
+) -> str | None:
+    text = _docx_text(paragraph._p, note_references)
+    if not text:
+        return None
+    style_name = paragraph.style.name if paragraph.style is not None else ""
+    if style_name.lower().startswith("heading"):
+        try:
+            level = int(style_name.rsplit(" ", 1)[-1])
+        except ValueError:
+            level = 1
+        return f"{'#' * max(1, min(level, 6))} {text}"
+    return text
+
+
+def _docx_table(
+    table: Table,
+    note_references: list[tuple[str, str]],
+) -> list[str]:
+    rows: list[str] = []
+    for row in table.rows:
+        cells: list[str] = []
+        for cell in row.cells:
+            paragraphs = [
+                text
+                for paragraph in cell.paragraphs
+                if (text := _docx_text(paragraph._p, note_references))
+            ]
+            cells.append(" ".join(paragraphs))
+        if any(cells):
+            rows.append(" | ".join(cells))
+    return rows
+
+
 def _convert_docx(source: Path) -> str:
     try:
         document = Document(source)
     except Exception as error:
         raise CorpusConversionError("DOCX source could not be parsed") from error
 
+    notes = _read_docx_notes(source)
     parts: list[str] = []
-    for paragraph in document.paragraphs:
-        text = paragraph.text.strip()
-        if not text:
-            continue
-        style_name = paragraph.style.name if paragraph.style is not None else ""
-        if style_name.lower().startswith("heading"):
-            try:
-                level = int(style_name.rsplit(" ", 1)[-1])
-            except ValueError:
-                level = 1
-            parts.append(f"{'#' * max(1, min(level, 6))} {text}")
-        else:
-            parts.append(text)
+    note_references: list[tuple[str, str]] = []
+    for item in document.iter_inner_content():
+        if isinstance(item, Paragraph):
+            paragraph = _docx_paragraph(item, note_references)
+            if paragraph:
+                parts.append(paragraph)
+        elif isinstance(item, Table):
+            parts.extend(_docx_table(item, note_references))
+
+    for kind, note_id in dict.fromkeys(note_references):
+        note_text = notes[kind].get(note_id)
+        if not note_text:
+            label = "footnote" if kind == "footnote" else "endnote"
+            raise CorpusConversionError(f"DOCX {label} {note_id} is missing")
+        label = "脚注" if kind == "footnote" else "尾注"
+        parts.append(f"[{label} {note_id}] {note_text}")
     return _finish_markdown(parts)
 
 

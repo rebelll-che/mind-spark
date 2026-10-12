@@ -33,12 +33,21 @@ class IndexBuildResult:
 
 
 @dataclass(frozen=True, slots=True)
+class _ParagraphPiece:
+    text: str
+    character_start: int
+    character_end: int
+
+
+@dataclass(frozen=True, slots=True)
 class _Fragment:
     work_path: str
     text: str
     heading_path: tuple[str, ...]
     paragraph_start: int
     paragraph_end: int
+    character_start: int
+    character_end: int
     page_start: int | None
     page_end: int | None
     metadata: MaterialMetadata
@@ -55,11 +64,15 @@ def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _split_long_paragraph(paragraph: WorkParagraph) -> list[str]:
+def _split_long_paragraph(paragraph: WorkParagraph) -> list[_ParagraphPiece]:
     if len(paragraph.text) <= _TARGET_FRAGMENT_LENGTH:
-        return [paragraph.text]
-    sentences = [match.group(0).strip() for match in _SENTENCE_PATTERN.finditer(paragraph.text)]
-    return [sentence for sentence in sentences if sentence] or [paragraph.text]
+        return [_ParagraphPiece(paragraph.text, 0, len(paragraph.text))]
+    pieces = [
+        _ParagraphPiece(match.group(0), match.start(), match.end())
+        for match in _SENTENCE_PATTERN.finditer(paragraph.text)
+        if match.group(0)
+    ]
+    return pieces or [_ParagraphPiece(paragraph.text, 0, len(paragraph.text))]
 
 
 def _same_fragment_group(fragment: _Fragment, paragraph: WorkParagraph) -> bool:
@@ -82,14 +95,22 @@ def _fragments_for_document(
             if (
                 current is not None
                 and _same_fragment_group(current, paragraph)
-                and len(current.text) + 2 + len(piece) <= _TARGET_FRAGMENT_LENGTH
+                and len(current.text)
+                + (0 if current.paragraph_end == paragraph.paragraph_number else 2)
+                + len(piece.text)
+                <= _TARGET_FRAGMENT_LENGTH
             ):
+                separator = (
+                    "" if current.paragraph_end == paragraph.paragraph_number else "\n\n"
+                )
                 current = _Fragment(
                     work_path=current.work_path,
-                    text=f"{current.text}\n\n{piece}",
+                    text=f"{current.text}{separator}{piece.text}",
                     heading_path=current.heading_path,
                     paragraph_start=current.paragraph_start,
                     paragraph_end=paragraph.paragraph_number,
+                    character_start=current.character_start,
+                    character_end=piece.character_end,
                     page_start=current.page_start,
                     page_end=paragraph.page,
                     metadata=current.metadata,
@@ -99,10 +120,12 @@ def _fragments_for_document(
 
             current = _Fragment(
                 work_path=work_path,
-                text=piece,
+                text=piece.text,
                 heading_path=paragraph.heading_path,
                 paragraph_start=paragraph.paragraph_number,
                 paragraph_end=paragraph.paragraph_number,
+                character_start=piece.character_start,
+                character_end=piece.character_end,
                 page_start=paragraph.page,
                 page_end=paragraph.page,
                 metadata=paragraph.metadata,
@@ -119,6 +142,8 @@ def _fragment_id(fragment: _Fragment) -> str:
             "page_start": fragment.page_start,
             "paragraph_end": fragment.paragraph_end,
             "paragraph_start": fragment.paragraph_start,
+            "character_start": fragment.character_start,
+            "character_end": fragment.character_end,
             "text": fragment.text,
             "title": fragment.metadata.title,
             "work_path": fragment.work_path,
@@ -183,6 +208,8 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             heading_path_json TEXT NOT NULL,
             paragraph_start INTEGER NOT NULL,
             paragraph_end INTEGER NOT NULL,
+            character_start INTEGER NOT NULL,
+            character_end INTEGER NOT NULL,
             page_start INTEGER,
             page_end INTEGER,
             source_file TEXT NOT NULL,
@@ -204,7 +231,13 @@ def _insert_fragment(
     metadata = fragment.metadata
     connection.execute(
         """
-        INSERT INTO fragments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO fragments (
+            fragment_id, work_path, text, title, authors_json,
+            contributors_json, edition, dates_json, text_status,
+            heading_path_json, paragraph_start, paragraph_end,
+            character_start, character_end, page_start, page_end,
+            source_file, source_sha256
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             fragment_id,
@@ -224,6 +257,8 @@ def _insert_fragment(
             _json(fragment.heading_path),
             fragment.paragraph_start,
             fragment.paragraph_end,
+            fragment.character_start,
+            fragment.character_end,
             fragment.page_start,
             fragment.page_end,
             metadata.source_file,

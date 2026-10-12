@@ -45,7 +45,8 @@ def fragment_rows(index_path: Path) -> list[sqlite3.Row]:
     connection.row_factory = sqlite3.Row
     try:
         return connection.execute(
-            "SELECT * FROM fragments ORDER BY work_path, paragraph_start"
+            """SELECT * FROM fragments
+            ORDER BY work_path, paragraph_start, character_start"""
         ).fetchall()
     finally:
         connection.close()
@@ -147,6 +148,36 @@ def test_long_paragraph_is_split_at_complete_sentences(tmp_path: Path) -> None:
 
     rows = fragment_rows(index_path)
     assert [row["text"] for row in rows] == [first_sentence, second_sentence]
+
+
+def test_long_paragraph_fragments_keep_exact_source_text(tmp_path: Path) -> None:
+    paragraph = "".join(f"{'甲' * 100}{number}。" for number in range(9))
+    create_work(tmp_path, f"# 正文\n\n{paragraph}")
+    index_path = tmp_path / "index.db"
+
+    indexing.build_index(tmp_path / "works", index_path, tmp_path)
+
+    texts = [row["text"] for row in fragment_rows(index_path)]
+    assert len(texts) == 2
+    assert all(text in paragraph for text in texts)
+    assert "".join(texts) == paragraph
+
+
+def test_repeated_sentence_fragments_use_their_position_in_the_id(tmp_path: Path) -> None:
+    sentence = f"{'重复内容' * 100}。"
+    create_work(tmp_path, f"# 正文\n\n{sentence}{sentence}{sentence}")
+    index_path = tmp_path / "index.db"
+
+    indexing.build_index(tmp_path / "works", index_path, tmp_path)
+
+    rows = fragment_rows(index_path)
+    assert [row["text"] for row in rows] == [sentence, sentence, sentence]
+    assert len({row["fragment_id"] for row in rows}) == 3
+    assert [(row["character_start"], row["character_end"]) for row in rows] == [
+        (0, len(sentence)),
+        (len(sentence), len(sentence) * 2),
+        (len(sentence) * 2, len(sentence) * 3),
+    ]
 
 
 def test_failed_rebuild_leaves_existing_index_usable(tmp_path: Path) -> None:
