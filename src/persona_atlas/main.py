@@ -11,6 +11,7 @@ from persona_atlas.logging_setup import configure_application_logging
 from persona_atlas.paths import AppPaths, resolve_app_paths
 from persona_atlas.storage.conversations import ConversationStore
 from persona_atlas.storage.database import initialize_user_database
+from persona_atlas.ui.icons import load_application_icon
 from persona_atlas.ui.main_window import MainWindow
 from persona_atlas.ui.style import APP_STYLE, WindowChromeEventFilter
 
@@ -19,6 +20,7 @@ def configure_application_appearance(application: QApplication) -> None:
     """Apply the shared visual style to every top-level window."""
 
     application.setStyleSheet(APP_STYLE)
+    application.setWindowIcon(load_application_icon())
     if not hasattr(application, "_persona_window_chrome_filter"):
         chrome_filter = WindowChromeEventFilter(application)
         application._persona_window_chrome_filter = chrome_filter

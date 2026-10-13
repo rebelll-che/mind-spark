@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QSize
+from PySide6.QtGui import QIcon
 import pytest
 
 from persona_atlas import main as app_main
@@ -26,11 +27,13 @@ def test_create_main_window_initializes_storage_and_window(
 
 
 def test_application_appearance_uses_the_shared_global_style(qapp) -> None:
+    qapp.setWindowIcon(QIcon())
     app_main.configure_application_appearance(qapp)
     chrome_filter = qapp._persona_window_chrome_filter
     app_main.configure_application_appearance(qapp)
 
     assert qapp.styleSheet() == APP_STYLE
+    assert not qapp.windowIcon().isNull()
     assert qapp._persona_window_chrome_filter is chrome_filter
 
 

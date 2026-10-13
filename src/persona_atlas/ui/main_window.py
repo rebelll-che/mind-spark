@@ -8,7 +8,7 @@ from typing import Any, Mapping
 from html import escape
 import logging
 
-from PySide6.QtCore import QThread, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QSize, QThread, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -42,6 +42,7 @@ from persona_atlas.llm.configuration import ModelConnectionManager
 from persona_atlas.llm.credentials import ApiKeyStore
 from persona_atlas.storage.conversations import Conversation, ConversationStore
 from persona_atlas.ui.evidence import format_dates, format_location, format_people
+from persona_atlas.ui.icons import load_application_icon
 from persona_atlas.ui.messages import (
     AssistantMessage,
     RunStateMessage,
@@ -223,9 +224,19 @@ class MainWindow(QMainWindow):
         sidebar.setFixedWidth(250)
         sidebar_layout = QVBoxLayout(sidebar)
         sidebar_layout.setContentsMargins(18, 20, 18, 16)
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(10)
+        brand_icon = QLabel(sidebar)
+        brand_icon.setObjectName("brandIcon")
+        brand_icon.setFixedSize(32, 32)
+        brand_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand_icon.setPixmap(load_application_icon().pixmap(QSize(30, 30)))
+        brand_row.addWidget(brand_icon)
         brand = QLabel("Persona Atlas", sidebar)
         brand.setObjectName("brand")
-        sidebar_layout.addWidget(brand)
+        brand_row.addWidget(brand)
+        brand_row.addStretch(1)
+        sidebar_layout.addLayout(brand_row)
         self.new_conversation_button = QPushButton("＋ 新对话", sidebar)
         self.new_conversation_button.setObjectName("newConversationButton")
         self.new_conversation_button.clicked.connect(self.create_conversation)

@@ -35,6 +35,9 @@ persona-atlas-corpus = "persona_atlas.corpus.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+persona_atlas = ["assets/*.png", "assets/*.ico"]
+
 [tool.pytest.ini_options]
 addopts = "-ra --basetemp=.tmp/pytest"
 testpaths = ["tests"]

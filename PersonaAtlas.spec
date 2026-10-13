@@ -5,7 +5,12 @@ from pathlib import Path
 import shiboken6
 
 
-datas = collect_data_files("jieba")
+application_assets = [
+    (str(path), "persona_atlas/assets")
+    for path in (Path("src") / "persona_atlas" / "assets").iterdir()
+    if path.is_file()
+]
+datas = collect_data_files("jieba") + application_assets
 hiddenimports = [
     "keyring.backends.Windows",
     "keyring.backends.chainer",
@@ -55,6 +60,7 @@ executable = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon="src/persona_atlas/assets/app-icon.ico",
 )
 bundle = COLLECT(
     executable,

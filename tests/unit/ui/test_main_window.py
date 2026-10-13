@@ -39,6 +39,13 @@ def test_main_window_matches_approved_desktop_structure(tmp_path: Path, qtbot) -
     assert window.findChild(object, "composer") is not None
     assert window.findChild(object, "sendButton") is not None
     assert window.findChild(object, "settingsButton") is not None
+    brand_icon = window.findChild(QLabel, "brandIcon")
+    assert brand_icon is not None
+    assert brand_icon.pixmap() is not None
+    assert not brand_icon.pixmap().isNull()
+    persona_avatar = window.findChild(QLabel, "avatar")
+    assert persona_avatar is not None
+    assert persona_avatar.text() == "M"
     assert "卡尔·马克思" in window.identity_label.text()
     assert "基于已审材料构建的 AI 思想模型" in window.identity_note.text()
     assert "语料尚未准备" in window.corpus_status.text()
