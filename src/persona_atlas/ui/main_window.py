@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
+from html import escape
 import logging
 
 from PySide6.QtCore import QThread, Qt, QUrl, Signal, Slot
@@ -12,6 +13,7 @@ from PySide6.QtGui import (
     QAction,
     QColor,
     QDesktopServices,
+    QKeyEvent,
     QTextCharFormat,
     QTextCursor,
 )
@@ -48,7 +50,7 @@ from persona_atlas.ui.messages import (
 )
 from persona_atlas.ui.settings_dialog import SettingsDialog
 from persona_atlas.ui.style import APP_STYLE
-from persona_atlas.ui.worker import AgentWorker
+from persona_atlas.ui.worker import AgentWorker, failure_needs_settings
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +62,22 @@ class _EphemeralFailure:
     @property
     def title(self) -> str:
         return "已取消" if self.status == "cancelled" else "失败"
+
+
+class ComposerTextEdit(QTextEdit):
+    """A multiline composer where Enter sends and Shift+Enter adds a line."""
+
+    send_requested = Signal()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if (
+            event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and not event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        ):
+            event.accept()
+            self.send_requested.emit()
+            return
+        super().keyPressEvent(event)
 
 
 class SourceReaderLayer(QFrame):
@@ -276,11 +294,20 @@ class MainWindow(QMainWindow):
 
         self.run_status = QLabel("", main)
         self.run_status.setObjectName("subtleLabel")
+        self.run_status.setTextFormat(Qt.TextFormat.RichText)
+        self.run_status.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextBrowserInteraction
+        )
+        self.run_status.setOpenExternalLinks(False)
+        self.run_status.linkActivated.connect(
+            lambda _target: self.open_settings()
+        )
         main_layout.addWidget(self.run_status)
-        self.composer = QTextEdit(main)
+        self.composer = ComposerTextEdit(main)
         self.composer.setObjectName("composer")
         self.composer.setPlaceholderText("输入想和马克思讨论的问题……")
         self.composer.setFixedHeight(96)
+        self.composer.send_requested.connect(self.send_message)
         main_layout.addWidget(self.composer)
         actions = QHBoxLayout()
         actions.addStretch(1)
@@ -375,6 +402,11 @@ class MainWindow(QMainWindow):
                 )
             ephemeral = self._ephemeral_failures.get(run.id)
             if ephemeral is not None:
+                open_settings = (
+                    self.open_settings
+                    if failure_needs_settings(ephemeral.detail)
+                    else None
+                )
                 self.message_layout.addWidget(
                     RunStateMessage(
                         ephemeral.title,
@@ -393,6 +425,7 @@ class MainWindow(QMainWindow):
                             if self.developer_mode
                             else None
                         ),
+                        on_open_settings=open_settings,
                         parent=self.message_container,
                     )
                 )
@@ -422,6 +455,9 @@ class MainWindow(QMainWindow):
                     else (run.error or "回答没有完成，可以重试。")
                 )
                 retry_text = user_message.display_text if user_message else ""
+                open_settings = (
+                    self.open_settings if failure_needs_settings(detail) else None
+                )
                 self.message_layout.addWidget(
                     RunStateMessage(
                         status,
@@ -436,6 +472,7 @@ class MainWindow(QMainWindow):
                             if self.developer_mode
                             else None
                         ),
+                        on_open_settings=open_settings,
                         parent=self.message_container,
                     )
                 )
@@ -478,20 +515,32 @@ class MainWindow(QMainWindow):
         try:
             ready = self.connection_manager.is_ready()
         except Exception:
-            ready = False
+            self._show_settings_prompt("无法读取模型连接设置。")
+            return None
         if not ready:
-            self.run_status.setText("请先在设置中保存并测试模型连接。")
-            self.open_settings()
+            try:
+                enabled = self.store.load_model_settings().settings.enabled
+            except Exception:
+                enabled = False
+            if not enabled:
+                self._show_settings_prompt("在线模型连接尚未启用。")
+            else:
+                self._show_settings_prompt("尚未保存 API Key。")
             return None
         try:
             api_key = self.connection_manager.load_api_key()
         except Exception:
-            api_key = None
+            self._show_settings_prompt("无法读取已保存的 API Key。")
+            return None
         if not api_key:
-            self.run_status.setText("没有可用的 API Key，请检查设置。")
-            self.open_settings()
+            self._show_settings_prompt("尚未保存 API Key。")
             return None
         return api_key
+
+    def _show_settings_prompt(self, message: str) -> None:
+        self.run_status.setText(
+            f'{escape(message)} <a href="settings">打开设置</a>'
+        )
 
     def retry_run(self, run_id: str) -> None:
         if self.active_run_id is not None or self._worker_thread is not None:

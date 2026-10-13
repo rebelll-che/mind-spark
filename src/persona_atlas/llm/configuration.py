@@ -113,6 +113,5 @@ class ModelConnectionManager:
         current = self._settings_store.load_model_settings()
         return bool(
             current.settings.enabled
-            and current.connection_tested
             and self._key_store.load(current.settings)
         )

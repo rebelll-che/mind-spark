@@ -34,20 +34,20 @@ def manager(tmp_path: Path) -> tuple[ModelConnectionManager, ConversationStore]:
     return ModelConnectionManager(store, ApiKeyStore(FakeBackend())), store
 
 
-def test_replacing_or_deleting_key_invalidates_previous_connection_test(
+def test_saved_key_allows_runtime_without_connection_test(
     tmp_path: Path,
 ) -> None:
     connection, store = manager(tmp_path)
     settings = ModelSettings(enabled=True)
 
     connection.save_key(settings, "first")
-    connection.mark_tested(settings)
     assert connection.is_ready()
+    assert not store.load_model_settings().connection_tested
 
-    connection.save_key(settings, "second")
-    assert not connection.is_ready()
     connection.mark_tested(settings)
+    connection.save_key(settings, "second")
     assert connection.is_ready()
+    assert not store.load_model_settings().connection_tested
 
     connection.delete_key(settings)
     assert not connection.is_ready()
@@ -55,7 +55,9 @@ def test_replacing_or_deleting_key_invalidates_previous_connection_test(
     store.close()
 
 
-def test_changing_connection_settings_invalidates_previous_test(tmp_path: Path) -> None:
+def test_changed_non_key_setting_does_not_make_saved_connection_unusable(
+    tmp_path: Path,
+) -> None:
     connection, store = manager(tmp_path)
     original = ModelSettings(enabled=True, reasoning_effort="low")
     connection.save_key(original, "secret")
@@ -68,7 +70,8 @@ def test_changing_connection_settings_invalidates_previous_test(tmp_path: Path) 
     )
     connection.save_settings(changed)
 
-    assert not connection.is_ready()
+    assert connection.is_ready()
+    assert not store.load_model_settings().connection_tested
     store.close()
 
 
@@ -89,5 +92,5 @@ def test_finished_test_cannot_restore_settings_changed_while_it_was_running(
         )
 
     assert store.load_model_settings().settings == changed
-    assert not connection.is_ready()
+    assert connection.is_ready()
     store.close()

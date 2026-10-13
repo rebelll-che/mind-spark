@@ -1,7 +1,7 @@
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtCore import QSize
 from PySide6.QtWidgets import QLabel, QPushButton
 
@@ -16,6 +16,7 @@ from persona_atlas.storage.conversations import ConversationStore
 from persona_atlas.storage.database import initialize_user_database
 from persona_atlas.ui.main_window import MainWindow
 from persona_atlas.ui.messages import UserMessage
+from persona_atlas.ui.settings_dialog import SettingsDialog
 
 
 def make_window(tmp_path: Path, qtbot) -> MainWindow:
@@ -239,6 +240,155 @@ class FailedWorker(SuccessfulWorker):
             None,
         )
         self.finished.emit()
+
+
+class AuthenticationFailedWorker(SuccessfulWorker):
+    def run(self) -> None:
+        self.failed.emit(
+            "API Key 无效或没有访问权限，请检查模型设置。",
+            (TraceEvent(0, "model_error", 12, {"error_type": "AuthenticationError"}),),
+            None,
+        )
+        self.finished.emit()
+
+
+def configured_manager(store: ConversationStore) -> ModelConnectionManager:
+    connection = ModelConnectionManager(
+        store,
+        ApiKeyStore(FakeCredentialBackend()),
+    )
+    connection.save_key(ModelSettings(enabled=True), "test-key")
+    return connection
+
+
+def test_send_starts_without_running_connection_test(tmp_path: Path, qtbot) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    connection = configured_manager(store)
+    assert not store.load_model_settings().connection_tested
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=connection,
+        worker_factory=lambda *_args, **_kwargs: SuccessfulWorker(),
+    )
+    qtbot.addWidget(window)
+    window.composer.setPlainText("不先测试也直接发送")
+
+    window.send_button.click()
+    qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
+
+    assert [message.display_text for message in store.load_messages(window.current_conversation_id)] == [
+        "不先测试也直接发送",
+        "测试回答",
+    ]
+    assert not any(isinstance(dialog, SettingsDialog) for dialog in window._dialogs)
+
+
+def test_missing_key_keeps_draft_and_offers_settings_without_forced_popup(
+    tmp_path: Path,
+    qtbot,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    connection = ModelConnectionManager(store, ApiKeyStore(FakeCredentialBackend()))
+    connection.save_settings(ModelSettings(enabled=True))
+    window = MainWindow(paths, store, connection_manager=connection)
+    qtbot.addWidget(window)
+    window.composer.setPlainText("不要丢掉这段输入")
+
+    window.send_button.click()
+
+    assert window.composer.toPlainText() == "不要丢掉这段输入"
+    assert "API Key" in window.run_status.text()
+    assert "打开设置" in window.run_status.text()
+    assert not any(isinstance(dialog, SettingsDialog) for dialog in window._dialogs)
+
+    window.run_status.linkActivated.emit("settings")
+    assert any(isinstance(dialog, SettingsDialog) for dialog in window._dialogs)
+
+
+def test_disabled_connection_keeps_draft_without_forced_popup(
+    tmp_path: Path,
+    qtbot,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    connection = ModelConnectionManager(store, ApiKeyStore(FakeCredentialBackend()))
+    connection.save_key(ModelSettings(enabled=False), "test-key")
+    window = MainWindow(paths, store, connection_manager=connection)
+    qtbot.addWidget(window)
+    window.composer.setPlainText("连接关闭时保留输入")
+
+    window.send_button.click()
+
+    assert window.composer.toPlainText() == "连接关闭时保留输入"
+    assert "尚未启用" in window.run_status.text()
+    assert "打开设置" in window.run_status.text()
+    assert not any(isinstance(dialog, SettingsDialog) for dialog in window._dialogs)
+
+
+def test_enter_sends_and_shift_enter_inserts_newline(tmp_path: Path, qtbot) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=configured_manager(store),
+        worker_factory=lambda *_args, **_kwargs: SuccessfulWorker(),
+    )
+    qtbot.addWidget(window)
+    window.show()
+    window.composer.setFocus()
+    window.composer.setPlainText("第一行")
+    cursor = window.composer.textCursor()
+    cursor.movePosition(cursor.MoveOperation.End)
+    window.composer.setTextCursor(cursor)
+    qtbot.keyClick(
+        window.composer,
+        Qt.Key.Key_Return,
+        modifier=Qt.KeyboardModifier.ShiftModifier,
+    )
+    window.composer.insertPlainText("第二行")
+
+    assert window.composer.toPlainText() == "第一行\n第二行"
+
+    qtbot.keyClick(window.composer, Qt.Key.Key_Return)
+    qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
+
+    assert store.load_messages(window.current_conversation_id)[0].display_text == "第一行\n第二行"
+
+
+def test_connection_failure_card_offers_settings_link(tmp_path: Path, qtbot) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=configured_manager(store),
+        worker_factory=lambda *_args, **_kwargs: AuthenticationFailedWorker(),
+    )
+    qtbot.addWidget(window)
+    window.composer.setPlainText("使用错误凭据时说明问题")
+
+    window.send_button.click()
+    qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
+
+    settings_links = [
+        label for label in window.findChildren(QLabel) if "打开设置" in label.text()
+    ]
+    assert len(settings_links) == 1
+    assert not any(isinstance(dialog, SettingsDialog) for dialog in window._dialogs)
+    settings_links[0].linkActivated.emit("settings")
+    assert any(isinstance(dialog, SettingsDialog) for dialog in window._dialogs)
 
 
 class CancelledWithTraceWorker(SuccessfulWorker):

@@ -22,6 +22,16 @@ from persona_atlas.storage.conversations import StoredMessage
 TurnFactory = Callable[..., tuple[Any, AgentRunner | None]]
 
 
+_SETTINGS_FAILURES = frozenset(
+    {
+        "API Key 无效或没有访问权限，请检查模型设置。",
+        "API 地址或模型配置不可用，请检查模型设置。",
+        "无法连接在线模型，请检查网络或 API 地址。",
+        "连接在线模型失败，可以重试。",
+    }
+)
+
+
 def _default_turn(
     paths: AppPaths,
     settings: ModelSettings,
@@ -54,11 +64,30 @@ def _safe_failure(message: str) -> str:
     lowered = message.casefold()
     if "corpus" in lowered or "index" in lowered or "material" in lowered:
         return "本地材料库暂时不可用，请检查材料库后重试。"
-    if "network" in lowered or "request failed" in lowered or "connection" in lowered:
-        return "连接在线模型失败，可以重试。"
     if "context" in lowered or "too long" in lowered:
         return "当前对话内容过长，请缩短问题后重试。"
+    if "authenticationerror" in lowered or "permissiondeniederror" in lowered:
+        return "API Key 无效或没有访问权限，请检查模型设置。"
+    if "badrequesterror" in lowered or "notfounderror" in lowered:
+        return "API 地址或模型配置不可用，请检查模型设置。"
+    if "ratelimiterror" in lowered or "quota" in lowered:
+        return "模型服务当前限流或额度不足，请稍后重试。"
+    if (
+        "apiconnectionerror" in lowered
+        or "apitimeouterror" in lowered
+        or "network" in lowered
+        or "connection" in lowered
+    ):
+        return "无法连接在线模型，请检查网络或 API 地址。"
+    if "request failed" in lowered:
+        return "连接在线模型失败，可以重试。"
     return "回答没有完整生成，可以重试。"
+
+
+def failure_needs_settings(message: str) -> bool:
+    """Return whether changing the model connection could resolve a safe failure."""
+
+    return message in _SETTINGS_FAILURES
 
 
 class AgentWorker(QObject):

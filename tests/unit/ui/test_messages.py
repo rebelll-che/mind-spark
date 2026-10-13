@@ -47,6 +47,29 @@ def test_run_state_message_explains_retry_and_trace(qtbot) -> None:
     assert message.trace_button is not None
 
 
+def test_run_state_message_can_offer_settings_link(qtbot) -> None:
+    opened: list[bool] = []
+    message = RunStateMessage(
+        "失败",
+        "API Key 无效或没有访问权限，请检查模型设置。",
+        on_open_settings=lambda: opened.append(True),
+    )
+    qtbot.addWidget(message)
+
+    assert message.settings_link is not None
+    assert "打开设置" in message.settings_link.text()
+    message.settings_link.linkActivated.emit("settings")
+
+    assert opened == [True]
+
+
+def test_run_state_message_omits_settings_link_for_unrelated_failure(qtbot) -> None:
+    message = RunStateMessage("失败", "本地材料库暂时不可用，请检查材料库后重试。")
+    qtbot.addWidget(message)
+
+    assert message.settings_link is None
+
+
 def test_trace_dialog_renders_ordered_events_for_developers(qtbot) -> None:
     dialog = TraceDialog(
         (

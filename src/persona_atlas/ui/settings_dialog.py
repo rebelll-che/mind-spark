@@ -106,7 +106,6 @@ class SettingsDialog(QDialog):
         form.addRow("模型", self.model_label)
         self.api_key_edit = QLineEdit(self)
         self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.api_key_edit.setPlaceholderText("留空表示不替换已保存的 Key")
         form.addRow("API Key", self.api_key_edit)
         self.key_status = QLabel(self)
         form.addRow("Key 状态", self.key_status)
@@ -157,8 +156,14 @@ class SettingsDialog(QDialog):
             saved = self._manager.load_api_key() is not None
         except Exception:
             self.key_status.setText("凭据管理器不可用")
+            self.api_key_edit.setPlaceholderText("无法读取已保存的 API Key")
             return
         self.key_status.setText("已保存" if saved else "未保存")
+        self.api_key_edit.setPlaceholderText(
+            "已保存的 Key 不会回显；留空表示保持不变"
+            if saved
+            else "输入 API Key"
+        )
 
     def _set_form_enabled(self, enabled: bool) -> None:
         for widget in (
@@ -189,8 +194,13 @@ class SettingsDialog(QDialog):
         except Exception:
             self.feedback_label.setText("设置保存失败，请检查 Windows 凭据管理器。")
             return False
-        self.feedback_label.setText("设置已保存；修改连接信息后需要重新测试。")
         self._refresh_key_status()
+        if self.key_status.text() == "已保存":
+            self.feedback_label.setText(
+                "设置已保存。API Key 已安全保存，不会在输入框中回显。"
+            )
+        else:
+            self.feedback_label.setText("设置已保存，尚未保存 API Key。")
         return True
 
     @Slot()
@@ -252,7 +262,7 @@ class SettingsDialog(QDialog):
         except Exception:
             self.feedback_label.setText("连接成功，但保存测试结果失败。")
         else:
-            self.feedback_label.setText("连接成功，可以开始对话。")
+            self.feedback_label.setText("连接成功；设置已保存，可以关闭此窗口。")
 
     def _test_finished(self) -> None:
         thread = self._thread

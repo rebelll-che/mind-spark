@@ -92,6 +92,7 @@ class RunStateMessage(QFrame):
         *,
         on_retry: Callable[[], object] | None = None,
         on_open_trace: Callable[[], object] | None = None,
+        on_open_settings: Callable[[], object] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -107,6 +108,18 @@ class RunStateMessage(QFrame):
             detail_label.setWordWrap(True)
             layout.addWidget(detail_label)
         actions = QHBoxLayout()
+        self.settings_link: QLabel | None = None
+        if on_open_settings is not None:
+            self.settings_link = QLabel('<a href="settings">打开设置</a>', self)
+            self.settings_link.setTextFormat(Qt.TextFormat.RichText)
+            self.settings_link.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextBrowserInteraction
+            )
+            self.settings_link.setOpenExternalLinks(False)
+            self.settings_link.linkActivated.connect(
+                lambda _target: on_open_settings()
+            )
+            actions.addWidget(self.settings_link)
         self.retry_button: QPushButton | None = None
         if on_retry is not None:
             self.retry_button = QPushButton("重试", self)

@@ -1,10 +1,10 @@
 # Persona Atlas v0.1.0 验收标准
 
-> 状态：In review
+> 状态：Approved
 >
-> 最近批准基线：`design.md`、`implementation.md` 与本文件所在的完整候选 commit `ca63de95f7cef414e42a4e5799cd81a39e8aafad`；本轮按用户于 2026-10-13 明确提出的连接与发送交互补充验收
+> 批准修订：`design.md`、`implementation.md` 与本文件所在的 commit `a291e77`（用户于 2026-10-13 批准）
 >
-> 对应技术方案：`implementation.md` In review
+> 对应技术方案：`implementation.md` Approved
 
 ## 1. 验收目的
 

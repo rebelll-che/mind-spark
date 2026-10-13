@@ -49,6 +49,8 @@ def test_settings_dialog_saves_only_approved_connection_fields(tmp_path: Path, q
     assert saved.enabled
     assert manager.load_api_key() == "secret-key"
     assert "已保存" in dialog.key_status.text()
+    assert dialog.api_key_edit.text() == ""
+    assert "重新测试" not in dialog.feedback_label.text()
     assert not hasattr(dialog, "temperature_edit")
     dialog.close()
 
@@ -69,7 +71,7 @@ class SuccessfulClient:
         return True
 
 
-def test_connection_test_marks_current_settings_ready_on_ui_thread(
+def test_connection_test_records_visible_diagnostic_result_on_ui_thread(
     tmp_path: Path,
     qtbot,
 ) -> None:
@@ -81,8 +83,8 @@ def test_connection_test_marks_current_settings_ready_on_ui_thread(
     dialog.test_button.click()
     qtbot.waitUntil(lambda: dialog._thread is None)
 
-    assert manager.is_ready()
-    assert "连接成功" in dialog.feedback_label.text()
+    assert store.load_model_settings().connection_tested
+    assert "设置已保存" in dialog.feedback_label.text()
     dialog.close()
 
 

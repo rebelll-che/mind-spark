@@ -4,7 +4,7 @@ from persona_atlas.agent.final_response import FinalResponse
 from persona_atlas.agent.turn import AgentTurnError, AgentTurnResult
 from persona_atlas.llm.settings import ModelSettings
 from persona_atlas.paths import resolve_app_paths
-from persona_atlas.ui.worker import AgentWorker
+from persona_atlas.ui.worker import AgentWorker, _safe_failure, failure_needs_settings
 
 
 class SuccessfulTurn:
@@ -56,7 +56,7 @@ def test_worker_returns_safe_failure_and_trace(tmp_path: Path, qtbot) -> None:
 
     worker.run()
 
-    assert failures[0][0] == "连接在线模型失败，可以重试。"
+    assert failures[0][0] == "无法连接在线模型，请检查网络或 API 地址。"
     assert failures[0][1] == ()
 
 
@@ -86,3 +86,18 @@ def test_worker_initialization_failure_has_a_safe_trace_event(tmp_path: Path, qt
         "error_type": "RuntimeError",
     }
     assert "secret setup detail" not in str(trace[0].payload)
+
+
+def test_model_failures_explain_whether_settings_can_help() -> None:
+    authentication = _safe_failure("model request failed (AuthenticationError)")
+    configuration = _safe_failure("model request failed (BadRequestError)")
+    network = _safe_failure("model request failed (APIConnectionError)")
+    materials = _safe_failure("material index unavailable")
+
+    assert authentication == "API Key 无效或没有访问权限，请检查模型设置。"
+    assert configuration == "API 地址或模型配置不可用，请检查模型设置。"
+    assert network == "无法连接在线模型，请检查网络或 API 地址。"
+    assert failure_needs_settings(authentication)
+    assert failure_needs_settings(configuration)
+    assert failure_needs_settings(network)
+    assert not failure_needs_settings(materials)
