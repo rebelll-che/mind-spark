@@ -27,8 +27,11 @@ def test_create_main_window_initializes_storage_and_window(
 
 def test_application_appearance_uses_the_shared_global_style(qapp) -> None:
     app_main.configure_application_appearance(qapp)
+    chrome_filter = qapp._persona_window_chrome_filter
+    app_main.configure_application_appearance(qapp)
 
     assert qapp.styleSheet() == APP_STYLE
+    assert qapp._persona_window_chrome_filter is chrome_filter
 
 
 def test_database_upgrade_failure_stops_before_window_creation(

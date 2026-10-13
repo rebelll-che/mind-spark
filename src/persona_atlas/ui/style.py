@@ -1,5 +1,90 @@
 """Visual style for the quiet-study desktop interface."""
 
+from __future__ import annotations
+
+from collections.abc import Callable
+import ctypes
+import sys
+
+from PySide6.QtCore import QEvent, QObject
+from PySide6.QtWidgets import QWidget
+
+
+DWMWA_BORDER_COLOR = 34
+DWMWA_CAPTION_COLOR = 35
+DWMWA_TEXT_COLOR = 36
+
+
+def colorref(hex_color: str) -> int:
+    """Convert a web-style RGB color into the COLORREF used by Windows."""
+
+    red = int(hex_color[1:3], 16)
+    green = int(hex_color[3:5], 16)
+    blue = int(hex_color[5:7], 16)
+    return red | (green << 8) | (blue << 16)
+
+
+def _set_dwm_color(hwnd: int, attribute: int, color: int) -> bool:
+    value = ctypes.c_uint(color)
+    result = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+        ctypes.c_void_p(hwnd),
+        ctypes.c_uint(attribute),
+        ctypes.byref(value),
+        ctypes.sizeof(value),
+    )
+    return result == 0
+
+
+def apply_native_window_colors(
+    window,
+    *,
+    platform: str | None = None,
+    setter: Callable[[int, int, int], bool] | None = None,
+) -> dict[int, bool]:
+    """Apply brand colors without replacing the operating-system window frame."""
+
+    if (platform or sys.platform) != "win32":
+        return {}
+    apply_color = setter or _set_dwm_color
+    try:
+        hwnd = int(window.winId())
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return {}
+
+    results: dict[int, bool] = {}
+    for attribute, color in (
+        (DWMWA_CAPTION_COLOR, colorref("#ebe6dc")),
+        (DWMWA_TEXT_COLOR, colorref("#273b35")),
+        (DWMWA_BORDER_COLOR, colorref("#cfc6b8")),
+    ):
+        try:
+            results[attribute] = bool(apply_color(hwnd, attribute, color))
+        except (AttributeError, OSError, RuntimeError):
+            results[attribute] = False
+    return results
+
+
+class WindowChromeEventFilter(QObject):
+    """Color top-level native frames as they become visible."""
+
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        *,
+        apply: Callable[[QWidget], object] = apply_native_window_colors,
+    ) -> None:
+        super().__init__(parent)
+        self._apply = apply
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if (
+            event.type() == QEvent.Type.Show
+            and isinstance(watched, QWidget)
+            and watched.isWindow()
+        ):
+            self._apply(watched)
+        return False
+
 APP_STYLE = """
 QMainWindow, QWidget#appRoot, QDialog, QMessageBox { background: #f6f2ea; color: #272521; }
 QWidget { color: #272521; font-family: "Microsoft YaHei UI", "Microsoft YaHei"; font-size: 14px; }
