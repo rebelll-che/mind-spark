@@ -17,16 +17,12 @@
     <image href="logo-thinker-direction.png" x="68" y="59" width="28" height="28" preserveAspectRatio="xMidYMid meet" clip-path="url(#logoClip)"/>
     <text x="108" y="79" fill="#273b35" font-family="Microsoft YaHei UI, sans-serif" font-size="14" font-weight="600">Persona Atlas · 模型设置</text>
 
-    <g fill="#273b35" font-family="Segoe UI, sans-serif" font-size="14" text-anchor="middle">
-      <text x="929" y="78">—</text>
-      <text x="980" y="78">□</text>
-      <text x="1030" y="78">×</text>
-    </g>
+    <text x="1030" y="78" text-anchor="middle" fill="#273b35" font-family="Segoe UI, sans-serif" font-size="14">×</text>
 
     <text x="110" y="149" fill="#272521" font-family="Microsoft YaHei UI, sans-serif" font-size="26" font-weight="650">模型设置</text>
     <text x="110" y="179" fill="#706b62" font-family="Microsoft YaHei UI, sans-serif" font-size="13">配置当前使用的在线模型。连接测试只用于主动诊断，不影响正常发送。</text>
 
-    <rect x="110" y="211" width="880" height="332" rx="12" fill="#fffdf8" stroke="#ddd4c6"/>
+    <rect x="110" y="211" width="880" height="349" rx="12" fill="#fffdf8" stroke="#ddd4c6"/>
 
     <g fill="#4b4741" font-family="Microsoft YaHei UI, sans-serif" font-size="13">
       <text x="143" y="254">供应商</text>
@@ -34,12 +30,15 @@
       <text x="143" y="370">模型</text>
       <text x="143" y="428">API Key</text>
       <text x="143" y="486">推理强度</text>
+      <text x="143" y="535">在线连接</text>
     </g>
 
-    <g fill="#f8f4ed" stroke="#cec5b7">
+    <g fill="#f0ebe2">
       <rect x="275" y="229" width="678" height="38" rx="7"/>
-      <rect x="275" y="287" width="678" height="38" rx="7"/>
       <rect x="275" y="345" width="678" height="38" rx="7"/>
+    </g>
+    <g fill="#f8f4ed" stroke="#cec5b7">
+      <rect x="275" y="287" width="678" height="38" rx="7"/>
       <rect x="275" y="403" width="678" height="38" rx="7"/>
       <rect x="275" y="461" width="678" height="38" rx="7"/>
     </g>
@@ -51,24 +50,28 @@
       <text x="295" y="427" fill="#8a8379">已保存的 Key 不会回显；留空表示保持不变</text>
       <text x="295" y="485">low</text>
       <text x="928" y="485" text-anchor="end">⌄</text>
+      <text x="309" y="536">启用在线模型连接</text>
     </g>
+
+    <rect x="277" y="519" width="17" height="17" rx="3" fill="#214d42"/>
+    <path d="M281 527l4 4 7-9" fill="none" stroke="#fffdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 
     <rect x="844" y="411" width="91" height="23" rx="11.5" fill="#e2eee8"/>
     <text x="889.5" y="427" text-anchor="middle" fill="#315a4d" font-family="Microsoft YaHei UI, sans-serif" font-size="12">Key 已保存</text>
 
-    <rect x="110" y="561" width="880" height="67" rx="9" fill="#eee9df"/>
-    <circle cx="138" cy="594" r="10" fill="#214d42"/>
-    <text x="138" y="598" text-anchor="middle" fill="#fffdf8" font-family="serif" font-size="12">i</text>
-    <text x="160" y="588" fill="#4f4a43" font-family="Microsoft YaHei UI, sans-serif" font-size="12">启用后，当前会话和回答所需的材料摘录会发送到在线模型。</text>
-    <text x="160" y="608" fill="#706b62" font-family="Microsoft YaHei UI, sans-serif" font-size="12">完整材料库和其他会话不会发送。</text>
+    <rect x="110" y="578" width="880" height="57" rx="9" fill="#eee9df"/>
+    <circle cx="138" cy="606" r="10" fill="#214d42"/>
+    <text x="138" y="610" text-anchor="middle" fill="#fffdf8" font-family="serif" font-size="12">i</text>
+    <text x="160" y="601" fill="#4f4a43" font-family="Microsoft YaHei UI, sans-serif" font-size="12">启用后，当前会话和回答所需的材料摘录会发送到在线模型。</text>
+    <text x="160" y="620" fill="#706b62" font-family="Microsoft YaHei UI, sans-serif" font-size="12">完整材料库和其他会话不会发送。</text>
 
-    <rect x="110" y="655" width="95" height="36" rx="7" fill="#f8f4ed" stroke="#cfb7b3"/>
-    <text x="157.5" y="678" text-anchor="middle" fill="#7b302d" font-family="Microsoft YaHei UI, sans-serif" font-size="13">删除 Key</text>
+    <rect x="110" y="657" width="95" height="36" rx="7" fill="#f8f4ed" stroke="#cfb7b3"/>
+    <text x="157.5" y="680" text-anchor="middle" fill="#7b302d" font-family="Microsoft YaHei UI, sans-serif" font-size="13">删除 Key</text>
 
-    <rect x="745" y="655" width="100" height="36" rx="7" fill="#f8f4ed" stroke="#cfc6b8"/>
-    <text x="795" y="678" text-anchor="middle" fill="#3f3b35" font-family="Microsoft YaHei UI, sans-serif" font-size="13">测试连接</text>
+    <rect x="745" y="657" width="100" height="36" rx="7" fill="#f8f4ed" stroke="#cfc6b8"/>
+    <text x="795" y="680" text-anchor="middle" fill="#3f3b35" font-family="Microsoft YaHei UI, sans-serif" font-size="13">测试连接</text>
 
-    <rect x="861" y="655" width="129" height="36" rx="7" fill="#6f2f2c"/>
-    <text x="925.5" y="678" text-anchor="middle" fill="#ffffff" font-family="Microsoft YaHei UI, sans-serif" font-size="13" font-weight="600">保存设置</text>
+    <rect x="861" y="657" width="129" height="36" rx="7" fill="#6f2f2c"/>
+    <text x="925.5" y="680" text-anchor="middle" fill="#ffffff" font-family="Microsoft YaHei UI, sans-serif" font-size="13" font-weight="600">保存设置</text>
   </g>
 </svg>
