@@ -1,6 +1,8 @@
 from pathlib import Path
 from threading import Event
 
+from PySide6.QtWidgets import QCheckBox, QFrame, QLabel
+
 from persona_atlas.llm.configuration import ModelConnectionManager
 from persona_atlas.llm.credentials import ApiKeyStore
 from persona_atlas.paths import resolve_app_paths
@@ -52,6 +54,20 @@ def test_settings_dialog_saves_only_approved_connection_fields(tmp_path: Path, q
     assert dialog.api_key_edit.text() == ""
     assert "重新测试" not in dialog.feedback_label.text()
     assert not hasattr(dialog, "temperature_edit")
+    dialog.close()
+
+
+def test_settings_dialog_uses_the_approved_visual_structure(tmp_path: Path, qtbot) -> None:
+    dialog, _store, _manager = make_dialog(tmp_path, qtbot)
+
+    assert dialog.objectName() == "settingsDialog"
+    assert dialog.findChild(QLabel, "dialogTitle").text() == "模型设置"
+    assert dialog.findChild(QFrame, "settingsCard") is not None
+    assert dialog.findChild(QCheckBox, "enabledCheckbox") is dialog.enabled_checkbox
+    assert dialog.save_button.objectName() == "primaryButton"
+    assert dialog.test_button.objectName() == "secondaryButton"
+    assert dialog.delete_key_button.objectName() == "dangerButton"
+
     dialog.close()
 
 

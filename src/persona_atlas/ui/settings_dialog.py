@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -85,8 +86,9 @@ class SettingsDialog(QDialog):
         client_factory: Callable[[ModelSettings, str], DeepSeekClient] = DeepSeekClient,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("settingsDialog")
         self.setWindowTitle("模型设置")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(600)
         self._store = store
         self._manager = manager
         self._client_factory = client_factory
@@ -97,26 +99,53 @@ class SettingsDialog(QDialog):
         self._loaded = store.load_model_settings()
 
         layout = QVBoxLayout(self)
-        form = QFormLayout()
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(16)
+
+        title = QLabel("模型设置", self)
+        title.setObjectName("dialogTitle")
+        layout.addWidget(title)
+        description = QLabel(
+            "配置当前使用的在线模型。连接测试只用于主动诊断，不影响正常发送。",
+            self,
+        )
+        description.setObjectName("subtleLabel")
+        description.setWordWrap(True)
+        layout.addWidget(description)
+
+        card = QFrame(self)
+        card.setObjectName("settingsCard")
+        form = QFormLayout(card)
+        form.setContentsMargins(20, 18, 20, 18)
+        form.setHorizontalSpacing(22)
+        form.setVerticalSpacing(14)
         self.provider_label = QLabel("DeepSeek", self)
+        self.provider_label.setObjectName("readOnlyValue")
         form.addRow("供应商", self.provider_label)
         self.base_url_edit = QLineEdit(self._loaded.settings.base_url, self)
         form.addRow("API 地址", self.base_url_edit)
         self.model_label = QLabel("deepseek-flash", self)
+        self.model_label.setObjectName("readOnlyValue")
         form.addRow("模型", self.model_label)
         self.api_key_edit = QLineEdit(self)
         self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow("API Key", self.api_key_edit)
         self.key_status = QLabel(self)
-        form.addRow("Key 状态", self.key_status)
+        self.key_status.setObjectName("keyStatus")
+        key_row = QHBoxLayout()
+        key_row.setContentsMargins(0, 0, 0, 0)
+        key_row.setSpacing(10)
+        key_row.addWidget(self.api_key_edit, 1)
+        key_row.addWidget(self.key_status)
+        form.addRow("API Key", key_row)
         self.reasoning_combo = QComboBox(self)
         self.reasoning_combo.addItems(["none", "low", "high", "max"])
         self.reasoning_combo.setCurrentText(self._loaded.settings.reasoning_effort)
         form.addRow("推理强度", self.reasoning_combo)
         self.enabled_checkbox = QCheckBox("启用在线模型连接", self)
+        self.enabled_checkbox.setObjectName("enabledCheckbox")
         self.enabled_checkbox.setChecked(self._loaded.settings.enabled)
-        form.addRow("", self.enabled_checkbox)
-        layout.addLayout(form)
+        form.addRow("在线连接", self.enabled_checkbox)
+        layout.addWidget(card)
 
         notice = QLabel(
             "启用后，当前会话内容和回答所需的材料摘录会发送到在线模型；"
@@ -124,21 +153,25 @@ class SettingsDialog(QDialog):
             self,
         )
         notice.setWordWrap(True)
-        notice.setObjectName("subtleLabel")
+        notice.setObjectName("infoNotice")
         layout.addWidget(notice)
         self.feedback_label = QLabel("", self)
+        self.feedback_label.setObjectName("feedbackLabel")
         self.feedback_label.setWordWrap(True)
         layout.addWidget(self.feedback_label)
 
         buttons = QHBoxLayout()
         self.delete_key_button = QPushButton("删除 Key", self)
+        self.delete_key_button.setObjectName("dangerButton")
         self.delete_key_button.clicked.connect(self._delete_key)
         buttons.addWidget(self.delete_key_button)
         buttons.addStretch(1)
         self.test_button = QPushButton("测试连接", self)
+        self.test_button.setObjectName("secondaryButton")
         self.test_button.clicked.connect(self._test_connection)
         buttons.addWidget(self.test_button)
         self.save_button = QPushButton("保存", self)
+        self.save_button.setObjectName("primaryButton")
         self.save_button.clicked.connect(self._save)
         buttons.addWidget(self.save_button)
         layout.addLayout(buttons)

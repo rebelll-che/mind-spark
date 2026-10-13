@@ -6,6 +6,7 @@ import pytest
 from persona_atlas import main as app_main
 from persona_atlas.paths import resolve_app_paths
 from persona_atlas.storage.database import DatabaseMigrationError
+from persona_atlas.ui.style import APP_STYLE
 
 
 def test_create_main_window_initializes_storage_and_window(
@@ -22,6 +23,12 @@ def test_create_main_window_initializes_storage_and_window(
     assert window.size() == QSize(1200, 800)
     assert window.minimumSize() == QSize(900, 600)
     assert window.centralWidget() is not None
+
+
+def test_application_appearance_uses_the_shared_global_style(qapp) -> None:
+    app_main.configure_application_appearance(qapp)
+
+    assert qapp.styleSheet() == APP_STYLE
 
 
 def test_database_upgrade_failure_stops_before_window_creation(

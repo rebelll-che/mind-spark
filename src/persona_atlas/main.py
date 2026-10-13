@@ -12,6 +12,13 @@ from persona_atlas.paths import AppPaths, resolve_app_paths
 from persona_atlas.storage.conversations import ConversationStore
 from persona_atlas.storage.database import initialize_user_database
 from persona_atlas.ui.main_window import MainWindow
+from persona_atlas.ui.style import APP_STYLE
+
+
+def configure_application_appearance(application: QApplication) -> None:
+    """Apply the shared visual style to every top-level window."""
+
+    application.setStyleSheet(APP_STYLE)
 
 
 def create_main_window(paths: AppPaths | None = None) -> MainWindow:
@@ -33,6 +40,7 @@ def main() -> int:
     """Start the desktop application."""
 
     application = QApplication(sys.argv)
+    configure_application_appearance(application)
     paths = resolve_app_paths()
     logger = configure_application_logging(paths)
     logger.info("application starting")

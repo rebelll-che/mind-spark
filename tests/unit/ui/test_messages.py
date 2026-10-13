@@ -86,6 +86,14 @@ def test_trace_dialog_renders_ordered_events_for_developers(qtbot) -> None:
     assert text.index("model_request") < text.index("tool_result")
 
 
+def test_trace_dialog_uses_the_shared_dialog_style(qtbot) -> None:
+    dialog = TraceDialog(())
+    qtbot.addWidget(dialog)
+
+    assert dialog.objectName() == "traceDialog"
+    assert dialog.viewer.objectName() == "traceViewer"
+
+
 def test_message_text_is_always_shown_as_literal_plain_text(qtbot) -> None:
     message = AssistantMessage("<b>这不是格式</b>")
     qtbot.addWidget(message)

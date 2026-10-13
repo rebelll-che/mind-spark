@@ -144,13 +144,16 @@ class TraceDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("traceDialog")
         self.setWindowTitle("Agent 运行过程")
         self.resize(860, 660)
         layout = QVBoxLayout(self)
         notice = QLabel("开发者视图：按实际发生顺序显示模型、工具和程序事件。", self)
+        notice.setObjectName("subtleLabel")
         notice.setWordWrap(True)
         layout.addWidget(notice)
         self.viewer = QTextEdit(self)
+        self.viewer.setObjectName("traceViewer")
         self.viewer.setReadOnly(True)
         rendered: list[str] = []
         for position, event in enumerate(events, start=1):

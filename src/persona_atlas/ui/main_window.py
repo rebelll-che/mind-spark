@@ -49,7 +49,6 @@ from persona_atlas.ui.messages import (
     UserMessage,
 )
 from persona_atlas.ui.settings_dialog import SettingsDialog
-from persona_atlas.ui.style import APP_STYLE
 from persona_atlas.ui.worker import AgentWorker, failure_needs_settings
 
 
@@ -195,7 +194,6 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Persona Atlas")
         self.setMinimumSize(900, 600)
         self.resize(1200, 800)
-        self.setStyleSheet(APP_STYLE)
         self._build_interface()
         self._build_menu()
         self.reload_conversations()
