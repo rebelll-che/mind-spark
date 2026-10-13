@@ -365,6 +365,69 @@ def test_enter_sends_and_shift_enter_inserts_newline(tmp_path: Path, qtbot) -> N
     assert store.load_messages(window.current_conversation_id)[0].display_text == "第一行\n第二行"
 
 
+def test_enter_does_not_start_another_run_while_one_is_active(
+    tmp_path: Path,
+    qtbot,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=configured_manager(store),
+        worker_factory=lambda *_args, **_kwargs: SuccessfulWorker(),
+    )
+    qtbot.addWidget(window)
+    window.composer.setPlainText("不要重复发送")
+    window.active_run_id = "existing-run"
+
+    qtbot.keyClick(window.composer, Qt.Key.Key_Return)
+
+    assert window.composer.toPlainText() == "不要重复发送"
+    assert store.list_conversations() == ()
+    window.active_run_id = None
+
+
+def test_failed_connection_test_does_not_block_real_send(tmp_path: Path, qtbot) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    connection = ModelConnectionManager(store, ApiKeyStore(FakeCredentialBackend()))
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=connection,
+        worker_factory=lambda *_args, **_kwargs: SuccessfulWorker(),
+    )
+    qtbot.addWidget(window)
+
+    class FailedConnectionTestClient:
+        def test_connection(self) -> bool:
+            raise RuntimeError("test connection failed")
+
+    settings = window.open_settings()
+    settings._client_factory = lambda _settings, _key: FailedConnectionTestClient()
+    settings.api_key_edit.setText("test-key")
+    settings.enabled_checkbox.setChecked(True)
+    settings.test_button.click()
+    qtbot.waitUntil(lambda: settings._thread is None)
+
+    assert "连接测试失败" in settings.feedback_label.text()
+    assert not store.load_model_settings().connection_tested
+    settings.close()
+    window.composer.setPlainText("测试失败后仍然直接发送")
+
+    window.send_button.click()
+    qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
+
+    assert [message.display_text for message in store.load_messages(window.current_conversation_id)] == [
+        "测试失败后仍然直接发送",
+        "测试回答",
+    ]
+
+
 def test_connection_failure_card_offers_settings_link(tmp_path: Path, qtbot) -> None:
     paths = resolve_app_paths(tmp_path)
     initialize_user_database(paths)
