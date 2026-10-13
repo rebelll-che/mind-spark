@@ -109,6 +109,7 @@ QPushButton#primaryButton { background: #6f2f2c; color: white; border: none; fon
 QPushButton#primaryButton:hover { background: #7b3834; }
 QPushButton#secondaryButton { color: #3f3b35; }
 QPushButton#dangerButton { color: #7b302d; border-color: #cfb7b3; background: transparent; }
+QPushButton#primaryButton:disabled, QPushButton#secondaryButton:disabled, QPushButton#dangerButton:disabled { color: #9b9489; background: #eee9e0; border: 1px solid #ded6ca; }
 QPushButton#sendButton { background: #6f2f2c; color: white; border: none; font-weight: 600; }
 QPushButton#evidenceToggle, QPushButton#readerButton { border: none; background: transparent; color: #6f2f2c; padding: 2px 0; }
 QLineEdit, QComboBox, QTextEdit#traceViewer { background: #fffdf8; border: 1px solid #cec5b7; border-radius: 7px; padding: 7px 9px; selection-background-color: #d9c4b9; }

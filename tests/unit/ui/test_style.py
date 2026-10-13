@@ -1,5 +1,5 @@
 from PySide6.QtCore import QEvent
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QPushButton, QWidget
 
 from persona_atlas.ui import style
 
@@ -77,3 +77,29 @@ def test_window_chrome_filter_only_handles_top_level_show_events(qtbot) -> None:
     chrome_filter.eventFilter(top_level, QEvent(QEvent.Type.Show))
 
     assert applied == [top_level]
+
+
+def test_named_action_buttons_visibly_change_when_disabled(qapp, qtbot) -> None:
+    qapp.setStyleSheet(style.APP_STYLE)
+
+    for object_name in ("primaryButton", "secondaryButton", "dangerButton"):
+        button = QPushButton("按钮")
+        button.setObjectName(object_name)
+        button.resize(140, 40)
+        qtbot.addWidget(button)
+        button.show()
+        qapp.processEvents()
+
+        enabled_image = button.grab().toImage()
+        device_ratio = button.devicePixelRatioF()
+        sample_x = round(15 * device_ratio)
+        sample_y = enabled_image.height() // 2
+        enabled_background = enabled_image.pixelColor(sample_x, sample_y)
+
+        button.setDisabled(True)
+        qapp.processEvents()
+        disabled_image = button.grab().toImage()
+        disabled_background = disabled_image.pixelColor(sample_x, sample_y)
+
+        assert disabled_background.name() == "#eee9e0"
+        assert disabled_background != enabled_background
