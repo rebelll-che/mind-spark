@@ -78,6 +78,7 @@ persona-atlas/
 ├─ AGENTS.md
 └─ docs/
    ├─ product.md
+   ├─ architecture.md
    ├─ management-log.md
    ├─ engineering.md
    ├─ lessons.md
@@ -103,9 +104,10 @@ persona-atlas/
 - 根目录 `AGENTS.md`：当前有效的项目管理规则。
 - `docs/management-log.md`：项目管理方法的重要变更记录，说明为什么修改管理方法、想解决什么、实际改了什么以及结果怎样。
 - `docs/product.md`：产品定位、问题定义、产品原则、长期路线和跨版本成功标准。
+- `docs/architecture.md`：保存当前实际系统的跨版本技术结构、主要数据流、能力协作方式和关键技术取舍；面向项目介绍、技术交流和维护者理解。它描述当前系统，不记录变更历史，也不替代版本实现方案或工程规范。
 - `docs/engineering.md`：当前生效的项目级技术与开发规范；首次有成熟技术规则需要长期保存时创建。
 - `docs/lessons.md`：已经事实验证、可跨场景复用但尚不一定构成强制规范的经验；首次形成有效经验时创建。
-- `docs/project-decisions.md`：`product.md`、`engineering.md`、`lessons.md` 跨版本重要决定的唯一记录文件；首次发生此类决定时创建。
+- `docs/project-decisions.md`：`product.md`、`architecture.md`、`engineering.md`、`lessons.md` 跨版本重要决定的唯一记录文件；首次发生此类决定时创建。
 - `docs/retrospectives/YYYY.md`：该年度所有项目级复盘和典型案例的共享容器；首次复盘时创建，同年不为每次复盘单独建文件。
 
 ### 3.3 版本级文档职责
@@ -328,7 +330,7 @@ FND 至少说明：发生了什么及其影响；证据是什么；直接原因�
 
 ## 10. 项目级文档变更
 
-`product.md`、`engineering.md`、`lessons.md` 的重要内容变化记录在 `project-decisions.md`，编号 `PD-NNN`。记录应说明日期、变化原因、影响文件、原来是什么、新决定是什么、为什么这样决定、审查对象与 commit、由谁审查及审查结果、重要发现、主 Agent 的处理、用户决定及日期，以及仍存在的风险。若决定源于版本，可以链接对应的 `development-log.md` 记录，不重复正文。排版和错别字不记录；`AGENTS.md` 变更也不记录在此。
+`product.md`、`architecture.md`、`engineering.md`、`lessons.md` 的重要内容变化记录在 `project-decisions.md`，编号 `PD-NNN`。记录应说明日期、变化原因、影响文件、原来是什么、新决定是什么、为什么这样决定、审查对象与 commit、由谁审查及审查结果、重要发现、主 Agent 的处理、用户决定及日期，以及仍存在的风险。若决定源于版本，可以链接对应的 `development-log.md` 记录，不重复正文。排版和错别字不记录；`AGENTS.md` 变更也不记录在此。
 
 重要的项目级变化必须经过独立子 Agent 审查和用户批准，并绑定包含 `PD` 与相关文档修改的确切 commit。独立变化走 `project/<slug>`；源于或影响活动版本时，在当前 `development-log.md` 互相链接，并重新判断设计、技术方案和验收是否受影响。
 
