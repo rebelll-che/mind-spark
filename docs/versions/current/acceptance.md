@@ -1,10 +1,10 @@
 # Persona Atlas v0.1.0 验收标准
 
-> 状态：In review
+> 状态：Approved
 >
-> 最近批准修订：`design.md`、`implementation.md` 与返工方案 commit `68a23369d9f703dbb2e0181f3c311e6cb76b1f6e`（用户于 2026-10-15 批准）
+> 批准修订：Trace 自动换行验收标准 commit `e2914fc`（用户于 2026-10-15 批准）；其余内容沿用最近批准返工方案 commit `68a23369d9f703dbb2e0181f3c311e6cb76b1f6e`
 >
-> 对应技术方案：`implementation.md` In review（`CHG-0.1.0-004` 人工验收再次反馈）
+> 对应技术方案：`implementation.md` Approved（`CHG-0.1.0-004` 人工验收再次反馈）
 
 ## 1. 验收目的
 
