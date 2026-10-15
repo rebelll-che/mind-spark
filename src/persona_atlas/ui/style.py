@@ -86,8 +86,8 @@ class WindowChromeEventFilter(QObject):
         return False
 
 APP_STYLE = """
-QMainWindow, QWidget#appRoot, QDialog, QMessageBox { background: #f6f2ea; color: #272521; }
-QWidget { color: #272521; font-family: "Microsoft YaHei UI", "Microsoft YaHei"; font-size: 14px; }
+QMainWindow, QWidget#appRoot, QDialog, QMessageBox { background: #f6f2ea; color: #272521; font-family: "Microsoft YaHei UI", "Microsoft YaHei"; }
+QWidget { color: #272521; font-size: 14px; }
 QFrame#sidebar { background: #ebe6dc; border-right: 1px solid #ddd5c8; }
 QLabel#brand { font-size: 19px; font-weight: 600; color: #273b35; }
 QLabel#dialogTitle { font-size: 24px; font-weight: 600; color: #272521; }

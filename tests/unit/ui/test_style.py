@@ -1,4 +1,5 @@
 from PySide6.QtCore import QEvent
+from PySide6.QtGui import QFontDatabase, QFontInfo
 from PySide6.QtWidgets import QFrame, QPushButton, QWidget
 
 from persona_atlas.agent.runner import TraceEvent
@@ -121,7 +122,10 @@ def test_trace_reader_and_evidence_regions_use_distinct_warm_surfaces(
         qtbot.addWidget(dialog)
         dialog.resize(860, 660)
         dialog.show()
-        assert dialog.viewer.font().fixedPitch()
+        fixed_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        assert dialog.viewer.font().family() == fixed_font.family()
+        if QFontInfo(fixed_font).family():
+            assert QFontInfo(dialog.viewer.font()).fixedPitch()
 
         panel = EvidencePanel(
             (
