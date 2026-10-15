@@ -33,9 +33,9 @@
 
 ## 当前文档
 
-- [`design.md`](design.md)：包含本轮局部交互调整，状态为 `Approved`。
-- [`implementation.md`](implementation.md)：会话压缩恢复、Trace 数据和界面的局部实现方案，状态为 `Approved`。
-- [`acceptance.md`](acceptance.md)：对应本轮整改的新增验收标准，状态为 `Approved`。
+- [`design.md`](design.md)：包含本轮证据卡片局部交互调整，状态为 `In review`。
+- [`implementation.md`](implementation.md)：证据卡片和 Trace 界面的局部返工方案，状态为 `In review`。
+- [`acceptance.md`](acceptance.md)：对应本轮返工的验收标准，状态为 `In review`。
 - [`development-log.md`](development-log.md)：本版本重要的产品与开发变化、审查结果和人工批准证据。
 
 旧技术方案曾完成多轮独立审查，但用户在人工审查中持续发现过度设计和 Agent 运行方式偏离。第 16 至 21 轮通过独立复核的候选仍裁掉历史工具消息，再用本地文字规则选择旧材料，并在最终回答后增加一次依据匹配模型调用。用户没有批准该候选。commit `944d503` 记录的下一版候选也因 Agent 响应判断、搜索调用和材料片段编号仍不够清楚而被退回。当前批准方案只保留一个搜索工具、每次模型响应至多执行一次搜索、真实会话消息、一个贯穿全部材料关系的 `fragment_id`，以及一次同时包含正文与依据关系的最终响应；commit `86b2744` 完成独立复核，用户于 2026-10-11 批准完整候选 `ca63de95f7cef414e42a4e5799cd81a39e8aafad`。

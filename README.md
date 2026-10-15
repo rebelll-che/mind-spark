@@ -63,9 +63,9 @@ persona-atlas/
    └─ versions/
       └─ current/
          ├─ README.md          # 当前版本入口与状态
-         ├─ design.md          # 已批准的当前产品设计
-         ├─ implementation.md  # 已批准的当前技术方案
-         ├─ acceptance.md      # 已批准的当前验收标准
+         ├─ design.md          # 当前产品设计及待审修订
+         ├─ implementation.md  # 当前技术方案及待审修订
+         ├─ acceptance.md      # 当前验收标准及待审修订
          ├─ development-log.md # 当前版本的重要变更
          └─ assets/            # 已审视觉方向稿
 ```
