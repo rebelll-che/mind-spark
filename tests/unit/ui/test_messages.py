@@ -101,7 +101,7 @@ def test_trace_dialog_uses_the_shared_dialog_style(qtbot) -> None:
     assert dialog.viewer.objectName() == "traceViewer"
 
 
-def test_trace_dialog_uses_fixed_width_unwrapped_reader_with_real_line_gutter(
+def test_trace_dialog_wraps_long_json_without_changing_logical_lines_or_copy(
     qtbot,
 ) -> None:
     dialog = TraceDialog(
@@ -119,22 +119,49 @@ def test_trace_dialog_uses_fixed_width_unwrapped_reader_with_real_line_gutter(
         )
     )
     qtbot.addWidget(dialog)
+    dialog.resize(680, 500)
     dialog.show()
+    qtbot.wait(20)
 
     assert isinstance(dialog.viewer, QPlainTextEdit)
     assert dialog.viewer.font().fixedPitch()
     assert dialog.viewer.font().styleHint() == QFont.StyleHint.Monospace
     assert (
         dialog.viewer.lineWrapMode()
-        == QPlainTextEdit.LineWrapMode.NoWrap
+        == QPlainTextEdit.LineWrapMode.WidgetWidth
     )
+    assert (
+        dialog.viewer.horizontalScrollBarPolicy()
+        == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    )
+    assert dialog.viewer.horizontalScrollBar().maximum() == 0
     assert dialog.viewer.line_number_area.objectName() == "traceLineNumberArea"
     assert dialog.viewer.line_number_area_width() > 0
-    assert dialog.viewer.horizontalScrollBar().maximum() > 0
+
+    text = dialog.viewer.toPlainText()
+    logical_line_count = text.count("\n") + 1
+    assert dialog.viewer.blockCount() == logical_line_count
+    long_value_block = dialog.viewer.document().firstBlock()
+    while (
+        long_value_block.isValid()
+        and '"long_value"' not in long_value_block.text()
+    ):
+        long_value_block = long_value_block.next()
+    assert long_value_block.isValid()
+    narrow_height = dialog.viewer.blockBoundingRect(long_value_block).height()
+    assert narrow_height > (
+        dialog.viewer.blockBoundingRect(dialog.viewer.document().firstBlock()).height()
+    )
+
+    dialog.resize(1200, 500)
+    qtbot.wait(20)
+    assert dialog.viewer.blockCount() == logical_line_count
+    assert dialog.viewer.blockBoundingRect(long_value_block).height() < narrow_height
+    assert dialog.viewer.horizontalScrollBar().maximum() == 0
 
     dialog.viewer.selectAll()
     dialog.viewer.copy()
-    assert QApplication.clipboard().text() == dialog.viewer.toPlainText()
+    assert QApplication.clipboard().text() == text
 
 
 def test_message_text_is_always_shown_as_literal_plain_text(qtbot) -> None:
