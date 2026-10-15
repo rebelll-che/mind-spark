@@ -1,6 +1,7 @@
 from persona_atlas.agent.runner import TraceEvent
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence
+from PySide6.QtGui import QFont, QKeySequence
+from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
 from persona_atlas.ui.messages import AssistantMessage, RunStateMessage, TraceDialog
 
@@ -98,6 +99,42 @@ def test_trace_dialog_uses_the_shared_dialog_style(qtbot) -> None:
 
     assert dialog.objectName() == "traceDialog"
     assert dialog.viewer.objectName() == "traceViewer"
+
+
+def test_trace_dialog_uses_fixed_width_unwrapped_reader_with_real_line_gutter(
+    qtbot,
+) -> None:
+    dialog = TraceDialog(
+        (
+            TraceEvent(
+                0,
+                "model_response",
+                10,
+                {
+                    "content": "第一行\n第二行",
+                    "long_value": "x" * 500,
+                    "finish_reason": "stop",
+                },
+            ),
+        )
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+
+    assert isinstance(dialog.viewer, QPlainTextEdit)
+    assert dialog.viewer.font().fixedPitch()
+    assert dialog.viewer.font().styleHint() == QFont.StyleHint.Monospace
+    assert (
+        dialog.viewer.lineWrapMode()
+        == QPlainTextEdit.LineWrapMode.NoWrap
+    )
+    assert dialog.viewer.line_number_area.objectName() == "traceLineNumberArea"
+    assert dialog.viewer.line_number_area_width() > 0
+    assert dialog.viewer.horizontalScrollBar().maximum() > 0
+
+    dialog.viewer.selectAll()
+    dialog.viewer.copy()
+    assert QApplication.clipboard().text() == dialog.viewer.toPlainText()
 
 
 def test_message_text_is_always_shown_as_literal_plain_text(qtbot) -> None:

@@ -7,8 +7,16 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
+from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontDatabase,
+    QKeySequence,
+    QPainter,
+    QShortcut,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -16,9 +24,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QPlainTextEdit,
     QPushButton,
     QSplitter,
-    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -26,6 +34,99 @@ from PySide6.QtWidgets import (
 from persona_atlas.agent.runner import TraceRecord
 from persona_atlas.storage.conversations import redact_authentication
 from persona_atlas.ui.evidence import EvidencePanel
+
+
+class _TraceLineNumberArea(QWidget):
+    """A visual gutter that never becomes part of copied Trace JSON."""
+
+    def __init__(self, editor: "TraceCodeViewer") -> None:
+        super().__init__(editor)
+        self._editor = editor
+        self.setObjectName("traceLineNumberArea")
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self._editor.line_number_area_width(), 0)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        self._editor.paint_line_number_area(event)
+
+
+class TraceCodeViewer(QPlainTextEdit):
+    """Read-only fixed-width JSON viewer with an independent line gutter."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("traceViewer")
+        self.setReadOnly(True)
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        fixed_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        fixed_font.setStyleHint(QFont.StyleHint.Monospace)
+        fixed_font.setFixedPitch(True)
+        self.setFont(fixed_font)
+        self.line_number_area = _TraceLineNumberArea(self)
+        self.blockCountChanged.connect(self._update_line_number_area_width)
+        self.updateRequest.connect(self._update_line_number_area)
+        self._update_line_number_area_width()
+
+    def line_number_area_width(self) -> int:
+        digits = len(str(max(1, self.blockCount())))
+        return 12 + self.fontMetrics().horizontalAdvance("9") * digits
+
+    def _update_line_number_area_width(self, _block_count: int = 0) -> None:
+        self.setViewportMargins(self.line_number_area_width(), 0, 0, 0)
+
+    def _update_line_number_area(self, rect: QRect, dy: int) -> None:
+        if dy:
+            self.line_number_area.scroll(0, dy)
+        else:
+            self.line_number_area.update(
+                0,
+                rect.y(),
+                self.line_number_area.width(),
+                rect.height(),
+            )
+        if rect.contains(self.viewport().rect()):
+            self._update_line_number_area_width()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        contents = self.contentsRect()
+        self.line_number_area.setGeometry(
+            QRect(
+                contents.left(),
+                contents.top(),
+                self.line_number_area_width(),
+                contents.height(),
+            )
+        )
+
+    def paint_line_number_area(self, event) -> None:
+        painter = QPainter(self.line_number_area)
+        painter.fillRect(event.rect(), QColor("#e5e0d7"))
+        painter.setPen(QColor("#817a70"))
+
+        block = self.firstVisibleBlock()
+        block_number = block.blockNumber()
+        top = round(
+            self.blockBoundingGeometry(block).translated(self.contentOffset()).top()
+        )
+        bottom = top + round(self.blockBoundingRect(block).height())
+        line_height = self.fontMetrics().height()
+
+        while block.isValid() and top <= event.rect().bottom():
+            if block.isVisible() and bottom >= event.rect().top():
+                painter.drawText(
+                    0,
+                    top,
+                    self.line_number_area.width() - 6,
+                    line_height,
+                    Qt.AlignmentFlag.AlignRight,
+                    str(block_number + 1),
+                )
+            block = block.next()
+            top = bottom
+            bottom = top + round(self.blockBoundingRect(block).height())
+            block_number += 1
 
 
 class UserMessage(QFrame):
@@ -191,9 +292,7 @@ class TraceDialog(QDialog):
         self.step_list = QListWidget(splitter)
         self.step_list.setObjectName("traceStepList")
         self.step_list.setMinimumWidth(250)
-        self.viewer = QTextEdit(self)
-        self.viewer.setObjectName("traceViewer")
-        self.viewer.setReadOnly(True)
+        self.viewer = TraceCodeViewer(self)
         splitter.addWidget(self.step_list)
         splitter.addWidget(self.viewer)
         splitter.setStretchFactor(0, 0)

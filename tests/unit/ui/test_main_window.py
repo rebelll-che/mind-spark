@@ -97,7 +97,9 @@ def test_reader_shows_saved_adjacent_context_and_hides_internal_source_path(
             "title": "测试作品",
             "authors": ["卡尔·马克思"],
             "contributors": [{"name": "弗里德里希·恩格斯", "role": "修订者"}],
+            "edition": "1891 年修订版",
             "dates": {"written": "1844", "revised": "1891"},
+            "text_status": "恩格斯修订",
             "context_before": "引用前的相邻内容",
             "text": "本次回答引用的片段",
             "context_after": "引用后的相邻内容",
@@ -113,6 +115,8 @@ def test_reader_shows_saved_adjacent_context_and_hides_internal_source_path(
     assert "已保存的原文件" in labels
     assert not any("originals/private/hash.pdf" in label for label in labels)
     assert any("恩格斯（修订者）" in label for label in labels)
+    assert any("1891 年修订版" in label for label in labels)
+    assert any("恩格斯修订" in label for label in labels)
     assert any("写作：1844" in label and "修订：1891" in label for label in labels)
     reader.close()
 

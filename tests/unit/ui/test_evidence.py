@@ -1,6 +1,7 @@
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QWidget
 
-from persona_atlas.ui.evidence import EvidencePanel
+from persona_atlas.ui.evidence import EvidencePanel, format_location
 
 
 def evidence() -> tuple[dict[str, object], ...]:
@@ -17,12 +18,12 @@ def evidence() -> tuple[dict[str, object], ...]:
                     "edition": "测试版",
                     "dates": {"written": "1844"},
                     "text_status": "完整",
-                    "heading_path": ["异化劳动"],
+                    "heading_path": ["1844年经济学哲学手稿", "异化劳动"],
                     "paragraph_start": 3,
                     "paragraph_end": 3,
                     "page_start": 7,
                     "page_end": 7,
-                    "text": "劳动产品成为一种异己的存在。",
+                    "text": "劳动产品作为一种异己的存在同劳动相对立。",
                     "source_file": "originals/test.pdf",
                 },
             ),
@@ -51,8 +52,13 @@ def test_evidence_expands_below_answer_without_showing_internal_id(qtbot) -> Non
     assert "材料直接表达" not in visible_text
     assert "综合多份材料" not in visible_text
     assert "依据思想框架推演" not in visible_text
-    assert "1844" in visible_text
-    assert "完整" in visible_text
+    assert "版本：测试版" in visible_text
+    assert "位置：异化劳动 · 第 7 页" in visible_text
+    assert "卡尔·马克思" not in visible_text
+    assert "测试译者" not in visible_text
+    assert "写作：1844" not in visible_text
+    label_text = " ".join(label.text() for label in panel.findChildren(QLabel))
+    assert "完整" not in label_text
     assert "frag_1234567890abcdef" not in visible_text
 
     panel.reader_buttons[0].click()
@@ -61,6 +67,63 @@ def test_evidence_expands_below_answer_without_showing_internal_id(qtbot) -> Non
     panel.toggle_button.click()
     assert panel.cards.isHidden()
     assert panel.toggle_button.text() == "› 查看依据 · 1 条"
+
+
+def test_evidence_card_separates_answer_statement_from_material(qtbot) -> None:
+    panel = EvidencePanel(evidence())
+    qtbot.addWidget(panel)
+    panel.toggle_button.click()
+
+    claim_block = panel.findChild(QFrame, "evidenceClaimBlock")
+    source_block = panel.findChild(QFrame, "evidenceSourceBlock")
+    claim_heading = panel.findChild(QLabel, "evidenceClaimHeading")
+    claim_text = panel.findChild(QLabel, "evidenceClaim")
+    source_heading = panel.findChild(QLabel, "evidenceSourceHeading")
+    source_text = panel.findChild(QLabel, "evidenceExcerpt")
+
+    assert claim_block is not None
+    assert source_block is not None
+    assert claim_heading.text() == "回答中的这句话"
+    assert claim_text.text() == "劳动产品成为一种异己的存在。"
+    assert source_heading.text() == "它所依据的材料"
+    assert source_text.text() == "劳动产品作为一种异己的存在同劳动相对立。"
+
+    for object_name in (
+        "evidenceHeading",
+        "evidenceEdition",
+        "evidenceLocation",
+        "evidenceClaim",
+        "evidenceExcerpt",
+    ):
+        label = panel.findChild(QLabel, object_name)
+        assert label is not None
+        assert label.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse
+
+
+def test_location_uses_chapter_and_honest_normalized_paragraph_without_page() -> None:
+    assert format_location(
+        {
+            "title": "共产党宣言",
+            "heading_path": ["共产党宣言", "一、资产者和无产者"],
+            "paragraph_start": 12,
+            "paragraph_end": 13,
+            "page_start": None,
+            "page_end": None,
+        }
+    ) == "一、资产者和无产者 · 整理文本第 12–13 段"
+
+
+def test_location_uses_reliable_page_instead_of_normalized_paragraph() -> None:
+    assert format_location(
+        {
+            "title": "共产党宣言",
+            "heading_path": ["共产党宣言", "一、资产者和无产者"],
+            "paragraph_start": 12,
+            "paragraph_end": 13,
+            "page_start": 7,
+            "page_end": 8,
+        }
+    ) == "一、资产者和无产者 · 第 7–8 页"
 
 
 def test_empty_evidence_has_no_entry(qtbot) -> None:

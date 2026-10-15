@@ -1,7 +1,10 @@
 from PySide6.QtCore import QEvent
-from PySide6.QtWidgets import QPushButton, QWidget
+from PySide6.QtWidgets import QFrame, QPushButton, QWidget
 
+from persona_atlas.agent.runner import TraceEvent
 from persona_atlas.ui import style
+from persona_atlas.ui.evidence import EvidencePanel
+from persona_atlas.ui.messages import TraceDialog
 
 
 class FakeWindow:
@@ -103,3 +106,66 @@ def test_named_action_buttons_visibly_change_when_disabled(qapp, qtbot) -> None:
 
         assert disabled_background.name() == "#eee9e0"
         assert disabled_background != enabled_background
+
+
+def test_trace_reader_and_evidence_regions_use_distinct_warm_surfaces(
+    qapp,
+    qtbot,
+) -> None:
+    previous_style = qapp.styleSheet()
+    qapp.setStyleSheet(style.APP_STYLE)
+    try:
+        dialog = TraceDialog(
+            (TraceEvent(0, "model_response", 10, {"content": "回答"}),)
+        )
+        qtbot.addWidget(dialog)
+        dialog.resize(860, 660)
+        dialog.show()
+        assert dialog.viewer.font().fixedPitch()
+
+        panel = EvidencePanel(
+            (
+                {
+                    "claim_text": "回答中的判断",
+                    "fragments": (
+                        {
+                            "title": "测试材料",
+                            "edition": "测试版",
+                            "heading_path": ["第一章"],
+                            "paragraph_start": 1,
+                            "text": "作为依据的材料摘录",
+                        },
+                    ),
+                },
+            )
+        )
+        qtbot.addWidget(panel)
+        panel.resize(620, 360)
+        panel.show()
+        panel.toggle_button.click()
+        qapp.processEvents()
+
+        trace_image = dialog.viewer.viewport().grab().toImage()
+        trace_color = trace_image.pixelColor(
+            trace_image.width() - 8,
+            trace_image.height() - 8,
+        ).name()
+        claim_block = panel.findChild(QFrame, "evidenceClaimBlock")
+        source_block = panel.findChild(QFrame, "evidenceSourceBlock")
+        claim_image = claim_block.grab().toImage()
+        source_image = source_block.grab().toImage()
+        claim_color = claim_image.pixelColor(
+            claim_image.width() - 12,
+            claim_image.height() // 2,
+        ).name()
+        source_color = source_image.pixelColor(
+            source_image.width() - 12,
+            source_image.height() // 2,
+        ).name()
+
+        assert trace_color == "#f0ece4"
+        assert claim_color == "#eee8de"
+        assert source_color == "#f7f3eb"
+        assert claim_color != source_color
+    finally:
+        qapp.setStyleSheet(previous_style)
