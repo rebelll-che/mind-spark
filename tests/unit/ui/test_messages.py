@@ -1,6 +1,8 @@
+import json
+
 from persona_atlas.agent.runner import TraceEvent
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QKeySequence
+from PySide6.QtGui import QFont, QKeySequence, QPaintEvent
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
 from persona_atlas.ui.messages import AssistantMessage, RunStateMessage, TraceDialog
@@ -103,18 +105,21 @@ def test_trace_dialog_uses_the_shared_dialog_style(qtbot) -> None:
 
 def test_trace_dialog_wraps_long_json_without_changing_logical_lines_or_copy(
     qtbot,
+    monkeypatch,
 ) -> None:
+    payload = {
+        "content": "第一行\n第二行",
+        "long_value": "x" * 500,
+        "finish_reason": "stop",
+    }
+    expected_json = json.dumps(payload, ensure_ascii=False, indent=2)
     dialog = TraceDialog(
         (
             TraceEvent(
                 0,
                 "model_response",
                 10,
-                {
-                    "content": "第一行\n第二行",
-                    "long_value": "x" * 500,
-                    "finish_reason": "stop",
-                },
+                payload,
             ),
         )
     )
@@ -138,8 +143,8 @@ def test_trace_dialog_wraps_long_json_without_changing_logical_lines_or_copy(
     assert dialog.viewer.line_number_area.objectName() == "traceLineNumberArea"
     assert dialog.viewer.line_number_area_width() > 0
 
-    text = dialog.viewer.toPlainText()
-    logical_line_count = text.count("\n") + 1
+    assert dialog.viewer.toPlainText() == expected_json
+    logical_line_count = expected_json.count("\n") + 1
     assert dialog.viewer.blockCount() == logical_line_count
     long_value_block = dialog.viewer.document().firstBlock()
     while (
@@ -155,13 +160,49 @@ def test_trace_dialog_wraps_long_json_without_changing_logical_lines_or_copy(
 
     dialog.resize(1200, 500)
     qtbot.wait(20)
+    assert dialog.viewer.toPlainText() == expected_json
     assert dialog.viewer.blockCount() == logical_line_count
     assert dialog.viewer.blockBoundingRect(long_value_block).height() < narrow_height
     assert dialog.viewer.horizontalScrollBar().maximum() == 0
 
+    drawn_line_numbers: list[tuple[str, int]] = []
+
+    class RecordingPainter:
+        def __init__(self, _target) -> None:
+            pass
+
+        def fillRect(self, *_args) -> None:  # noqa: N802
+            pass
+
+        def setPen(self, *_args) -> None:  # noqa: N802
+            pass
+
+        def drawText(  # noqa: N802
+            self,
+            _x,
+            y,
+            _width,
+            _height,
+            _alignment,
+            label,
+        ) -> None:
+            drawn_line_numbers.append((label, y))
+
+    monkeypatch.setattr("persona_atlas.ui.messages.QPainter", RecordingPainter)
+    dialog.viewer.paint_line_number_area(
+        QPaintEvent(dialog.viewer.line_number_area.rect())
+    )
+    assert [label for label, _y in drawn_line_numbers] == [
+        str(number) for number in range(1, logical_line_count + 1)
+    ]
+    line_positions = dict(drawn_line_numbers)
+    assert line_positions["4"] - line_positions["3"] >= round(
+        dialog.viewer.blockBoundingRect(long_value_block).height()
+    ) - 1
+
     dialog.viewer.selectAll()
     dialog.viewer.copy()
-    assert QApplication.clipboard().text() == text
+    assert QApplication.clipboard().text() == expected_json
 
 
 def test_message_text_is_always_shown_as_literal_plain_text(qtbot) -> None:
