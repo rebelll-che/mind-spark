@@ -128,8 +128,8 @@ class AgentTurn:
                     "content": plan.summary_response.content,
                     "response_id": plan.summary_response.response_id,
                     "model": plan.summary_response.model,
-                    "reasoning_content": None,
-                    "tool_calls": [],
+                    "reasoning_content": plan.summary_response.reasoning_content,
+                    "tool_calls": list(plan.summary_response.tool_calls),
                     "finish_reason": plan.summary_response.finish_reason,
                     "usage": (
                         asdict(plan.summary_response.usage)

@@ -115,8 +115,18 @@ def test_none_effort_disables_thinking_and_connection_test_is_small() -> None:
 
 
 def test_summary_call_has_no_tools_or_thinking() -> None:
+    tool_call = SimpleNamespace(
+        id="unexpected-tool",
+        type="function",
+        function=SimpleNamespace(name="unexpected", arguments='{"value":1}'),
+    )
+    message = SimpleNamespace(
+        content="  保留的摘要\n",
+        reasoning_content="供应商仍返回的思考",
+        tool_calls=[tool_call],
+    )
     summary_response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="保留的摘要"))]
+        choices=[SimpleNamespace(message=message, finish_reason="stop")]
     )
     completions = FakeCompletions([summary_response])
     client = DeepSeekClient(
@@ -134,10 +144,19 @@ def test_summary_call_has_no_tools_or_thinking() -> None:
         ],
     )
 
-    assert result.content == "保留的摘要"
+    assert result.content == "  保留的摘要\n"
     assert result.response_id is None
     assert result.model is None
     assert result.usage is None
+    assert result.reasoning_content == "供应商仍返回的思考"
+    assert result.tool_calls == (
+        {
+            "id": "unexpected-tool",
+            "type": "function",
+            "function": {"name": "unexpected", "arguments": '{"value":1}'},
+        },
+    )
+    assert result.finish_reason == "stop"
     request = completions.calls[0]
     assert request == client.build_summary_request(
         [

@@ -150,8 +150,8 @@ class _ToolCallBuilder:
 class _CompleteModelResponse:
     response_id: str | None
     model: str | None
-    content: str
-    reasoning_content: str
+    content: str | None
+    reasoning_content: str | None
     tool_calls: tuple[_ToolCallBuilder, ...]
     finish_reason: str | None
     usage: TokenUsage | None
@@ -202,15 +202,36 @@ class AgentRunner:
             )
         )
 
-    def _fail(self, message: str, *, stage: str = "agent") -> AgentRunError:
-        self._record(TraceKind.ERROR, {"stage": stage, "message": message})
+    def _fail(
+        self,
+        message: str,
+        *,
+        stage: str,
+        error_type: str,
+    ) -> AgentRunError:
+        self._record(
+            TraceKind.ERROR,
+            {
+                "stage": stage,
+                "error_type": error_type,
+                "message": message,
+            },
+        )
         return AgentRunError(message, self._trace)
 
     def _check_limits(self) -> None:
         if self._cancelled.is_set() or self._is_cancelled():
-            raise self._fail("Agent run was cancelled")
+            raise self._fail(
+                "Agent run was cancelled",
+                stage="run_control",
+                error_type="CancelledError",
+            )
         if self._clock() - self._started >= self._max_run_seconds:
-            raise self._fail("Agent run exceeded the total time limit")
+            raise self._fail(
+                "Agent run exceeded the total time limit",
+                stage="run_control",
+                error_type="TimeoutError",
+            )
 
     def _read_response(
         self,
@@ -222,6 +243,8 @@ class AgentRunner:
         stream_error: FinalResponseError | None = None
         contents: list[str] = []
         reasoning: list[str] = []
+        content_seen = False
+        reasoning_seen = False
         tool_calls: dict[int, _ToolCallBuilder] = {}
         finish_reason: str | None = None
         response_id: str | None = None
@@ -233,8 +256,8 @@ class AgentRunner:
             return _CompleteModelResponse(
                 response_id=response_id,
                 model=model,
-                content="".join(contents),
-                reasoning_content="".join(reasoning),
+                content="".join(contents) if content_seen else None,
+                reasoning_content="".join(reasoning) if reasoning_seen else None,
                 tool_calls=tuple(
                     tool_calls[index] for index in sorted(tool_calls)
                 ),
@@ -251,6 +274,7 @@ class AgentRunner:
             self._record(
                 TraceKind.MODEL_RESPONSE,
                 {
+                    "purpose": "agent",
                     "response_id": response.response_id,
                     "model": response.model,
                     "content": response.content,
@@ -268,9 +292,12 @@ class AgentRunner:
         try:
             for delta in self._client.stream(messages, tools):
                 self._check_limits()
-                response_id = delta.response_id or response_id
-                model = delta.model or model
+                if delta.response_id is not None:
+                    response_id = delta.response_id
+                if delta.model is not None:
+                    model = delta.model
                 if delta.content is not None:
+                    content_seen = True
                     contents.append(delta.content)
                     if stream_error is None:
                         try:
@@ -283,6 +310,7 @@ class AgentRunner:
                         except FinalResponseError as error:
                             stream_error = error
                 if delta.reasoning_content is not None:
+                    reasoning_seen = True
                     reasoning.append(delta.reasoning_content)
                 for tool_delta in delta.tool_calls:
                     builder = tool_calls.setdefault(
@@ -291,24 +319,38 @@ class AgentRunner:
                     try:
                         builder.add(tool_delta)
                     except ValueError as error:
-                        raise self._fail(str(error)) from error
+                        raise self._fail(
+                            str(error),
+                            stage="model_response",
+                            error_type=type(error).__name__,
+                        ) from error
                 if delta.finish_reason is not None:
                     if finish_reason not in (None, delta.finish_reason):
-                        raise self._fail("model returned conflicting finish reasons")
+                        raise self._fail(
+                            "model returned conflicting finish reasons",
+                            stage="model_response",
+                            error_type="ValueError",
+                        )
                     finish_reason = delta.finish_reason
                 if delta.usage is not None:
                     usage = delta.usage
             self._check_limits()
         except AgentRunError as error:
+            error_payload = {
+                "stage": "model_response",
+                "error_type": type(error).__name__,
+                "message": str(error),
+            }
             if self._trace and self._trace[-1].kind == TraceKind.ERROR:
-                self._trace.pop()
+                error_payload = self._trace.pop().payload
             response = complete_response()
             record_response(
                 response,
                 completed=False,
-                error_type=type(error).__name__,
+                error_type=str(error_payload["error_type"]),
             )
-            raise self._fail(str(error)) from error
+            self._record(TraceKind.ERROR, error_payload)
+            raise AgentRunError(str(error), self._trace) from error
         except Exception as error:
             response = complete_response()
             record_response(
@@ -317,9 +359,17 @@ class AgentRunner:
                 error_type=type(error).__name__,
             )
             if self._cancelled.is_set() or self._is_cancelled():
-                raise self._fail("Agent run was cancelled") from error
+                raise self._fail(
+                    "Agent run was cancelled",
+                    stage="model_request",
+                    error_type="CancelledError",
+                ) from error
             message = f"model request failed ({type(error).__name__})"
-            raise self._fail(message) from error
+            raise self._fail(
+                message,
+                stage="model_request",
+                error_type=type(error).__name__,
+            ) from error
 
         response = complete_response()
         record_response(response, completed=True)
@@ -396,21 +446,41 @@ class AgentRunner:
             if response.tool_calls:
                 self._on_answer_reset()
                 if response.finish_reason != "tool_calls":
-                    raise self._fail("tool call has an invalid finish reason")
+                    raise self._fail(
+                        "tool call has an invalid finish reason",
+                        stage="tool_call_validation",
+                        error_type="ValueError",
+                    )
                 if len(response.tool_calls) != 1:
-                    raise self._fail("each response may contain only one tool call")
+                    raise self._fail(
+                        "each response may contain only one tool call",
+                        stage="tool_call_validation",
+                        error_type="ValueError",
+                    )
                 if request_number == 4:
-                    raise self._fail("search limit reached before this tool call")
+                    raise self._fail(
+                        "search limit reached before this tool call",
+                        stage="tool_call_validation",
+                        error_type="SearchLimitError",
+                    )
                 call = response.tool_calls[0]
                 try:
                     query = self._query(call)
                 except ValueError as error:
-                    raise self._fail(str(error)) from error
+                    raise self._fail(
+                        str(error),
+                        stage="tool_call_validation",
+                        error_type=type(error).__name__,
+                    ) from error
                 self._on_status("正在查找材料")
                 try:
                     search_result = self._search.search(query)
                 except Exception as error:
-                    raise self._fail(f"corpus search failed: {error}") from error
+                    raise self._fail(
+                        "corpus search failed",
+                        stage="tool_execution",
+                        error_type=type(error).__name__,
+                    ) from error
                 for fragment in search_result.fragments:
                     available[fragment.fragment_id] = fragment
                 tool_payload = search_result.to_tool_dict()
@@ -455,11 +525,23 @@ class AgentRunner:
                 continue
 
             if response.finish_reason != "stop":
-                raise self._fail("final response has an invalid finish reason")
+                raise self._fail(
+                    "final response has an invalid finish reason",
+                    stage="final_response_validation",
+                    error_type="ValueError",
+                )
             if not response.content:
-                raise self._fail("final response content is empty")
+                raise self._fail(
+                    "final response content is empty",
+                    stage="final_response_validation",
+                    error_type="ValueError",
+                )
             if stream_error is not None:
-                raise self._fail(str(stream_error)) from stream_error
+                raise self._fail(
+                    str(stream_error),
+                    stage="final_response_validation",
+                    error_type=type(stream_error).__name__,
+                ) from stream_error
             try:
                 tail = decoder.finish()
                 if tail:
@@ -471,7 +553,11 @@ class AgentRunner:
                     forbidden_identifiers=internal_identifiers,
                 )
             except FinalResponseError as error:
-                raise self._fail(str(error)) from error
+                raise self._fail(
+                    str(error),
+                    stage="final_response_validation",
+                    error_type=type(error).__name__,
+                ) from error
             final_message: dict[str, Any] = {
                 "role": "assistant",
                 "content": response.content,
@@ -488,7 +574,11 @@ class AgentRunner:
                 trace=tuple(self._trace),
             )
 
-        raise self._fail("model request limit reached")
+        raise self._fail(
+            "model request limit reached",
+            stage="run_control",
+            error_type="SearchLimitError",
+        )
 
     def run(
         self,

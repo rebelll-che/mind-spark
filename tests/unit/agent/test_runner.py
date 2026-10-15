@@ -147,7 +147,8 @@ def test_ordinary_conversation_finishes_without_search() -> None:
         },
     }
     assert result.trace[1].payload["content"]
-    assert result.trace[1].payload["reasoning_content"] == ""
+    assert result.trace[1].payload["purpose"] == "agent"
+    assert result.trace[1].payload["reasoning_content"] is None
     assert result.trace[1].payload["tool_calls"] == []
     assert result.trace[1].payload["finish_reason"] == "stop"
     assert result.trace[1].payload["usage"] is None
@@ -202,6 +203,13 @@ def test_search_result_is_returned_to_model_and_can_support_final_answer() -> No
     assert material.fragment_id in tool["content"]
     assert client.calls[0][1] == client.calls[1][1]
     assert result.response.evidence[0].fragments == (material,)
+    first_response = next(
+        event
+        for event in result.trace
+        if event.kind == "model_response"
+    )
+    assert first_response.payload["content"] is None
+    assert first_response.payload["purpose"] == "agent"
 
 
 def test_runner_reports_search_and_generation_states() -> None:
@@ -393,6 +401,11 @@ def test_model_exception_is_wrapped_without_copying_secret_text() -> None:
         "error",
     ]
     assert caught.value.trace[1].payload["completed"] is False
+    assert caught.value.trace[-1].payload == {
+        "stage": "model_request",
+        "error_type": "RuntimeError",
+        "message": "model request failed (RuntimeError)",
+    }
 
 
 def test_invalid_final_json_clears_temporary_streamed_answer() -> None:
@@ -405,7 +418,7 @@ def test_invalid_final_json_clears_temporary_streamed_answer() -> None:
         finish_reason="stop",
     )
 
-    with pytest.raises(AgentRunError):
+    with pytest.raises(AgentRunError) as caught:
         AgentRunner(
             FakeClient([[delta]]),
             FakeSearch([]),
@@ -415,6 +428,26 @@ def test_invalid_final_json_clears_temporary_streamed_answer() -> None:
 
     assert visible
     assert resets == [True]
+    assert caught.value.trace[-1].payload["stage"] == "final_response_validation"
+    assert caught.value.trace[-1].payload["error_type"] == "FinalResponseError"
+
+
+def test_search_failure_records_tool_stage_without_raw_exception_text() -> None:
+    class FailingSearch:
+        def search(self, query: str):
+            raise RuntimeError("Authorization: Bearer hidden-search-secret")
+
+    with pytest.raises(AgentRunError, match="corpus search failed") as caught:
+        AgentRunner(FakeClient([tool_response()]), FailingSearch()).run(
+            [{"role": "user", "content": "问题"}]
+        )
+
+    assert "hidden-search-secret" not in str(caught.value.trace)
+    assert caught.value.trace[-1].payload == {
+        "stage": "tool_execution",
+        "error_type": "RuntimeError",
+        "message": "corpus search failed",
+    }
 
 
 def test_cancel_actively_closes_a_blocked_stream_and_clears_output() -> None:

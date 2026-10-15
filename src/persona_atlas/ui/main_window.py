@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from persona_atlas.paths import AppPaths, resolve_app_paths
-from persona_atlas.agent.runner import TraceEvent, TraceKind
+from persona_atlas.agent.runner import TraceEvent
 from persona_atlas.agent.turn import AgentTurnResult
 from persona_atlas.corpus.deployment import is_corpus_ready
 from persona_atlas.llm.configuration import ModelConnectionManager
@@ -58,6 +58,7 @@ class _EphemeralFailure:
     status: str
     detail: str
     trace: tuple[TraceEvent, ...]
+    summary_update: ConversationSummary | None
 
     @property
     def title(self) -> str:
@@ -401,14 +402,9 @@ class MainWindow(QMainWindow):
         by_id = {message.id: message for message in messages}
         runs = self.store.list_runs(conversation_id)
         latest_attempt = {run.user_message_id: run.id for run in runs}
-        compressed_user_messages = {
-            run.user_message_id
-            for run in runs
-            if any(
-                event.kind == TraceKind.CONTEXT_COMPRESSED
-                for event in self.store.load_trace(run.id)
-            )
-        }
+        compressed_user_messages = self.store.compressed_user_message_ids(
+            conversation_id
+        )
         for run in runs:
             if latest_attempt[run.user_message_id] != run.id:
                 continue
@@ -607,6 +603,7 @@ class MainWindow(QMainWindow):
                     failure.status,
                     failure.detail if failure.status != "cancelled" else None,
                     failure.trace,
+                    summary_update=failure.summary_update,
                 )
             self._ephemeral_failures.pop(run_id, None)
             self.retry_run(run_id)
@@ -715,6 +712,7 @@ class MainWindow(QMainWindow):
                     "failed",
                     "回答已经生成，但无法保存到本地，可以重试。",
                     tuple(result.trace),
+                    result.summary_update,
                 )
             self._finish_run_ui("失败")
             return
@@ -741,6 +739,7 @@ class MainWindow(QMainWindow):
                 "failed",
                 message,
                 tuple(trace),
+                summary_update,
             )
         self._finish_run_ui("失败")
 
@@ -765,6 +764,7 @@ class MainWindow(QMainWindow):
                 "cancelled",
                 "本次回答已取消，可以重新发送问题。",
                 tuple(trace),
+                summary_update,
             )
         self._finish_run_ui("已取消")
 
@@ -877,12 +877,14 @@ class MainWindow(QMainWindow):
             dialog.close()
         if self._worker is not None:
             self._worker.cancel()
-        if self._worker_thread is not None and self._worker_thread.isRunning():
-            self._worker_thread.quit()
-            if not self._worker_thread.wait(5000):
-                self.run_status.setText("正在取消回答，请稍候再关闭。")
-                event.ignore()
-                return
+        worker_thread = self._worker_thread
+        if worker_thread is not None:
+            if worker_thread.isRunning():
+                worker_thread.quit()
+                if not worker_thread.wait(5000):
+                    self.run_status.setText("正在取消回答，请稍候再关闭。")
+                    event.ignore()
+                    return
             QCoreApplication.processEvents()
         if self.active_run_id is not None:
             try:

@@ -330,6 +330,33 @@ class ConversationStore:
             ),
         )
 
+    @staticmethod
+    def _validate_summary_trace(
+        summary_update: ConversationSummary | None,
+        trace: Sequence[TraceEvent],
+    ) -> None:
+        compressed = [
+            event
+            for event in trace
+            if event.kind == TraceKind.CONTEXT_COMPRESSED
+        ]
+        if summary_update is None:
+            if compressed:
+                raise ValueError(
+                    "context_compressed requires the matching summary update"
+                )
+            return
+        if len(compressed) != 1:
+            raise ValueError(
+                "summary update requires exactly one context_compressed event"
+            )
+        if compressed[0].payload.get("through_sequence") != (
+            summary_update.through_sequence
+        ):
+            raise ValueError(
+                "context_compressed position must match the summary update"
+            )
+
     def complete_run(
         self,
         run_id: str,
@@ -342,6 +369,7 @@ class ConversationStore:
     ) -> str:
         if not api_messages:
             raise ValueError("completed run must include a final assistant message")
+        self._validate_summary_trace(summary_update, trace)
         metadata_values = list(message_metadata or ({} for _ in api_messages))
         if len(metadata_values) != len(api_messages):
             raise ValueError("message metadata must align with API messages")
@@ -438,6 +466,7 @@ class ConversationStore:
     ) -> None:
         if status not in {"failed", "cancelled"}:
             raise ValueError("failed run status must be failed or cancelled")
+        self._validate_summary_trace(summary_update, trace)
         timestamp = _now()
         with self._connection:
             row = self._connection.execute(
@@ -516,6 +545,18 @@ class ConversationStore:
             )
             for row in rows
         )
+
+    def compressed_user_message_ids(self, conversation_id: str) -> set[str]:
+        rows = self._connection.execute(
+            """
+            SELECT DISTINCT runs.user_message_id
+            FROM runs
+            JOIN trace_events ON trace_events.run_id = runs.id
+            WHERE runs.conversation_id = ? AND trace_events.kind = ?
+            """,
+            (conversation_id, TraceKind.CONTEXT_COMPRESSED.value),
+        ).fetchall()
+        return {row["user_message_id"] for row in rows}
 
     def recover_interrupted_runs(self) -> int:
         """Turn rows left running by an earlier process into retryable failures."""
@@ -622,21 +663,6 @@ class ConversationStore:
                 )
             )
         return tuple(result)
-
-    def save_summary(
-        self,
-        conversation_id: str,
-        content: str,
-        through_sequence: int,
-    ) -> None:
-        timestamp = _now()
-        with self._connection:
-            self._save_summary(
-                conversation_id,
-                content,
-                through_sequence,
-                timestamp,
-            )
 
     def load_summary(self, conversation_id: str) -> StoredSummary | None:
         row = self._connection.execute(

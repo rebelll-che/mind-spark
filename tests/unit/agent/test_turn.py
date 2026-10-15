@@ -79,11 +79,20 @@ def plan_with_summary() -> ContextPlan:
             }
         ),
         summary_response=SummaryResult(
-            content="此前摘要",
+            content=" 此前摘要\n",
             response_id="summary-1",
             model="deepseek-flash",
             usage=None,
             elapsed_ms=18,
+            reasoning_content="压缩思考",
+            tool_calls=(
+                {
+                    "id": "summary-tool",
+                    "type": "function",
+                    "function": {"name": "unexpected", "arguments": "{}"},
+                },
+            ),
+            finish_reason="stop",
         ),
     )
 
@@ -118,6 +127,9 @@ def test_turn_returns_only_new_api_messages_and_one_complete_trace() -> None:
     assert [event.sequence for event in result.trace] == [0, 1, 2, 3]
     assert runner.calls[0][0] == plan.messages
     assert result.trace[1].payload["response_id"] == "summary-1"
+    assert result.trace[1].payload["content"] == " 此前摘要\n"
+    assert result.trace[1].payload["reasoning_content"] == "压缩思考"
+    assert result.trace[1].payload["tool_calls"][0]["id"] == "summary-tool"
     assert result.trace[0].payload["purpose"] == "context_compression"
     assert result.trace[2].payload == {"through_sequence": 3}
     assert result.trace[1].elapsed_ms == 18

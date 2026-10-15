@@ -155,7 +155,7 @@ def test_run_outcome_and_new_summary_are_saved_in_one_transaction(
         completed.run_id,
         [{"role": "assistant", "content": '{"answer":"回答","evidence":[]}'}],
         FinalResponse("回答", ()),
-        (),
+        (TraceEvent(0, "context_compressed", 1, {"through_sequence": 4}),),
         summary_update=ConversationSummary("成功前形成的摘要", 4),
     )
 
@@ -171,7 +171,7 @@ def test_run_outcome_and_new_summary_are_saved_in_one_transaction(
         failed.run_id,
         "failed",
         "模型失败",
-        (),
+        (TraceEvent(0, "context_compressed", 1, {"through_sequence": 7}),),
         summary_update=ConversationSummary("失败前形成的新摘要", 7),
     )
 
@@ -202,7 +202,7 @@ def test_complete_run_rolls_back_summary_answer_and_status_together(
             started.run_id,
             [{"role": "assistant", "content": '{"answer":"回答","evidence":[]}'}],
             FinalResponse("回答", ()),
-            (),
+            (TraceEvent(0, "context_compressed", 1, {"through_sequence": 3}),),
             summary_update=ConversationSummary("不能单独留下", 3),
         )
 
@@ -233,6 +233,57 @@ def test_retry_reuses_the_original_user_message(tmp_path: Path) -> None:
     store.close()
 
 
+def test_context_compressed_cannot_be_saved_without_its_summary(
+    tmp_path: Path,
+) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+    started = store.start_run(conversation.id, "不一致的压缩")
+
+    with pytest.raises(ValueError, match="summary update"):
+        store.fail_run(
+            started.run_id,
+            "failed",
+            "测试",
+            (
+                TraceEvent(
+                    0,
+                    "context_compressed",
+                    1,
+                    {"through_sequence": 3},
+                ),
+            ),
+        )
+
+    assert store.get_run(started.run_id).status == "running"
+    assert store.load_trace(started.run_id) == ()
+    store.close()
+
+
+def test_compressed_user_message_ids_are_selected_without_loading_payloads(
+    tmp_path: Path,
+) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+    first = store.start_run(conversation.id, "压缩问题")
+    store.fail_run(
+        first.run_id,
+        "failed",
+        "测试",
+        (TraceEvent(0, "context_compressed", 1, {"through_sequence": 3}),),
+        summary_update=ConversationSummary("摘要", 3),
+    )
+    second = store.retry_run(first.run_id)
+    store.fail_run(second.run_id, "failed", "重试", ())
+    ordinary = store.start_run(conversation.id, "普通问题")
+    store.fail_run(ordinary.run_id, "failed", "测试", ())
+
+    assert store.compressed_user_message_ids(conversation.id) == {
+        first.user_message_id
+    }
+    store.close()
+
+
 def test_deleting_one_conversation_cascades_its_local_records_only(
     tmp_path: Path,
 ) -> None:
@@ -256,9 +307,22 @@ def test_deleting_one_conversation_cascades_its_local_records_only(
 def test_conversation_summary_is_replaced_in_one_current_row(tmp_path: Path) -> None:
     store = create_store(tmp_path)
     conversation = store.create_conversation()
-
-    store.save_summary(conversation.id, "第一份摘要", 3)
-    store.save_summary(conversation.id, "更新后的摘要", 7)
+    first = store.start_run(conversation.id, "第一次压缩")
+    store.fail_run(
+        first.run_id,
+        "failed",
+        "测试",
+        (TraceEvent(0, "context_compressed", 1, {"through_sequence": 3}),),
+        summary_update=ConversationSummary("第一份摘要", 3),
+    )
+    second = store.start_run(conversation.id, "第二次压缩")
+    store.fail_run(
+        second.run_id,
+        "failed",
+        "测试",
+        (TraceEvent(0, "context_compressed", 1, {"through_sequence": 7}),),
+        summary_update=ConversationSummary("更新后的摘要", 7),
+    )
 
     summary = store.load_summary(conversation.id)
     assert summary is not None

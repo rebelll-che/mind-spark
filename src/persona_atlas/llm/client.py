@@ -41,6 +41,8 @@ class SummaryResult:
     usage: TokenUsage | None
     elapsed_ms: int
     finish_reason: str | None = None
+    reasoning_content: str | None = None
+    tool_calls: tuple[dict[str, Any], ...] = ()
 
 
 class ModelRequestCancelled(RuntimeError):
@@ -89,6 +91,25 @@ def _tool_calls(values: Iterable[Any] | None) -> tuple[ToolCallDelta, ...]:
                 name=getattr(function, "name", None),
                 arguments=getattr(function, "arguments", None),
             )
+        )
+    return tuple(result)
+
+
+def _complete_tool_calls(values: Iterable[Any] | None) -> tuple[dict[str, Any], ...]:
+    if values is None:
+        return ()
+    result: list[dict[str, Any]] = []
+    for value in values:
+        function = getattr(value, "function", None)
+        result.append(
+            {
+                "id": getattr(value, "id", None),
+                "type": getattr(value, "type", None),
+                "function": {
+                    "name": getattr(function, "name", None),
+                    "arguments": getattr(function, "arguments", None),
+                },
+            }
         )
     return tuple(result)
 
@@ -337,14 +358,17 @@ class DeepSeekClient:
         choices = getattr(response, "choices", ())
         if not choices:
             raise RuntimeError("summary response did not contain a message")
-        content = getattr(getattr(choices[0], "message", None), "content", None)
+        message = getattr(choices[0], "message", None)
+        content = getattr(message, "content", None)
         if not isinstance(content, str) or not content.strip():
             raise RuntimeError("summary response was empty")
         return SummaryResult(
-            content=content.strip(),
+            content=content,
             response_id=getattr(response, "id", None),
             model=getattr(response, "model", None),
             usage=_usage(getattr(response, "usage", None)),
             elapsed_ms=int((monotonic() - started) * 1000),
             finish_reason=getattr(choices[0], "finish_reason", None),
+            reasoning_content=getattr(message, "reasoning_content", None),
+            tool_calls=_complete_tool_calls(getattr(message, "tool_calls", None)),
         )
