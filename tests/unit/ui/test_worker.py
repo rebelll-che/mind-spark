@@ -80,7 +80,7 @@ def test_worker_initialization_failure_has_a_safe_trace_event(tmp_path: Path, qt
 
     trace = failures[0][1]
     assert len(trace) == 1
-    assert trace[0].kind == "worker_error"
+    assert trace[0].kind == "error"
     assert trace[0].payload == {
         "stage": "initialization",
         "error_type": "RuntimeError",

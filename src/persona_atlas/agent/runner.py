@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+from enum import StrEnum
 import json
 from threading import Event
 from time import monotonic
@@ -65,12 +66,40 @@ class CorpusSearch(Protocol):
     def search(self, query: str) -> SearchResponse: ...
 
 
+class TraceKind(StrEnum):
+    MODEL_REQUEST = "model_request"
+    MODEL_RESPONSE = "model_response"
+    TOOL_RESULT = "tool_result"
+    CONTEXT_COMPRESSED = "context_compressed"
+    ERROR = "error"
+
+
 @dataclass(frozen=True, slots=True)
 class TraceEvent:
+    sequence: int
+    kind: TraceKind
+    elapsed_ms: int
+    payload: dict[str, Any]
+
+    def __post_init__(self) -> None:
+        try:
+            kind = TraceKind(self.kind)
+        except ValueError as error:
+            raise ValueError(f"unsupported Trace kind: {self.kind}") from error
+        object.__setattr__(self, "kind", kind)
+
+
+@dataclass(frozen=True, slots=True)
+class LegacyTraceEvent:
+    """A previously stored event whose old kind is no longer produced."""
+
     sequence: int
     kind: str
     elapsed_ms: int
     payload: dict[str, Any]
+
+
+TraceRecord = TraceEvent | LegacyTraceEvent
 
 
 class AgentRunError(RuntimeError):
@@ -163,7 +192,7 @@ class AgentRunner:
         if callable(cancel):
             cancel()
 
-    def _record(self, kind: str, payload: dict[str, Any]) -> None:
+    def _record(self, kind: TraceKind, payload: dict[str, Any]) -> None:
         self._trace.append(
             TraceEvent(
                 sequence=len(self._trace),
@@ -173,8 +202,8 @@ class AgentRunner:
             )
         )
 
-    def _fail(self, message: str) -> AgentRunError:
-        self._record("error", {"message": message})
+    def _fail(self, message: str, *, stage: str = "agent") -> AgentRunError:
+        self._record(TraceKind.ERROR, {"stage": stage, "message": message})
         return AgentRunError(message, self._trace)
 
     def _check_limits(self) -> None:
@@ -220,7 +249,7 @@ class AgentRunner:
             error_type: str | None = None,
         ) -> None:
             self._record(
-                "model_response",
+                TraceKind.MODEL_RESPONSE,
                 {
                     "response_id": response.response_id,
                     "model": response.model,
@@ -271,7 +300,7 @@ class AgentRunner:
                     usage = delta.usage
             self._check_limits()
         except AgentRunError as error:
-            if self._trace and self._trace[-1].kind == "error":
+            if self._trace and self._trace[-1].kind == TraceKind.ERROR:
                 self._trace.pop()
             response = complete_response()
             record_response(
@@ -343,12 +372,20 @@ class AgentRunner:
             self._check_limits()
             request_messages = deepcopy(working_messages)
             request_tools = deepcopy(tools)
-            self._record(
-                "model_request",
-                {
-                    "request_number": request_number,
+            request_builder = getattr(self._client, "build_stream_request", None)
+            if callable(request_builder):
+                request_payload = request_builder(request_messages, request_tools)
+            else:
+                request_payload = {
                     "messages": request_messages,
                     "tools": request_tools,
+                }
+            self._record(
+                TraceKind.MODEL_REQUEST,
+                {
+                    "purpose": "agent",
+                    "request_number": request_number,
+                    "request": request_payload,
                 },
             )
             response, decoder, stream_error = self._read_response(
@@ -380,7 +417,7 @@ class AgentRunner:
                 if call.id:
                     internal_identifiers.add(call.id)
                 self._record(
-                    "tool_result",
+                    TraceKind.TOOL_RESULT,
                     {
                         "tool_call_id": call.id,
                         "name": "search_corpus",
@@ -443,23 +480,6 @@ class AgentRunner:
                 final_message["reasoning_content"] = response.reasoning_content
             working_messages.append(final_message)
             message_metadata.append({})
-            self._record(
-                "final_validation",
-                {
-                    "answer": final_response.answer,
-                    "evidence": [
-                        {
-                            "claim_text": claim.claim_text,
-                            "type": claim.kind,
-                            "fragment_ids": [
-                                fragment.fragment_id for fragment in claim.fragments
-                            ],
-                        }
-                        for claim in final_response.evidence
-                    ],
-                    "passed": True,
-                },
-            )
             return AgentRunResult(
                 response=final_response,
                 messages=tuple(working_messages),

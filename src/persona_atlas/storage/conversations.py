@@ -11,7 +11,12 @@ from typing import Any, Sequence
 from uuid import uuid4
 
 from persona_atlas.agent.final_response import FinalResponse
-from persona_atlas.agent.runner import TraceEvent
+from persona_atlas.agent.runner import (
+    LegacyTraceEvent,
+    TraceEvent,
+    TraceKind,
+    TraceRecord,
+)
 from persona_atlas.llm.settings import ModelSettings
 
 
@@ -488,9 +493,14 @@ class ConversationStore:
                     (
                         row["id"],
                         row["next_sequence"],
-                        "process_interrupted",
+                        TraceKind.ERROR.value,
                         0,
-                        _json({"reason": "previous process ended before completion"}),
+                        _json(
+                            {
+                                "stage": "process_interrupted",
+                                "message": "previous process ended before completion",
+                            }
+                        ),
                     ),
                 )
             self._connection.execute(
@@ -505,20 +515,34 @@ class ConversationStore:
             )
         return len(running)
 
-    def load_trace(self, run_id: str) -> tuple[TraceEvent, ...]:
+    def load_trace(self, run_id: str) -> tuple[TraceRecord, ...]:
         rows = self._connection.execute(
             "SELECT * FROM trace_events WHERE run_id = ? ORDER BY sequence",
             (run_id,),
         ).fetchall()
-        return tuple(
-            TraceEvent(
-                sequence=row["sequence"],
-                kind=row["kind"],
-                elapsed_ms=row["elapsed_ms"],
-                payload=json.loads(row["payload_json"]),
-            )
-            for row in rows
-        )
+        result: list[TraceRecord] = []
+        for row in rows:
+            try:
+                kind = TraceKind(row["kind"])
+            except ValueError:
+                result.append(
+                    LegacyTraceEvent(
+                        sequence=row["sequence"],
+                        kind=row["kind"],
+                        elapsed_ms=row["elapsed_ms"],
+                        payload=json.loads(row["payload_json"]),
+                    )
+                )
+            else:
+                result.append(
+                    TraceEvent(
+                        sequence=row["sequence"],
+                        kind=kind,
+                        elapsed_ms=row["elapsed_ms"],
+                        payload=json.loads(row["payload_json"]),
+                    )
+                )
+        return tuple(result)
 
     def load_evidence(
         self, answer_message_id: str

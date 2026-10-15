@@ -243,7 +243,7 @@ class FailedWorker(SuccessfulWorker):
     def run(self) -> None:
         self.failed.emit(
             "模型请求失败",
-            (TraceEvent(0, "model_error", 12, {"message": "network"}),),
+            (TraceEvent(0, "error", 12, {"stage": "model", "message": "network"}),),
             None,
         )
         self.finished.emit()
@@ -253,7 +253,7 @@ class AuthenticationFailedWorker(SuccessfulWorker):
     def run(self) -> None:
         self.failed.emit(
             "API Key 无效或没有访问权限，请检查模型设置。",
-            (TraceEvent(0, "model_error", 12, {"error_type": "AuthenticationError"}),),
+            (TraceEvent(0, "error", 12, {"stage": "model", "error_type": "AuthenticationError"}),),
             None,
         )
         self.finished.emit()
@@ -464,7 +464,7 @@ def test_connection_failure_card_offers_settings_link(tmp_path: Path, qtbot) -> 
 class CancelledWithTraceWorker(SuccessfulWorker):
     def run(self) -> None:
         self.cancelled.emit(
-            (TraceEvent(0, "cancelled", 8, {"stage": "model"}),),
+            (TraceEvent(0, "error", 8, {"stage": "model", "error_type": "cancelled"}),),
             None,
         )
         self.finished.emit()
@@ -637,7 +637,7 @@ def test_unsaved_model_failure_keeps_failure_card_and_trace(
     )
     trace_button.click()
     trace_dialog = window._dialogs[-1]
-    assert "model_error" in trace_dialog.viewer.toPlainText()
+    assert "error" in trace_dialog.viewer.toPlainText()
     trace_dialog.close()
 
 
@@ -722,5 +722,5 @@ def test_retrying_ephemeral_failure_reuses_original_question_and_trace(
 
     messages = store.load_messages(window.current_conversation_id)
     assert [message.display_text for message in messages] == ["复用这个原问题", "测试回答"]
-    assert store.load_trace(first_run.id)[0].kind == "model_error"
+    assert store.load_trace(first_run.id)[0].kind == "error"
     assert len(window.findChildren(UserMessage)) == 1

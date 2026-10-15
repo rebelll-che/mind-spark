@@ -4,7 +4,7 @@ from threading import Event, Thread
 
 import pytest
 
-from persona_atlas.agent.runner import AgentRunError, AgentRunner
+from persona_atlas.agent.runner import AgentRunError, AgentRunner, TraceEvent, TraceKind
 from persona_atlas.llm.client import ModelDelta, ToolCallDelta
 from persona_atlas.retrieval.search import CorpusFragment, SearchResponse
 
@@ -43,6 +43,18 @@ class FakeClient:
     ) -> list[ModelDelta]:
         self.calls.append((messages, tools))
         return self.responses.pop(0)
+
+    def build_stream_request(self, messages, tools):
+        return {
+            "model": "deepseek-flash",
+            "messages": list(messages),
+            "tools": list(tools),
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "response_format": {"type": "json_object"},
+            "max_tokens": 8192,
+            "extra_body": {"thinking": {"type": "disabled"}},
+        }
 
 
 class FakeSearch:
@@ -116,6 +128,34 @@ def test_ordinary_conversation_finishes_without_search() -> None:
     assert len(client.calls) == 1
     assert "".join(visible) == result.response.answer
     assert result.messages[-1]["role"] == "assistant"
+    assert [event.kind for event in result.trace] == [
+        TraceKind.MODEL_REQUEST,
+        TraceKind.MODEL_RESPONSE,
+    ]
+    assert result.trace[0].payload == {
+        "purpose": "agent",
+        "request_number": 1,
+        "request": {
+            "model": "deepseek-flash",
+            "messages": [{"role": "user", "content": "你好"}],
+            "tools": result.trace[0].payload["request"]["tools"],
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "response_format": {"type": "json_object"},
+            "max_tokens": 8192,
+            "extra_body": {"thinking": {"type": "disabled"}},
+        },
+    }
+    assert result.trace[1].payload["content"]
+    assert result.trace[1].payload["reasoning_content"] == ""
+    assert result.trace[1].payload["tool_calls"] == []
+    assert result.trace[1].payload["finish_reason"] == "stop"
+    assert result.trace[1].payload["usage"] is None
+
+
+def test_trace_event_rejects_unknown_new_kind() -> None:
+    with pytest.raises(ValueError, match="unsupported Trace kind"):
+        TraceEvent(0, "invented_kind", 0, {})
 
 
 def test_search_result_is_returned_to_model_and_can_support_final_answer() -> None:

@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from persona_atlas.agent.final_response import EvidenceClaim, FinalResponse
-from persona_atlas.agent.runner import TraceEvent
+from persona_atlas.agent.runner import LegacyTraceEvent, TraceEvent, TraceKind
 from persona_atlas.paths import resolve_app_paths
 from persona_atlas.llm.settings import ModelSettings
 from persona_atlas.retrieval.search import CorpusFragment
@@ -82,7 +82,7 @@ def test_successful_run_preserves_api_messages_evidence_and_trace(
     )
     trace = (
         TraceEvent(0, "model_request", 0, {"messages": [{"role": "user"}]}),
-        TraceEvent(1, "final_validation", 12, {"passed": True}),
+        TraceEvent(1, "model_response", 12, {"content": "完整响应"}),
     )
 
     final_message_id = store.complete_run(
@@ -111,7 +111,7 @@ def test_successful_run_preserves_api_messages_evidence_and_trace(
     saved_trace = store.load_trace(started.run_id)
     assert [event.kind for event in saved_trace] == [
         "model_request",
-        "final_validation",
+        "model_response",
     ]
     assert store.get_run(started.run_id).status == "completed"
     assert store.get_run(started.run_id).final_message_id == final_message_id
@@ -203,7 +203,7 @@ def test_trace_redacts_authentication_fields_before_writing(tmp_path: Path) -> N
     trace = (
         TraceEvent(
             0,
-            "request",
+            "model_request",
             1,
             {
                 "Authorization": "Bearer secret-token",
@@ -293,6 +293,27 @@ def test_interrupted_running_rows_are_recovered_as_retryable_failures(
     assert run.status == "failed"
     assert "中断" in run.error
     trace = reopened.load_trace(started.run_id)
-    assert trace[-1].kind == "process_interrupted"
-    assert trace[-1].payload == {"reason": "previous process ended before completion"}
+    assert trace[-1].kind == TraceKind.ERROR
+    assert trace[-1].payload == {
+        "stage": "process_interrupted",
+        "message": "previous process ended before completion",
+    }
     reopened.close()
+
+
+def test_legacy_trace_kind_remains_readable(tmp_path: Path) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+    started = store.start_run(conversation.id, "旧运行")
+    store._connection.execute(
+        "INSERT INTO trace_events VALUES (?, ?, ?, ?, ?)",
+        (started.run_id, 0, "final_validation", 4, '{"passed":true}'),
+    )
+    store._connection.commit()
+
+    event = store.load_trace(started.run_id)[0]
+
+    assert isinstance(event, LegacyTraceEvent)
+    assert event.kind == "final_validation"
+    assert event.payload == {"passed": True}
+    store.close()

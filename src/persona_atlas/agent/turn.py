@@ -12,6 +12,7 @@ from persona_atlas.agent.runner import (
     AgentRunError,
     AgentRunner,
     TraceEvent,
+    TraceKind,
 )
 from persona_atlas.storage.conversations import StoredMessage
 
@@ -48,7 +49,7 @@ class AgentTurnError(RuntimeError):
 
 def _append_event(
     events: list[TraceEvent],
-    kind: str,
+    kind: TraceKind,
     payload: dict[str, Any],
     elapsed_ms: int = 0,
 ) -> None:
@@ -82,23 +83,28 @@ class AgentTurn:
         except SummaryCallError as error:
             _append_event(
                 trace,
-                "summary_request",
+                TraceKind.MODEL_REQUEST,
                 {
-                    "messages": list(error.request),
-                    "tools": [],
-                    "reasoning": "disabled",
-                    "max_output_tokens": 4096,
+                    "purpose": "context_compression",
+                    "request": error.request,
                 },
             )
             _append_event(
                 trace,
-                "summary_error",
-                {"error_type": error.error_type},
+                TraceKind.ERROR,
+                {
+                    "stage": "context_compression",
+                    "error_type": error.error_type,
+                },
                 error.elapsed_ms,
             )
             raise AgentTurnError(str(error), trace, None) from error
         except Exception as error:
-            _append_event(trace, "context_error", {"message": str(error)})
+            _append_event(
+                trace,
+                TraceKind.ERROR,
+                {"stage": "context_preparation", "message": str(error)},
+            )
             raise AgentTurnError(str(error), trace, None) from error
 
         if (
@@ -108,38 +114,38 @@ class AgentTurn:
         ):
             _append_event(
                 trace,
-                "summary_request",
+                TraceKind.MODEL_REQUEST,
                 {
-                    "messages": list(plan.summary_request),
-                    "tools": [],
-                    "reasoning": "disabled",
-                    "max_output_tokens": 4096,
+                    "purpose": "context_compression",
+                    "request": plan.summary_request,
                 },
             )
             _append_event(
                 trace,
-                "summary_response",
+                TraceKind.MODEL_RESPONSE,
                 {
+                    "purpose": "context_compression",
                     "content": plan.summary_response.content,
                     "response_id": plan.summary_response.response_id,
                     "model": plan.summary_response.model,
+                    "reasoning_content": None,
+                    "tool_calls": [],
+                    "finish_reason": plan.summary_response.finish_reason,
                     "usage": (
                         asdict(plan.summary_response.usage)
                         if plan.summary_response.usage
                         else None
                     ),
+                    "completed": True,
+                    "error_type": None,
                 },
                 plan.summary_response.elapsed_ms,
             )
-        _append_event(
-            trace,
-            "context_ready",
-            {
-                "estimated_bytes": plan.estimated_bytes,
-                "compressed": plan.summary_update is not None,
-                "visible_fragment_ids": list(plan.visible_fragments),
-            },
-        )
+            _append_event(
+                trace,
+                TraceKind.CONTEXT_COMPRESSED,
+                {"through_sequence": plan.summary_update.through_sequence},
+            )
 
         try:
             result = self._runner.run(

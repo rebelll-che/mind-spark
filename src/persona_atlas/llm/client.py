@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from copy import deepcopy
 from threading import Lock
 from time import monotonic
 from typing import Any
@@ -39,6 +40,7 @@ class SummaryResult:
     model: str | None
     usage: TokenUsage | None
     elapsed_ms: int
+    finish_reason: str | None = None
 
 
 class ModelRequestCancelled(RuntimeError):
@@ -128,15 +130,17 @@ class DeepSeekClient:
                 self._client_needs_rebuild = False
             return self._client
 
-    def stream(
+    def build_stream_request(
         self,
         messages: Sequence[dict[str, Any]],
         tools: Sequence[dict[str, Any]],
-    ) -> Iterator[ModelDelta]:
+    ) -> dict[str, Any]:
+        """Return the exact request body used for one Agent model call."""
+
         request: dict[str, Any] = {
             "model": self.settings.model,
-            "messages": list(messages),
-            "tools": list(tools),
+            "messages": deepcopy(list(messages)),
+            "tools": deepcopy(list(tools)),
             "stream": True,
             "stream_options": {"include_usage": True},
             "response_format": {"type": "json_object"},
@@ -147,6 +151,28 @@ class DeepSeekClient:
         else:
             request["reasoning_effort"] = self.settings.reasoning_effort
             request["extra_body"] = {"thinking": {"type": "enabled"}}
+        return request
+
+    def build_summary_request(
+        self,
+        messages: Sequence[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Return the exact request body used for context compression."""
+
+        return {
+            "model": self.settings.model,
+            "messages": deepcopy(list(messages)),
+            "max_tokens": 4096,
+            "stream": False,
+            "extra_body": {"thinking": {"type": "disabled"}},
+        }
+
+    def stream(
+        self,
+        messages: Sequence[dict[str, Any]],
+        tools: Sequence[dict[str, Any]],
+    ) -> Iterator[ModelDelta]:
+        request = self.build_stream_request(messages, tools)
 
         with self._stream_lock:
             if self._request_active:
@@ -292,11 +318,7 @@ class DeepSeekClient:
         try:
             try:
                 response = client.chat.completions.create(
-                    model=self.settings.model,
-                    messages=messages,
-                    max_tokens=4096,
-                    stream=False,
-                    extra_body={"thinking": {"type": "disabled"}},
+                    **self.build_summary_request(messages)
                 )
             except Exception as error:
                 with self._stream_lock:
@@ -324,4 +346,5 @@ class DeepSeekClient:
             model=getattr(response, "model", None),
             usage=_usage(getattr(response, "usage", None)),
             elapsed_ms=int((monotonic() - started) * 1000),
+            finish_reason=getattr(choices[0], "finish_reason", None),
         )

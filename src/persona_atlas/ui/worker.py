@@ -10,7 +10,7 @@ from typing import Any
 from PySide6.QtCore import QObject, Signal, Slot
 
 from persona_atlas.agent.context import ContextBuilder, ConversationSummary
-from persona_atlas.agent.runner import AgentRunner, TraceEvent
+from persona_atlas.agent.runner import AgentRunner, TraceEvent, TraceKind
 from persona_atlas.agent.turn import AgentTurn, AgentTurnError, AgentTurnResult
 from persona_atlas.llm.client import DeepSeekClient
 from persona_atlas.llm.settings import ModelSettings
@@ -164,7 +164,7 @@ class AgentWorker(QObject):
             trace = (
                 TraceEvent(
                     0,
-                    "worker_error",
+                    TraceKind.ERROR,
                     int((monotonic() - started) * 1000),
                     {"stage": stage, "error_type": type(error).__name__},
                 ),

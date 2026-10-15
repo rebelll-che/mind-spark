@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from copy import deepcopy
 import json
 from pathlib import Path
 import re
@@ -33,12 +34,12 @@ class SummaryCallError(RuntimeError):
 
     def __init__(
         self,
-        request: Sequence[dict[str, Any]],
+        request: dict[str, Any],
         error_type: str,
         elapsed_ms: int,
     ) -> None:
         super().__init__(f"conversation summary failed ({error_type})")
-        self.request = tuple(request)
+        self.request = deepcopy(request)
         self.error_type = error_type
         self.elapsed_ms = elapsed_ms
 
@@ -68,7 +69,7 @@ class ContextPlan:
     visible_fragments: dict[str, CorpusFragment]
     summary_update: ConversationSummary | None
     estimated_bytes: int
-    summary_request: tuple[dict[str, Any], ...] | None = None
+    summary_request: dict[str, Any] | None = None
     summary_response: SummaryResult | None = None
 
 
@@ -293,13 +294,18 @@ class ContextBuilder:
                 }
             )
         summary_request.extend(message.api_message for message in removed)
+        request_builder = getattr(self._summarizer, "build_summary_request", None)
+        if callable(request_builder):
+            summary_request_payload = request_builder(summary_request)
+        else:
+            summary_request_payload = {"messages": deepcopy(summary_request)}
         summary_started = self._clock()
         try:
             summary_result = self._summarizer.summarize(summary_request)
         except Exception as error:
             elapsed_ms = int((self._clock() - summary_started) * 1000)
             raise SummaryCallError(
-                summary_request,
+                summary_request_payload,
                 type(error).__name__,
                 elapsed_ms,
             ) from error
@@ -331,6 +337,6 @@ class ContextBuilder:
             final_visible,
             new_summary,
             final_estimate,
-            tuple(summary_request),
+            summary_request_payload,
             summary_result,
         )

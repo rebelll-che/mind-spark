@@ -71,6 +71,7 @@ def test_stream_sends_minimal_approved_parameters_and_exposes_deltas() -> None:
     deltas = list(client.stream(messages, tools))
 
     request = completions.calls[0]
+    assert request == client.build_stream_request(messages, tools)
     assert request["model"] == "deepseek-flash"
     assert request["messages"] == messages
     assert request["tools"] == tools
@@ -138,6 +139,14 @@ def test_summary_call_has_no_tools_or_thinking() -> None:
     assert result.model is None
     assert result.usage is None
     request = completions.calls[0]
+    assert request == client.build_summary_request(
+        [
+            {"role": "system", "content": "摘要规则"},
+            {"role": "system", "content": "此前已有摘要：\n更早的摘要"},
+            {"role": "user", "content": "旧问题"},
+            {"role": "assistant", "content": "旧回答"},
+        ]
+    )
     assert request["stream"] is False
     assert request["max_tokens"] == 4096
     assert request["extra_body"] == {"thinking": {"type": "disabled"}}

@@ -8,6 +8,7 @@ from persona_atlas.agent.runner import (
     AgentRunError,
     AgentRunResult,
     TraceEvent,
+    TraceKind,
 )
 from persona_atlas.agent.turn import AgentTurn, AgentTurnError
 from persona_atlas.llm.client import SummaryResult
@@ -24,10 +25,16 @@ class FakeContextBuilder:
 class FailingSummaryBuilder:
     def build(self, history, current_user_message, summary=None):
         raise SummaryCallError(
-            (
-                {"role": "system", "content": "摘要规则"},
-                {"role": "user", "content": "旧问题"},
-            ),
+            {
+                "model": "deepseek-flash",
+                "messages": [
+                    {"role": "system", "content": "摘要规则"},
+                    {"role": "user", "content": "旧问题"},
+                ],
+                "max_tokens": 4096,
+                "stream": False,
+                "extra_body": {"thinking": {"type": "disabled"}},
+            },
             "RuntimeError",
             27,
         )
@@ -60,8 +67,16 @@ def plan_with_summary() -> ContextPlan:
         summary_update=ConversationSummary("此前摘要", 3),
         estimated_bytes=123,
         summary_request=(
-            {"role": "system", "content": "摘要规则"},
-            {"role": "user", "content": "旧问题"},
+            {
+                "model": "deepseek-flash",
+                "messages": [
+                    {"role": "system", "content": "摘要规则"},
+                    {"role": "user", "content": "旧问题"},
+                ],
+                "max_tokens": 4096,
+                "stream": False,
+                "extra_body": {"thinking": {"type": "disabled"}},
+            }
         ),
         summary_response=SummaryResult(
             content="此前摘要",
@@ -95,14 +110,16 @@ def test_turn_returns_only_new_api_messages_and_one_complete_trace() -> None:
     assert result.message_metadata == ({},)
     assert result.summary_update == plan.summary_update
     assert [event.kind for event in result.trace] == [
-        "summary_request",
-        "summary_response",
-        "context_ready",
-        "model_request",
+        TraceKind.MODEL_REQUEST,
+        TraceKind.MODEL_RESPONSE,
+        TraceKind.CONTEXT_COMPRESSED,
+        TraceKind.MODEL_REQUEST,
     ]
     assert [event.sequence for event in result.trace] == [0, 1, 2, 3]
     assert runner.calls[0][0] == plan.messages
     assert result.trace[1].payload["response_id"] == "summary-1"
+    assert result.trace[0].payload["purpose"] == "context_compression"
+    assert result.trace[2].payload == {"through_sequence": 3}
     assert result.trace[1].elapsed_ms == 18
 
 
@@ -115,10 +132,10 @@ def test_turn_error_keeps_summary_update_and_combined_trace() -> None:
     except AgentTurnError as error:
         assert error.summary_update == plan.summary_update
         assert [event.kind for event in error.trace] == [
-            "summary_request",
-            "summary_response",
-            "context_ready",
-            "error",
+            TraceKind.MODEL_REQUEST,
+            TraceKind.MODEL_RESPONSE,
+            TraceKind.CONTEXT_COMPRESSED,
+            TraceKind.ERROR,
         ]
     else:
         raise AssertionError("AgentTurnError was not raised")
@@ -131,11 +148,14 @@ def test_summary_failure_keeps_request_and_safe_error_in_trace() -> None:
         turn.execute([], {"role": "user", "content": "当前问题"})
     except AgentTurnError as error:
         assert [event.kind for event in error.trace] == [
-            "summary_request",
-            "summary_error",
+            TraceKind.MODEL_REQUEST,
+            TraceKind.ERROR,
         ]
-        assert error.trace[0].payload["messages"][-1]["content"] == "旧问题"
-        assert error.trace[1].payload == {"error_type": "RuntimeError"}
+        assert error.trace[0].payload["request"]["messages"][-1]["content"] == "旧问题"
+        assert error.trace[1].payload == {
+            "stage": "context_compression",
+            "error_type": "RuntimeError",
+        }
         assert error.trace[1].elapsed_ms == 27
     else:
         raise AssertionError("AgentTurnError was not raised")
