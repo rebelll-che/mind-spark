@@ -1,10 +1,10 @@
 # Persona Atlas v0.1.0 技术方案
 
-> 状态：In review
+> 状态：Approved
 >
-> 最近批准修订：`design.md`、`acceptance.md` 与本文件所在的 commit `6c986f56e4e9d6977adde331aa49cb2367650cd6`（用户于 2026-10-13 批准）
+> 批准修订：`design.md`、`acceptance.md` 与本文件所在的 commit `aebb10f1a2f1a158e47b9b1fa9f077efa8105971`（用户于 2026-10-15 批准）
 >
-> 当前审议：`CHG-0.1.0-004`，整理会话压缩恢复、证据卡片和开发者 Trace。Agent 循环、搜索方式、模型连接和语料方案不变。
+> 本轮批准调整：`CHG-0.1.0-004`，整理会话压缩恢复、证据卡片和开发者 Trace。Agent 循环、搜索方式、模型连接和语料方案不变。
 
 ## 1. 目标和最小工作方式
 
