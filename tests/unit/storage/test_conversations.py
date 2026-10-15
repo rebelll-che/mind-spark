@@ -1,5 +1,8 @@
 from pathlib import Path
 
+import pytest
+
+from persona_atlas.agent.context import ConversationSummary
 from persona_atlas.agent.final_response import EvidenceClaim, FinalResponse
 from persona_atlas.agent.runner import LegacyTraceEvent, TraceEvent, TraceKind
 from persona_atlas.paths import resolve_app_paths
@@ -138,6 +141,76 @@ def test_failed_run_keeps_user_message_and_trace_but_no_temporary_answer(
     assert store.load_trace(started.run_id)[0].payload == {
         "message": "network failed"
     }
+    store.close()
+
+
+def test_run_outcome_and_new_summary_are_saved_in_one_transaction(
+    tmp_path: Path,
+) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+    completed = store.start_run(conversation.id, "成功问题")
+
+    store.complete_run(
+        completed.run_id,
+        [{"role": "assistant", "content": '{"answer":"回答","evidence":[]}'}],
+        FinalResponse("回答", ()),
+        (),
+        summary_update=ConversationSummary("成功前形成的摘要", 4),
+    )
+
+    summary = store.load_summary(conversation.id)
+    assert summary is not None
+    assert (summary.content, summary.through_sequence) == (
+        "成功前形成的摘要",
+        4,
+    )
+
+    failed = store.start_run(conversation.id, "失败问题")
+    store.fail_run(
+        failed.run_id,
+        "failed",
+        "模型失败",
+        (),
+        summary_update=ConversationSummary("失败前形成的新摘要", 7),
+    )
+
+    summary = store.load_summary(conversation.id)
+    assert summary is not None
+    assert (summary.content, summary.through_sequence) == (
+        "失败前形成的新摘要",
+        7,
+    )
+    store.close()
+
+
+def test_complete_run_rolls_back_summary_answer_and_status_together(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+    started = store.start_run(conversation.id, "需要原子保存")
+
+    def fail_trace(*_args, **_kwargs):
+        raise OSError("trace unavailable")
+
+    monkeypatch.setattr(store, "_save_trace", fail_trace)
+
+    with pytest.raises(OSError, match="trace unavailable"):
+        store.complete_run(
+            started.run_id,
+            [{"role": "assistant", "content": '{"answer":"回答","evidence":[]}'}],
+            FinalResponse("回答", ()),
+            (),
+            summary_update=ConversationSummary("不能单独留下", 3),
+        )
+
+    assert store.get_run(started.run_id).status == "running"
+    assert [message.kind for message in store.load_messages(conversation.id)] == [
+        "user"
+    ]
+    assert store.load_summary(conversation.id) is None
     store.close()
 
 

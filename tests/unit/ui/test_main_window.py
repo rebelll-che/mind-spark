@@ -5,6 +5,7 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtCore import QSize
 from PySide6.QtWidgets import QLabel, QPushButton
 
+from persona_atlas.agent.context import ConversationSummary
 from persona_atlas.agent.final_response import FinalResponse
 from persona_atlas.agent.runner import TraceEvent
 from persona_atlas.agent.turn import AgentTurnResult
@@ -15,7 +16,7 @@ from persona_atlas.paths import resolve_app_paths
 from persona_atlas.storage.conversations import ConversationStore
 from persona_atlas.storage.database import initialize_user_database
 from persona_atlas.ui.main_window import MainWindow
-from persona_atlas.ui.messages import UserMessage
+from persona_atlas.ui.messages import ContextCompressedMessage, UserMessage
 from persona_atlas.ui.settings_dialog import SettingsDialog
 
 
@@ -231,6 +232,172 @@ class SuccessfulWorker(QObject):
 
     def cancel(self) -> None:
         pass
+
+
+class SummarySuccessfulWorker(SuccessfulWorker):
+    def run(self) -> None:
+        self.succeeded.emit(
+            AgentTurnResult(
+                response=FinalResponse("带摘要的回答", ()),
+                api_messages=(
+                    {
+                        "role": "assistant",
+                        "content": '{"answer":"带摘要的回答","evidence":[]}',
+                    },
+                ),
+                message_metadata=({},),
+                summary_update=ConversationSummary("新的会话摘要", 5),
+                trace=(
+                    TraceEvent(
+                        0,
+                        "context_compressed",
+                        1,
+                        {"through_sequence": 5},
+                    ),
+                ),
+            )
+        )
+        self.finished.emit()
+
+
+def test_success_path_does_not_save_summary_as_a_second_write(
+    tmp_path: Path,
+    qtbot,
+    monkeypatch,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    monkeypatch.setattr(
+        store,
+        "save_summary",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("summary must be part of complete_run")
+        ),
+    )
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=ReadyConnection(),
+        worker_factory=lambda *_args, **_kwargs: SummarySuccessfulWorker(),
+    )
+    qtbot.addWidget(window)
+    window.composer.setPlainText("触发摘要")
+
+    window.send_button.click()
+    qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
+
+    summary = store.load_summary(window.current_conversation_id)
+    assert summary is not None
+    assert summary.content == "新的会话摘要"
+
+
+class CloseCancellationWorker(SuccessfulWorker):
+    def __init__(self, entered: Event, released: Event) -> None:
+        super().__init__()
+        self.entered = entered
+        self.released = released
+
+    def run(self) -> None:
+        self.entered.set()
+        self.released.wait(5)
+        self.cancelled.emit(
+            (
+                TraceEvent(
+                    0,
+                    "error",
+                    8,
+                    {"stage": "model", "error_type": "cancelled"},
+                ),
+            ),
+            ConversationSummary("关闭前形成的摘要", 3),
+        )
+        self.finished.emit()
+
+    def cancel(self) -> None:
+        self.released.set()
+
+
+def test_normal_close_uses_the_worker_cancellation_result(
+    tmp_path: Path,
+    qtbot,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    entered = Event()
+    released = Event()
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=ReadyConnection(),
+        worker_factory=lambda *_args, **_kwargs: CloseCancellationWorker(
+            entered, released
+        ),
+    )
+    qtbot.addWidget(window)
+    window.show()
+    window.composer.setPlainText("关闭中的问题")
+    window.send_button.click()
+    qtbot.waitUntil(entered.is_set)
+    conversation_id = window.current_conversation_id
+
+    window.close()
+
+    reopened = ConversationStore(paths.user_db)
+    run = reopened.list_runs(conversation_id)[0]
+    assert run.status == "cancelled"
+    assert reopened.load_trace(run.id)[0].payload["error_type"] == "cancelled"
+    summary = reopened.load_summary(conversation_id)
+    assert summary is not None
+    assert summary.content == "关闭前形成的摘要"
+    reopened.close()
+
+
+def test_compression_marker_is_restored_once_across_retries(
+    tmp_path: Path,
+    qtbot,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    conversation = store.create_conversation()
+    first = store.start_run(conversation.id, "触发压缩的问题")
+    store.fail_run(
+        first.run_id,
+        "failed",
+        "第一次失败",
+        (
+            TraceEvent(
+                0,
+                "context_compressed",
+                2,
+                {"through_sequence": 3},
+            ),
+        ),
+        summary_update=ConversationSummary("已经保存的摘要", 3),
+    )
+    second = store.retry_run(first.run_id)
+    store.fail_run(second.run_id, "failed", "重试仍失败", ())
+
+    window = MainWindow(paths, store)
+    qtbot.addWidget(window)
+    window.reload_conversations(select_id=conversation.id)
+
+    layout_widgets = [
+        window.message_layout.itemAt(index).widget()
+        for index in range(window.message_layout.count())
+    ]
+    markers = [
+        widget
+        for widget in layout_widgets
+        if isinstance(widget, ContextCompressedMessage)
+    ]
+    users = [widget for widget in layout_widgets if isinstance(widget, UserMessage)]
+    assert len(markers) == 1
+    assert len(users) == 1
+    assert layout_widgets.index(markers[0]) < layout_widgets.index(users[0])
 
 
 class CancelledWorker(SuccessfulWorker):
@@ -637,7 +804,7 @@ def test_unsaved_model_failure_keeps_failure_card_and_trace(
     )
     trace_button.click()
     trace_dialog = window._dialogs[-1]
-    assert "error" in trace_dialog.viewer.toPlainText()
+    assert "error" in trace_dialog.step_list.item(0).text()
     trace_dialog.close()
 
 

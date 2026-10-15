@@ -8,7 +8,7 @@ from typing import Any, Mapping
 from html import escape
 import logging
 
-from PySide6.QtCore import QSize, QThread, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QSize, QThread, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -34,8 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from persona_atlas.paths import AppPaths, resolve_app_paths
-from persona_atlas.agent.context import ConversationSummary
-from persona_atlas.agent.runner import TraceEvent
+from persona_atlas.agent.runner import TraceEvent, TraceKind
 from persona_atlas.agent.turn import AgentTurnResult
 from persona_atlas.corpus.deployment import is_corpus_ready
 from persona_atlas.llm.configuration import ModelConnectionManager
@@ -45,6 +44,7 @@ from persona_atlas.ui.evidence import format_dates, format_location, format_peop
 from persona_atlas.ui.icons import load_application_icon
 from persona_atlas.ui.messages import (
     AssistantMessage,
+    ContextCompressedMessage,
     RunStateMessage,
     TraceDialog,
     UserMessage,
@@ -401,10 +401,22 @@ class MainWindow(QMainWindow):
         by_id = {message.id: message for message in messages}
         runs = self.store.list_runs(conversation_id)
         latest_attempt = {run.user_message_id: run.id for run in runs}
+        compressed_user_messages = {
+            run.user_message_id
+            for run in runs
+            if any(
+                event.kind == TraceKind.CONTEXT_COMPRESSED
+                for event in self.store.load_trace(run.id)
+            )
+        }
         for run in runs:
             if latest_attempt[run.user_message_id] != run.id:
                 continue
             user_message = by_id.get(run.user_message_id)
+            if run.user_message_id in compressed_user_messages:
+                self.message_layout.addWidget(
+                    ContextCompressedMessage(self.message_container)
+                )
             if user_message is not None and user_message.display_text is not None:
                 self.message_layout.addWidget(
                     UserMessage(user_message.display_text, self.message_container)
@@ -669,20 +681,6 @@ class MainWindow(QMainWindow):
         if self._temporary_answer is not None:
             self._temporary_answer.reset_text()
 
-    def _save_summary_update(self, summary: ConversationSummary | None) -> None:
-        if summary is None or self.active_conversation_id is None:
-            return
-        try:
-            self.store.save_summary(
-                self.active_conversation_id,
-                summary.content,
-                summary.through_sequence,
-            )
-        except Exception:
-            logging.getLogger("persona_atlas").exception(
-                "conversation summary could not be saved"
-            )
-
     @Slot(object)
     def _run_succeeded(self, result: AgentTurnResult) -> None:
         run_id = self.active_run_id
@@ -695,6 +693,7 @@ class MainWindow(QMainWindow):
                 result.response,
                 result.trace,
                 message_metadata=result.message_metadata,
+                summary_update=result.summary_update,
             )
         except Exception:
             logging.getLogger("persona_atlas").exception(
@@ -706,6 +705,7 @@ class MainWindow(QMainWindow):
                     "failed",
                     "回答已经生成，但无法保存到本地，可以重试。",
                     result.trace,
+                    summary_update=result.summary_update,
                 )
             except Exception:
                 logging.getLogger("persona_atlas").exception(
@@ -718,7 +718,6 @@ class MainWindow(QMainWindow):
                 )
             self._finish_run_ui("失败")
             return
-        self._save_summary_update(result.summary_update)
         self._finish_run_ui("已完成")
 
     @Slot(str, object, object)
@@ -727,7 +726,13 @@ class MainWindow(QMainWindow):
         if run_id is None:
             return
         try:
-            self.store.fail_run(run_id, "failed", message, trace)
+            self.store.fail_run(
+                run_id,
+                "failed",
+                message,
+                trace,
+                summary_update=summary_update,
+            )
         except Exception:
             logging.getLogger("persona_atlas").exception(
                 "failed run state could not be saved"
@@ -737,7 +742,6 @@ class MainWindow(QMainWindow):
                 message,
                 tuple(trace),
             )
-        self._save_summary_update(summary_update)
         self._finish_run_ui("失败")
 
     @Slot(object, object)
@@ -746,7 +750,13 @@ class MainWindow(QMainWindow):
         if run_id is None:
             return
         try:
-            self.store.fail_run(run_id, "cancelled", None, trace)
+            self.store.fail_run(
+                run_id,
+                "cancelled",
+                None,
+                trace,
+                summary_update=summary_update,
+            )
         except Exception:
             logging.getLogger("persona_atlas").exception(
                 "cancelled run state could not be saved"
@@ -756,7 +766,6 @@ class MainWindow(QMainWindow):
                 "本次回答已取消，可以重新发送问题。",
                 tuple(trace),
             )
-        self._save_summary_update(summary_update)
         self._finish_run_ui("已取消")
 
     def _finish_run_ui(self, status: str) -> None:
@@ -874,6 +883,7 @@ class MainWindow(QMainWindow):
                 self.run_status.setText("正在取消回答，请稍候再关闭。")
                 event.ignore()
                 return
+            QCoreApplication.processEvents()
         if self.active_run_id is not None:
             try:
                 self.store.fail_run(self.active_run_id, "cancelled", None, ())

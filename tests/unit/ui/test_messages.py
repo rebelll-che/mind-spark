@@ -1,5 +1,6 @@
 from persona_atlas.agent.runner import TraceEvent
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence
 
 from persona_atlas.ui.messages import AssistantMessage, RunStateMessage, TraceDialog
 
@@ -79,11 +80,16 @@ def test_trace_dialog_renders_ordered_events_for_developers(qtbot) -> None:
     )
     qtbot.addWidget(dialog)
 
-    text = dialog.viewer.toPlainText()
-    assert "1. model_request" in text
-    assert "2. tool_result" in text
-    assert "32 ms" in text
-    assert text.index("model_request") < text.index("tool_result")
+    assert dialog.step_list.count() == 2
+    assert dialog.step_list.item(0).text() == "1. model_request · 0 ms"
+    assert dialog.step_list.item(1).text() == "2. tool_result · 32 ms"
+    assert '"model": "deepseek-flash"' in dialog.viewer.toPlainText()
+    assert "异化劳动" not in dialog.viewer.toPlainText()
+
+    dialog.step_list.setCurrentRow(1)
+
+    assert '"query": "异化劳动"' in dialog.viewer.toPlainText()
+    assert "deepseek-flash" not in dialog.viewer.toPlainText()
 
 
 def test_trace_dialog_uses_the_shared_dialog_style(qtbot) -> None:
@@ -102,16 +108,16 @@ def test_message_text_is_always_shown_as_literal_plain_text(qtbot) -> None:
     assert message.answer_label.text() == "<b>这不是格式</b>"
 
 
-def test_trace_explains_when_provider_did_not_return_usage(qtbot) -> None:
+def test_trace_preserves_provider_null_usage(qtbot) -> None:
     dialog = TraceDialog(
         (TraceEvent(0, "model_response", 10, {"usage": None}),)
     )
     qtbot.addWidget(dialog)
 
-    assert "供应商未提供" in dialog.viewer.toPlainText()
+    assert '"usage": null' in dialog.viewer.toPlainText()
 
 
-def test_trace_explains_each_missing_cache_usage_field(qtbot) -> None:
+def test_trace_preserves_missing_cache_usage_fields_as_null(qtbot) -> None:
     dialog = TraceDialog(
         (
             TraceEvent(
@@ -130,7 +136,35 @@ def test_trace_explains_each_missing_cache_usage_field(qtbot) -> None:
     )
     qtbot.addWidget(dialog)
 
-    assert dialog.viewer.toPlainText().count("供应商未提供") == 2
+    assert dialog.viewer.toPlainText().count("null") == 2
+
+
+def test_trace_ctrl_f_finds_across_steps_and_moves_between_matches(qtbot) -> None:
+    dialog = TraceDialog(
+        (
+            TraceEvent(0, "model_request", 0, {"content": "第一步"}),
+            TraceEvent(1, "tool_result", 10, {"content": "寻找异化劳动"}),
+            TraceEvent(2, "model_response", 20, {"content": "解释异化"}),
+        )
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+
+    assert (
+        dialog.find_shortcut.key().matches(QKeySequence("Ctrl+F"))
+        == QKeySequence.SequenceMatch.ExactMatch
+    )
+    dialog.find_shortcut.activated.emit()
+    assert dialog.search_edit.isVisible()
+    dialog.search_edit.setText("异化")
+    dialog.find_next_button.click()
+    assert dialog.step_list.currentRow() == 1
+    assert dialog.viewer.textCursor().selectedText() == "异化"
+
+    dialog.find_next_button.click()
+    assert dialog.step_list.currentRow() == 2
+    dialog.find_previous_button.click()
+    assert dialog.step_list.currentRow() == 1
 
 
 def test_in_memory_trace_redacts_authentication_fields(qtbot) -> None:

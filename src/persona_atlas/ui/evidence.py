@@ -15,12 +15,6 @@ from PySide6.QtWidgets import (
 )
 
 
-_KIND_LABELS = {
-    "direct": "材料直接表达",
-    "synthesis": "综合多份材料",
-    "inference": "依据思想框架推演",
-}
-
 _DATE_LABELS = {
     "written": "写作",
     "first_published": "首次发表",
@@ -101,26 +95,38 @@ class EvidencePanel(QWidget):
             self.cards.hide()
             return
 
-        material_count = sum(len(claim.get("fragments") or ()) for claim in claims)
-        self.toggle_button = QPushButton(f"查看依据 · {material_count} 条", self)
+        material_count = sum(
+            1
+            for claim in claims
+            for fragment in claim.get("fragments") or ()
+            if isinstance(fragment, Mapping)
+        )
+        self._material_count = material_count
+        self.toggle_button = QPushButton(
+            f"› 查看依据 · {material_count} 条", self
+        )
         self.toggle_button.setObjectName("evidenceToggle")
         self.toggle_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.toggle_button.clicked.connect(self._toggle_cards)
         layout.addWidget(self.toggle_button, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.cards)
 
+        card_number = 0
         for claim in claims:
             claim_text = str(claim.get("claim_text") or "")
-            kind = _KIND_LABELS.get(str(claim.get("kind") or ""), "材料依据")
             for raw_fragment in claim.get("fragments") or ():
                 if not isinstance(raw_fragment, Mapping):
                     continue
+                card_number += 1
                 fragment = dict(raw_fragment)
                 card = QFrame(self.cards)
                 card.setObjectName("evidenceCard")
                 card_layout = QVBoxLayout(card)
                 card_layout.setSpacing(4)
-                heading = QLabel(f"{kind} · {fragment.get('title', '未命名材料')}", card)
+                heading = QLabel(
+                    f"{card_number}. {fragment.get('title', '未命名材料')}",
+                    card,
+                )
                 heading.setTextFormat(Qt.TextFormat.PlainText)
                 heading.setObjectName("evidenceHeading")
                 heading.setWordWrap(True)
@@ -166,7 +172,16 @@ class EvidencePanel(QWidget):
         self.cards.hide()
 
     def _toggle_cards(self) -> None:
-        self.cards.setVisible(self.cards.isHidden())
+        expanding = self.cards.isHidden()
+        self.cards.setVisible(expanding)
+        if self.toggle_button is not None:
+            self.toggle_button.setText(
+                (
+                    f"⌄ 收起依据 · {self._material_count} 条"
+                    if expanding
+                    else f"› 查看依据 · {self._material_count} 条"
+                )
+            )
 
     def _open_reader(self, fragment: dict[str, Any]) -> None:
         if self._on_open_reader is not None:

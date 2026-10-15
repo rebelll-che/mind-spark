@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 from uuid import uuid4
 
 from persona_atlas.agent.final_response import FinalResponse
@@ -18,6 +18,9 @@ from persona_atlas.agent.runner import (
     TraceRecord,
 )
 from persona_atlas.llm.settings import ModelSettings
+
+if TYPE_CHECKING:
+    from persona_atlas.agent.context import ConversationSummary
 
 
 def _now() -> str:
@@ -302,6 +305,31 @@ class ConversationStore:
                 ),
             )
 
+    def _save_summary(
+        self,
+        conversation_id: str,
+        content: str,
+        through_sequence: int,
+        timestamp: str,
+    ) -> None:
+        if not content.strip():
+            raise ValueError("conversation summary must not be empty")
+        self._connection.execute(
+            """
+            INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)
+            ON CONFLICT(conversation_id) DO UPDATE SET
+                content = excluded.content,
+                through_sequence = excluded.through_sequence,
+                created_at = excluded.created_at
+            """,
+            (
+                conversation_id,
+                content,
+                through_sequence,
+                timestamp,
+            ),
+        )
+
     def complete_run(
         self,
         run_id: str,
@@ -310,6 +338,7 @@ class ConversationStore:
         trace: Sequence[TraceEvent],
         *,
         message_metadata: Sequence[dict[str, Any]] | None = None,
+        summary_update: ConversationSummary | None = None,
     ) -> str:
         if not api_messages:
             raise ValueError("completed run must include a final assistant message")
@@ -376,6 +405,13 @@ class ConversationStore:
                             _json(snapshot),
                         ),
                     )
+            if summary_update is not None:
+                self._save_summary(
+                    conversation_id,
+                    summary_update.content,
+                    summary_update.through_sequence,
+                    timestamp,
+                )
             self._save_trace(run_id, trace)
             self._connection.execute(
                 """
@@ -397,18 +433,27 @@ class ConversationStore:
         status: str,
         error: str | None,
         trace: Sequence[TraceEvent],
+        *,
+        summary_update: ConversationSummary | None = None,
     ) -> None:
         if status not in {"failed", "cancelled"}:
             raise ValueError("failed run status must be failed or cancelled")
         timestamp = _now()
         with self._connection:
             row = self._connection.execute(
-                "SELECT status FROM runs WHERE id = ?", (run_id,)
+                "SELECT conversation_id, status FROM runs WHERE id = ?", (run_id,)
             ).fetchone()
             if row is None:
                 raise KeyError("run does not exist")
             if row["status"] != "running":
                 raise ValueError("run is not active")
+            if summary_update is not None:
+                self._save_summary(
+                    row["conversation_id"],
+                    summary_update.content,
+                    summary_update.through_sequence,
+                    timestamp,
+                )
             self._save_trace(run_id, trace)
             self._connection.execute(
                 """
@@ -584,19 +629,13 @@ class ConversationStore:
         content: str,
         through_sequence: int,
     ) -> None:
-        if not content.strip():
-            raise ValueError("conversation summary must not be empty")
         timestamp = _now()
         with self._connection:
-            self._connection.execute(
-                """
-                INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)
-                ON CONFLICT(conversation_id) DO UPDATE SET
-                    content = excluded.content,
-                    through_sequence = excluded.through_sequence,
-                    created_at = excluded.created_at
-                """,
-                (conversation_id, content, through_sequence, timestamp),
+            self._save_summary(
+                conversation_id,
+                content,
+                through_sequence,
+                timestamp,
             )
 
     def load_summary(self, conversation_id: str) -> StoredSummary | None:

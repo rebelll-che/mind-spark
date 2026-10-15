@@ -8,18 +8,22 @@ from copy import deepcopy
 from typing import Any
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListWidget,
     QPushButton,
+    QSplitter,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from persona_atlas.agent.runner import TraceEvent
+from persona_atlas.agent.runner import TraceRecord
 from persona_atlas.storage.conversations import redact_authentication
 from persona_atlas.ui.evidence import EvidencePanel
 
@@ -34,6 +38,22 @@ class UserMessage(QFrame):
         label.setWordWrap(True)
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(label)
+
+
+class ContextCompressedMessage(QFrame):
+    """A quiet, restorable marker placed where context was compressed."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("contextCompressedMessage")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 4, 0, 4)
+        layout.addStretch(1)
+        label = QLabel("上下文已压缩", self)
+        label.setObjectName("subtleLabel")
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(label)
+        layout.addStretch(1)
 
 
 class AssistantMessage(QFrame):
@@ -140,7 +160,7 @@ class TraceDialog(QDialog):
 
     def __init__(
         self,
-        events: Sequence[TraceEvent],
+        events: Sequence[TraceRecord],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -152,24 +172,106 @@ class TraceDialog(QDialog):
         notice.setObjectName("subtleLabel")
         notice.setWordWrap(True)
         layout.addWidget(notice)
+
+        self.search_bar = QWidget(self)
+        search_layout = QHBoxLayout(self.search_bar)
+        search_layout.setContentsMargins(0, 0, 0, 0)
+        self.search_edit = QLineEdit(self.search_bar)
+        self.search_edit.setObjectName("traceSearch")
+        self.search_edit.setPlaceholderText("查找当前运行过程")
+        self.find_previous_button = QPushButton("上一个", self.search_bar)
+        self.find_next_button = QPushButton("下一个", self.search_bar)
+        search_layout.addWidget(self.search_edit, 1)
+        search_layout.addWidget(self.find_previous_button)
+        search_layout.addWidget(self.find_next_button)
+        self.search_bar.hide()
+        layout.addWidget(self.search_bar)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.step_list = QListWidget(splitter)
+        self.step_list.setObjectName("traceStepList")
+        self.step_list.setMinimumWidth(250)
         self.viewer = QTextEdit(self)
         self.viewer.setObjectName("traceViewer")
         self.viewer.setReadOnly(True)
-        rendered: list[str] = []
+        splitter.addWidget(self.step_list)
+        splitter.addWidget(self.viewer)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        layout.addWidget(splitter, 1)
+
+        self._payloads: list[str] = []
         for position, event in enumerate(events, start=1):
             payload = deepcopy(redact_authentication(event.payload))
-            if "usage" in payload and payload["usage"] is None:
-                payload["usage"] = "供应商未提供"
-            elif isinstance(payload.get("usage"), dict):
-                for field in (
-                    "prompt_cache_hit_tokens",
-                    "prompt_cache_miss_tokens",
-                ):
-                    if payload["usage"].get(field) is None:
-                        payload["usage"][field] = "供应商未提供"
-            rendered.append(
-                f"{position}. {event.kind} · {event.elapsed_ms} ms\n"
-                + json.dumps(payload, ensure_ascii=False, indent=2)
+            self.step_list.addItem(
+                f"{position}. {event.kind} · {event.elapsed_ms} ms"
             )
-        self.viewer.setPlainText("\n\n".join(rendered) or "本次运行没有可显示的事件。")
-        layout.addWidget(self.viewer)
+            self._payloads.append(
+                json.dumps(payload, ensure_ascii=False, indent=2)
+            )
+
+        self.step_list.currentRowChanged.connect(self._show_event)
+        self.find_next_button.clicked.connect(lambda: self._find(True))
+        self.find_previous_button.clicked.connect(lambda: self._find(False))
+        self.search_edit.returnPressed.connect(lambda: self._find(True))
+        self.find_shortcut = QShortcut(QKeySequence.StandardKey.Find, self)
+        self.find_shortcut.activated.connect(self._show_search)
+        if self._payloads:
+            self.step_list.setCurrentRow(0)
+        else:
+            self.viewer.setPlainText("本次运行没有可显示的事件。")
+
+    def _show_event(self, row: int) -> None:
+        if 0 <= row < len(self._payloads):
+            self.viewer.setPlainText(self._payloads[row])
+
+    def _show_search(self) -> None:
+        self.search_bar.show()
+        self.search_edit.setFocus()
+        self.search_edit.selectAll()
+
+    def _find(self, forward: bool) -> None:
+        term = self.search_edit.text()
+        if not term or not self._payloads:
+            return
+        needle = term.casefold()
+        matches: list[tuple[int, int]] = []
+        for row, payload in enumerate(self._payloads):
+            haystack = payload.casefold()
+            start = 0
+            while True:
+                position = haystack.find(needle, start)
+                if position < 0:
+                    break
+                matches.append((row, position))
+                start = position + max(1, len(needle))
+        if not matches:
+            return
+
+        current_row = max(0, self.step_list.currentRow())
+        cursor = self.viewer.textCursor()
+        if forward:
+            boundary = cursor.selectionEnd()
+            candidates = [
+                match
+                for match in matches
+                if match[0] > current_row
+                or (match[0] == current_row and match[1] >= boundary)
+            ]
+            row, position = candidates[0] if candidates else matches[0]
+        else:
+            boundary = cursor.selectionStart()
+            candidates = [
+                match
+                for match in matches
+                if match[0] < current_row
+                or (match[0] == current_row and match[1] < boundary)
+            ]
+            row, position = candidates[-1] if candidates else matches[-1]
+
+        self.step_list.setCurrentRow(row)
+        cursor = self.viewer.textCursor()
+        cursor.setPosition(position)
+        cursor.setPosition(position + len(term), QTextCursor.MoveMode.KeepAnchor)
+        self.viewer.setTextCursor(cursor)
+        self.viewer.ensureCursorVisible()

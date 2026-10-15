@@ -36,22 +36,31 @@ def test_evidence_expands_below_answer_without_showing_internal_id(qtbot) -> Non
     qtbot.addWidget(panel)
 
     assert panel.cards.isHidden()
+    assert panel.toggle_button.text() == "› 查看依据 · 1 条"
     panel.toggle_button.click()
 
     assert not panel.cards.isHidden()
+    assert panel.toggle_button.text() == "⌄ 收起依据 · 1 条"
     visible_text = " ".join(
         widget.text()
         for widget in panel.findChildren(QWidget)
         if hasattr(widget, "text") and callable(widget.text)
     )
     assert "1844年经济学哲学手稿" in visible_text
-    assert "材料直接表达" in visible_text
+    assert "1. 1844年经济学哲学手稿" in visible_text
+    assert "材料直接表达" not in visible_text
+    assert "综合多份材料" not in visible_text
+    assert "依据思想框架推演" not in visible_text
     assert "1844" in visible_text
     assert "完整" in visible_text
     assert "frag_1234567890abcdef" not in visible_text
 
     panel.reader_buttons[0].click()
     assert opened[0]["title"] == "1844年经济学哲学手稿"
+
+    panel.toggle_button.click()
+    assert panel.cards.isHidden()
+    assert panel.toggle_button.text() == "› 查看依据 · 1 条"
 
 
 def test_empty_evidence_has_no_entry(qtbot) -> None:
