@@ -76,11 +76,15 @@ tests/
 
 `originals` 用来检查转换是否正确，不参与搜索。`works` 中的 Markdown 是正式知识源。`index.db` 只是为了快速搜索，损坏后可以从 Markdown 重建。`user.db` 保存本地会话数据；API Key 不进入这些文件，而是由 Windows 凭据管理器保存。首版依赖 Windows 用户账户对本地目录的访问控制，不另做应用级加密。
 
-Windows 上不能直接把进程环境变量 `LOCALAPPDATA` 当作这个目录的唯一依据。受沙箱约束的启动环境可以把该变量改成自己的临时目录，程序若照常使用，就会静默建立另一套会话、语料和日志。程序改用 Windows 提供的 `SHGetKnownFolderPath`，并明确要求不采用软件包或沙箱重定向，取得当前用户真实的本地应用数据目录，再使用其中唯一的 `PersonaAtlas/`。测试可以继续显式传入临时目录，不影响正式运行路径。
+Windows 上不能直接把进程环境变量 `LOCALAPPDATA` 当作这个目录的唯一依据。受沙箱约束的启动环境可以把该变量改成自己的临时目录，程序若照常使用，就会静默建立另一套会话、语料和日志。程序改用 Windows 提供的 `SHGetKnownFolderPath` 和 `KF_FLAG_NO_PACKAGE_REDIRECTION`，取得当前用户未按软件包重定向的 LocalAppData 已知目录；它通常是 `C:\Users\<用户名>\AppData\Local`。程序只使用其中唯一的 `PersonaAtlas/`。测试可以继续显式传入临时目录，不影响正式运行路径。
 
-若当前启动环境没有权限写入这一个目录，应用必须在建立或修改数据库前停止，并明确提示当前启动方式无法访问统一数据目录。程序不得退回被改写的环境变量、程序目录或新的临时目录。用户从文件资源管理器启动，以及 Codex 通过 Windows 桌面控制启动时，都应读写同一个目录；从限制写入权限的终端沙箱直接启动不属于可用启动方式，它只能明确失败，不能表现为一套空白应用。
+取得正确的路径不代表当前进程一定能安全写入。正式桌面程序和 `persona-atlas-corpus prepare` 在首次写入前还要完成两项检查：当前进程不能带有 Windows 软件包身份，因为这种进程仍可能把 AppData 新文件写入软件包私有位置；当前进程还必须能够建立并写入统一目录。任一检查失败都停止，不得退回被改写的环境变量、程序目录或新的临时目录。`convert` 命令只写用户明确指定的输出文件，不经过这项应用数据目录检查。
 
-这项修正只增加一个 Windows 路径解析函数和一条启动失败分支，不增加设置项、数据位置标记、数据库表或迁移服务。应用日志记录本次解析出的数据根目录，便于以后定位启动环境问题。
+桌面启动顺序固定为：先创建 `QApplication`；随后在异常处理内解析统一目录、检查进程身份并尝试建立目录和日志；只有这些步骤成功后才初始化或修改数据库。路径、身份、权限或日志初始化失败时，直接显示一个不依赖日志文件的错误框，说明当前启动方式不能访问统一数据；不能要求用户查看没有成功写出的 `app.log`。
+
+用户从文件资源管理器启动，以及 Codex 通过 Windows 桌面控制启动时，都应通过上述检查并读写同一个目录。从限制写入权限的终端沙箱直接启动不属于可用启动方式，它只能明确失败，不能表现为一套空白应用。以后若把 Persona Atlas 本身制作为带软件包身份的应用，需要先单独设计并验证关闭 AppData 写入虚拟化的安装方案，本版本不提前加入该机制。
+
+这项修正只增加两个很小的 Windows 判断函数和一条启动失败分支：一个取得真实 LocalAppData 路径，一个判断当前进程是否带软件包身份。不增加设置项、数据位置标记、数据库表或迁移服务。应用日志记录本次解析出的数据根目录，便于以后定位启动环境问题，但日志中的路径文字不单独作为“同一物理数据”的证明。
 
 PySide6 主线程负责界面和 `user.db` 的短时间读写。模型请求和材料搜索在一个后台工作线程运行，避免窗口卡住。线程之间不共享同一个 SQLite 连接：界面使用自己的 `user.db` 连接，后台线程只读 `index.db`；后台运行结束后把结果交回主线程统一保存。首版同一时间只运行一条回答，因此不需要任务队列、分布式锁或复杂并发控制。
 
@@ -399,7 +403,7 @@ Trace 保存第一手信息。请求记录必须包含实际发送的模型、�
 7. 最终 JSON 和证据阅读：正文能够流式显示，依据关系能够生成证据卡片，内部编号不进入用户界面。
 8. 完成批准界面、统一顶层窗口样式、Windows 标题栏颜色、应用图标、错误恢复、取消和 PyInstaller 发布包，再执行完整验收。
 
-`CHG-0.1.0-004` 的 Trace 类型、原始内容保存、共同提交和压缩提示恢复已经实现。本轮只先用测试固定证据卡片的新信息层级、文字选择行为和 Trace 阅读区，再完成这两处界面修改、组合回归与发布包检查。若实现需要新增数据表、模型调用、工具或改变 Agent 循环，说明已经超出本方案，必须先返回技术审议。
+`CHG-0.1.0-004` 的会话恢复、Trace、证据卡片和自动换行已经实现。本轮只先用测试固定 Windows 路径解析、软件包身份拒绝、无写权限时的启动错误和 `prepare` 命令失败，再完成最小代码修改、完整回归、重新打包与跨启动检查。若实现需要改变数据位置、增加数据库结构、自动迁移服务或新的用户设置，说明已经超出本方案，必须先返回技术审议。
 
 普通提交只记录所属版本和实际变化；若实现中需要改变这里的技术路线，先更新本文件、独立复核并由用户批准，不能在代码里静默改方案。
 
@@ -413,7 +417,7 @@ Trace 保存第一手信息。请求记录必须包含实际发送的模型、�
 
 ## 15. 接口依据
 
-本方案只依赖下面几项供应商公开行为：
+本方案依赖下面几项公开接口行为：
 
 - [DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)：流式字段、`finish_reason`、工具调用、JSON 输出和 token 统计；
 - [DeepSeek V4 Agent 接入说明](https://api-docs.deepseek.com/quick_start/agent_integrations/oh_my_pi/)：思考模式下不要发送 `tool_choice`，并保留工具轮的 `reasoning_content` 和非 `null` 的 `content`；`content` 允许是空字符串；
@@ -421,5 +425,7 @@ Trace 保存第一手信息。请求记录必须包含实际发送的模型、�
 - [DeepSeek Tool Calls](https://api-docs.deepseek.com/guides/tool_calls/)：模型返回工具名和 JSON 参数，程序必须验证后再执行；
 - [DeepSeek Context Caching](https://api-docs.deepseek.com/guides/kv_cache/)：缓存自动启用，只对相同前缀生效；
 - [DeepSeek Models & Pricing](https://api-docs.deepseek.com/quick_start/pricing/)：`deepseek-flash` 当前上下文、思考强度与工具能力。
+- [Microsoft KNOWN_FOLDER_FLAG](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/ne-shlobj_core-known_folder_flag)：`KF_FLAG_NO_PACKAGE_REDIRECTION` 返回未按软件包身份改写的已知目录路径；
+- [Microsoft：打包桌面应用怎样运行](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes)：AppData 新文件仍可能发生写入虚拟化，因此只取得路径还不够，带软件包身份的进程不能直接用于本版本的数据写入。
 
 外部接口以后发生变化时，以重新核对和真实集成测试为准，不能只因为 SDK 调用没有报错就认为行为仍符合本方案。
