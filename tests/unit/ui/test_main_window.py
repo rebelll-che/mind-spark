@@ -13,10 +13,15 @@ from persona_atlas.llm.configuration import ModelConnectionManager
 from persona_atlas.llm.credentials import ApiKeyStore
 from persona_atlas.llm.settings import ModelSettings
 from persona_atlas.paths import resolve_app_paths
+from persona_atlas.storage import conversations
 from persona_atlas.storage.conversations import ConversationStore
 from persona_atlas.storage.database import initialize_user_database
 from persona_atlas.ui.main_window import MainWindow
-from persona_atlas.ui.messages import ContextCompressedMessage, UserMessage
+from persona_atlas.ui.messages import (
+    AssistantMessage,
+    ContextCompressedMessage,
+    UserMessage,
+)
 from persona_atlas.ui.settings_dialog import SettingsDialog
 
 
@@ -825,6 +830,46 @@ def test_send_runs_in_worker_and_saves_completed_answer(tmp_path: Path, qtbot) -
         button.text() == "查看运行过程"
         for button in window.findChildren(QPushButton)
     )
+
+
+def test_completed_answer_duration_is_restored_from_saved_run(
+    tmp_path: Path,
+    qtbot,
+    monkeypatch,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    conversation = store.create_conversation()
+    timestamps = iter(
+        (
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01T00:00:12.500000+00:00",
+        )
+    )
+    monkeypatch.setattr(conversations, "_now", lambda: next(timestamps))
+    started = store.start_run(conversation.id, "计时问题")
+    store.complete_run(
+        started.run_id,
+        [{"role": "assistant", "content": '{"answer":"回答","evidence":[]}'}],
+        FinalResponse("回答", ()),
+        (),
+    )
+
+    window = MainWindow(paths, store)
+    qtbot.addWidget(window)
+    window.show()
+    window.reload_conversations(select_id=conversation.id)
+    qtbot.wait(20)
+
+    answers = [
+        message
+        for message in window.findChildren(AssistantMessage)
+        if message.isVisible()
+    ]
+    assert len(answers) == 1
+    assert answers[0].duration_label is not None
+    assert answers[0].duration_label.text() == "用时 13 秒"
 
 
 def test_cancelled_turn_keeps_question_but_no_temporary_answer(tmp_path: Path, qtbot) -> None:

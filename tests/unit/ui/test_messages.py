@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from persona_atlas.agent.runner import TraceEvent
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QKeySequence, QPaintEvent
@@ -34,6 +36,32 @@ def test_assistant_message_shows_answer_and_folded_evidence_without_ids(qtbot) -
     assert message.evidence_panel.cards.isHidden()
     assert "frag_1234567890abcdef" not in message.visible_text()
     assert message.trace_button.text() == "查看运行过程"
+
+
+@pytest.mark.parametrize(
+    ("duration_seconds", "expected"),
+    [
+        (12.4, "用时 12 秒"),
+        (12.5, "用时 13 秒"),
+    ],
+)
+def test_assistant_message_rounds_duration_half_up_to_whole_seconds(
+    qtbot,
+    duration_seconds,
+    expected,
+) -> None:
+    message = AssistantMessage("回答", duration_seconds=duration_seconds)
+    qtbot.addWidget(message)
+
+    assert message.duration_label is not None
+    assert message.duration_label.text() == expected
+
+
+def test_temporary_assistant_message_does_not_show_duration(qtbot) -> None:
+    message = AssistantMessage("生成中", temporary=True)
+    qtbot.addWidget(message)
+
+    assert message.duration_label is None
 
 
 def test_run_state_message_explains_retry_and_trace(qtbot) -> None:
@@ -78,14 +106,20 @@ def test_trace_dialog_renders_ordered_events_for_developers(qtbot) -> None:
     dialog = TraceDialog(
         (
             TraceEvent(0, "model_request", 0, {"model": "deepseek-flash"}),
-            TraceEvent(1, "tool_result", 32, {"query": "异化劳动"}),
+            TraceEvent(
+                1,
+                "tool_result",
+                32,
+                {"query": "异化劳动"},
+                duration_seconds=1.26,
+            ),
         )
     )
     qtbot.addWidget(dialog)
 
     assert dialog.step_list.count() == 2
-    assert dialog.step_list.item(0).text() == "1. model_request · 0 ms"
-    assert dialog.step_list.item(1).text() == "2. tool_result · 32 ms"
+    assert dialog.step_list.item(0).text() == "1. model_request"
+    assert dialog.step_list.item(1).text() == "2. tool_result · 1.3 秒"
     assert '"model": "deepseek-flash"' in dialog.viewer.toPlainText()
     assert "异化劳动" not in dialog.viewer.toPlainText()
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Any
@@ -167,6 +168,7 @@ class AssistantMessage(QFrame):
         on_open_reader: Callable[[dict[str, Any]], object] | None = None,
         on_open_trace: Callable[[], object] | None = None,
         temporary: bool = False,
+        duration_seconds: float | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -181,6 +183,13 @@ class AssistantMessage(QFrame):
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         layout.addWidget(self.answer_label)
+        self.duration_label: QLabel | None = None
+        if not temporary and duration_seconds is not None:
+            rounded_seconds = math.floor(max(0.0, duration_seconds) + 0.5)
+            self.duration_label = QLabel(f"用时 {rounded_seconds} 秒", self)
+            self.duration_label.setObjectName("subtleLabel")
+            self.duration_label.setTextFormat(Qt.TextFormat.PlainText)
+            layout.addWidget(self.duration_label)
         self.evidence_panel = EvidencePanel(
             evidence,
             on_open_reader=on_open_reader,
@@ -303,9 +312,10 @@ class TraceDialog(QDialog):
         self._payloads: list[str] = []
         for position, event in enumerate(events, start=1):
             payload = deepcopy(redact_authentication(event.payload))
-            self.step_list.addItem(
-                f"{position}. {event.kind} · {event.elapsed_ms} ms"
-            )
+            label = f"{position}. {event.kind}"
+            if event.duration_seconds is not None:
+                label += f" · {event.duration_seconds:.1f} 秒"
+            self.step_list.addItem(label)
             self._payloads.append(
                 json.dumps(payload, ensure_ascii=False, indent=2)
             )

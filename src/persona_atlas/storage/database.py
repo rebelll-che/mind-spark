@@ -125,10 +125,17 @@ def _create_schema_v3(connection: sqlite3.Connection) -> None:
     )
 
 
+def _create_schema_v4(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        "ALTER TABLE trace_events ADD COLUMN duration_seconds REAL"
+    )
+
+
 _MIGRATIONS: tuple[Migration, ...] = (
     _create_schema_v1,
     _create_schema_v2,
     _create_schema_v3,
+    _create_schema_v4,
 )
 CURRENT_SCHEMA_VERSION = len(_MIGRATIONS)
 

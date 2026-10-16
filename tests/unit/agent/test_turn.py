@@ -175,6 +175,9 @@ def test_turn_returns_only_new_api_messages_and_one_complete_trace() -> None:
     assert result.trace[0].payload["purpose"] == "context_compression"
     assert result.trace[2].payload == {"through_sequence": 3}
     assert result.trace[1].elapsed_ms == 18
+    assert result.trace[1].duration_seconds == pytest.approx(0.018)
+    assert result.trace[0].duration_seconds is None
+    assert result.trace[2].duration_seconds is None
 
 
 def test_turn_error_keeps_summary_update_and_combined_trace() -> None:
@@ -216,6 +219,7 @@ def test_summary_failure_keeps_request_and_safe_error_in_trace() -> None:
             "details": {"error_type": "RuntimeError"},
         }
         assert error.trace[1].elapsed_ms == 27
+        assert error.trace[1].duration_seconds == pytest.approx(0.027)
     else:
         raise AssertionError("AgentTurnError was not raised")
 
@@ -245,6 +249,8 @@ def test_invalid_summary_response_keeps_complete_response_before_error() -> None
         "error_type": "InvalidSummaryResponse",
     }
     assert error.trace[1].elapsed_ms == 31
+    assert error.trace[1].duration_seconds == pytest.approx(0.031)
+    assert error.trace[2].duration_seconds is None
 
 
 def test_context_failures_keep_distinct_error_categories() -> None:

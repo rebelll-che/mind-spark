@@ -107,6 +107,7 @@ class TraceEvent:
     kind: TraceKind
     elapsed_ms: int
     payload: dict[str, Any]
+    duration_seconds: float | None = None
 
     def __post_init__(self) -> None:
         try:
@@ -124,6 +125,7 @@ class LegacyTraceEvent:
     kind: str
     elapsed_ms: int
     payload: dict[str, Any]
+    duration_seconds: float | None = None
 
 
 TraceRecord = TraceEvent | LegacyTraceEvent
@@ -300,13 +302,20 @@ class AgentRunner:
         if callable(cancel):
             cancel()
 
-    def _record(self, kind: TraceKind, payload: dict[str, Any]) -> None:
+    def _record(
+        self,
+        kind: TraceKind,
+        payload: dict[str, Any],
+        *,
+        duration_seconds: float | None = None,
+    ) -> None:
         self._trace.append(
             TraceEvent(
                 sequence=len(self._trace),
                 kind=kind,
                 elapsed_ms=int((self._clock() - self._started) * 1000),
                 payload=deepcopy(payload),
+                duration_seconds=duration_seconds,
             )
         )
 
@@ -318,6 +327,7 @@ class AgentRunner:
         code: AgentErrorCode,
         details: Mapping[str, Any] | None = None,
         cancelled: bool = False,
+        duration_seconds: float | None = None,
     ) -> AgentRunError:
         safe_details = _redact(dict(details or {}), self._redact_values)
         self._record(
@@ -328,6 +338,7 @@ class AgentRunner:
                 "message": message,
                 "details": safe_details,
             },
+            duration_seconds=duration_seconds,
         )
         return AgentRunError(
             message,
@@ -375,6 +386,8 @@ class AgentRunner:
         model: str | None = None
         usage: TokenUsage | None = None
         generation_announced = False
+        response_observed = False
+        response_started = self._clock()
 
         def complete_response() -> _CompleteModelResponse:
             return _CompleteModelResponse(
@@ -411,10 +424,12 @@ class AgentRunner:
                     "completed": completed,
                     "error_type": error_type,
                 },
+                duration_seconds=self._clock() - response_started,
             )
 
         try:
             for delta in self._client.stream(messages, tools):
+                response_observed = True
                 self._check_limits()
                 if delta.response_id is not None:
                     response_id = delta.response_id
@@ -473,13 +488,20 @@ class AgentRunner:
             }
             if self._trace and self._trace[-1].kind == TraceKind.ERROR:
                 error_payload = self._trace.pop().payload
-            response = complete_response()
-            record_response(
-                response,
-                completed=False,
-                error_type=error.code.value,
-            )
-            self._record(TraceKind.ERROR, error_payload)
+            if response_observed:
+                response = complete_response()
+                record_response(
+                    response,
+                    completed=False,
+                    error_type=error.code.value,
+                )
+                self._record(TraceKind.ERROR, error_payload)
+            else:
+                self._record(
+                    TraceKind.ERROR,
+                    error_payload,
+                    duration_seconds=self._clock() - response_started,
+                )
             raise AgentRunError(
                 str(error),
                 self._trace,
@@ -488,12 +510,13 @@ class AgentRunner:
                 cancelled=error.cancelled,
             ) from error
         except Exception as error:
-            response = complete_response()
-            record_response(
-                response,
-                completed=False,
-                error_type=type(error).__name__,
-            )
+            if response_observed:
+                response = complete_response()
+                record_response(
+                    response,
+                    completed=False,
+                    error_type=type(error).__name__,
+                )
             if self._cancelled.is_set() or self._is_cancelled():
                 raise self._fail(
                     "Agent run was cancelled",
@@ -501,12 +524,22 @@ class AgentRunner:
                     code=AgentErrorCode.UNEXPECTED_ERROR,
                     details={"error_type": "CancelledError"},
                     cancelled=True,
+                    duration_seconds=(
+                        None
+                        if response_observed
+                        else self._clock() - response_started
+                    ),
                 ) from error
             raise self._fail(
                 "model request failed",
                 stage="model_request",
                 code=AgentErrorCode.PROVIDER_ERROR,
                 details=self._provider_details(error),
+                duration_seconds=(
+                    None
+                    if response_observed
+                    else self._clock() - response_started
+                ),
             ) from error
 
         response = complete_response()
@@ -629,6 +662,7 @@ class AgentRunner:
                 working_messages.append(assistant_message)
                 message_metadata.append({})
                 for call, query in queries:
+                    tool_started = self._clock()
                     try:
                         search_result = self._search.search(query)
                     except SearchQueryError as error:
@@ -640,6 +674,7 @@ class AgentRunner:
                                 "error_type": type(error).__name__,
                                 "message": str(error),
                             },
+                            duration_seconds=self._clock() - tool_started,
                         ) from error
                     except RetrievalError as error:
                         raise self._fail(
@@ -650,6 +685,7 @@ class AgentRunner:
                                 "error_type": type(error).__name__,
                                 "message": str(error),
                             },
+                            duration_seconds=self._clock() - tool_started,
                         ) from error
                     except Exception as error:
                         raise self._fail(
@@ -660,6 +696,7 @@ class AgentRunner:
                                 "error_type": type(error).__name__,
                                 "message": str(error),
                             },
+                            duration_seconds=self._clock() - tool_started,
                         ) from error
                     for fragment in search_result.fragments:
                         available[fragment.fragment_id] = fragment
@@ -673,6 +710,7 @@ class AgentRunner:
                             "arguments": {"query": query},
                             "result": tool_payload,
                         },
+                        duration_seconds=self._clock() - tool_started,
                     )
                     working_messages.append(
                         {

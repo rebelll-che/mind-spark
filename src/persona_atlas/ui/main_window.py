@@ -478,6 +478,7 @@ class MainWindow(QMainWindow):
                                 if self.developer_mode
                                 else None
                             ),
+                            duration_seconds=run.duration_seconds,
                             parent=self.message_container,
                         )
                     )

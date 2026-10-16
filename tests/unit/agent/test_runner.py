@@ -78,6 +78,14 @@ class FakeSearch:
         return self.responses.pop(0)
 
 
+class ManualClock:
+    def __init__(self) -> None:
+        self.value = 0.0
+
+    def __call__(self) -> float:
+        return self.value
+
+
 def final_delta(answer: str, evidence: list[dict[str, object]]) -> ModelDelta:
     content = json.dumps(
         {"answer": answer, "evidence": evidence}, ensure_ascii=False
@@ -336,6 +344,51 @@ def test_multiple_tool_calls_execute_in_order_and_return_one_tool_message_each()
     assert len([event for event in result.trace if event.kind == "tool_result"]) == 2
 
 
+def test_trace_records_each_model_and_tool_duration_instead_of_cumulative_time() -> None:
+    clock = ManualClock()
+    material = fragment()
+
+    class TimedClient(FakeClient):
+        def __init__(self) -> None:
+            super().__init__(
+                [
+                    tool_response(),
+                    [final_delta("回答", [])],
+                ]
+            )
+            self.durations = iter((1.24, 2.56))
+
+        def stream(self, messages, tools):
+            clock.value += next(self.durations)
+            return super().stream(messages, tools)
+
+    class TimedSearch(FakeSearch):
+        def search(self, query: str) -> SearchResponse:
+            clock.value += 0.36
+            return super().search(query)
+
+    result = AgentRunner(
+        TimedClient(),
+        TimedSearch([SearchResponse("异化劳动", (material,))]),
+        clock=clock,
+    ).run([{"role": "user", "content": "问题"}])
+
+    responses = [
+        event for event in result.trace if event.kind == TraceKind.MODEL_RESPONSE
+    ]
+    tool = next(
+        event for event in result.trace if event.kind == TraceKind.TOOL_RESULT
+    )
+    requests = [
+        event for event in result.trace if event.kind == TraceKind.MODEL_REQUEST
+    ]
+    assert [event.duration_seconds for event in responses] == pytest.approx(
+        [1.24, 2.56]
+    )
+    assert tool.duration_seconds == pytest.approx(0.36)
+    assert all(event.duration_seconds is None for event in requests)
+
+
 def test_invalid_second_tool_call_prevents_every_tool_from_running() -> None:
     calls = (
         ToolCallDelta(
@@ -494,6 +547,7 @@ def test_cancel_just_before_worker_starts_is_not_lost() -> None:
 
 
 def test_provider_exception_preserves_structured_details_and_redacts_secret() -> None:
+    clock = ManualClock()
     class ProviderFailure(RuntimeError):
         status_code = 401
         request_id = "request-123"
@@ -507,6 +561,7 @@ def test_provider_exception_preserves_structured_details_and_redacts_secret() ->
 
     class FailingClient:
         def stream(self, messages, tools):
+            clock.value += 0.6
             raise ProviderFailure("Authorization: Bearer secret-value")
 
     with pytest.raises(AgentRunError) as caught:
@@ -514,6 +569,7 @@ def test_provider_exception_preserves_structured_details_and_redacts_secret() ->
             FailingClient(),
             FakeSearch([]),
             redact_values=("secret-value",),
+            clock=clock,
         ).run(
             [{"role": "user", "content": "问题"}]
         )
@@ -529,10 +585,39 @@ def test_provider_exception_preserves_structured_details_and_redacts_secret() ->
     assert "secret-value" not in str(caught.value.trace)
     assert [event.kind for event in caught.value.trace] == [
         "model_request",
-        "model_response",
         "error",
     ]
+    assert caught.value.trace[-1].duration_seconds == pytest.approx(0.6)
+
+
+def test_interrupted_partial_model_response_owns_duration_once() -> None:
+    clock = ManualClock()
+
+    class PartialFailureClient:
+        def stream(self, messages, tools):
+            yield ModelDelta(
+                response_id="partial",
+                model="deepseek-flash",
+                content='{"answer":"未完成',
+            )
+            clock.value += 0.8
+            raise RuntimeError("stream interrupted")
+
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(
+            PartialFailureClient(),
+            FakeSearch([]),
+            clock=clock,
+        ).run([{"role": "user", "content": "问题"}])
+
+    assert [event.kind for event in caught.value.trace] == [
+        TraceKind.MODEL_REQUEST,
+        TraceKind.MODEL_RESPONSE,
+        TraceKind.ERROR,
+    ]
     assert caught.value.trace[1].payload["completed"] is False
+    assert caught.value.trace[1].duration_seconds == pytest.approx(0.8)
+    assert caught.value.trace[-1].duration_seconds is None
     assert caught.value.trace[-1].payload["code"] == "provider_error"
     assert caught.value.trace[-1].payload["details"] == caught.value.details
 
@@ -563,18 +648,26 @@ def test_invalid_final_json_clears_temporary_streamed_answer() -> None:
 
 
 def test_search_failure_records_tool_stage_without_raw_exception_text() -> None:
+    clock = ManualClock()
+
     class FailingSearch:
         def search(self, query: str):
+            clock.value += 0.75
             raise RetrievalError("index could not be read")
 
     with pytest.raises(AgentRunError, match="corpus search failed") as caught:
-        AgentRunner(FakeClient([tool_response()]), FailingSearch()).run(
+        AgentRunner(
+            FakeClient([tool_response()]),
+            FailingSearch(),
+            clock=clock,
+        ).run(
             [{"role": "user", "content": "问题"}]
         )
 
     assert caught.value.code == AgentErrorCode.MATERIAL_ERROR
     assert caught.value.trace[-1].payload["code"] == "material_error"
     assert caught.value.trace[-1].payload["stage"] == "tool_execution"
+    assert caught.value.trace[-1].duration_seconds == pytest.approx(0.75)
 
 
 @pytest.mark.parametrize(

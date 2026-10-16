@@ -102,6 +102,14 @@ class StoredRun:
     failure_code: str | None = None
     failure_details: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def duration_seconds(self) -> float | None:
+        if self.status != "completed" or self.completed_at is None:
+            return None
+        started = datetime.fromisoformat(self.started_at)
+        completed = datetime.fromisoformat(self.completed_at)
+        return max(0.0, (completed - started).total_seconds())
+
 
 @dataclass(frozen=True, slots=True)
 class StoredEvidenceFragment:
@@ -297,13 +305,19 @@ class ConversationStore:
     def _save_trace(self, run_id: str, trace: Sequence[TraceEvent]) -> None:
         for event in trace:
             self._connection.execute(
-                "INSERT INTO trace_events VALUES (?, ?, ?, ?, ?)",
+                """
+                INSERT INTO trace_events (
+                    run_id, sequence, kind, elapsed_ms, payload_json,
+                    duration_seconds
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
                 (
                     run_id,
                     event.sequence,
                     event.kind,
                     event.elapsed_ms,
                     _json(redact_authentication(event.payload)),
+                    event.duration_seconds,
                 ),
             )
 
@@ -628,7 +642,12 @@ class ConversationStore:
             ).fetchall()
             for row in running:
                 self._connection.execute(
-                    "INSERT INTO trace_events VALUES (?, ?, ?, ?, ?)",
+                    """
+                    INSERT INTO trace_events (
+                        run_id, sequence, kind, elapsed_ms, payload_json,
+                        duration_seconds
+                    ) VALUES (?, ?, ?, ?, ?, NULL)
+                    """,
                     (
                         row["id"],
                         row["next_sequence"],
@@ -663,6 +682,7 @@ class ConversationStore:
                         kind=row["kind"],
                         elapsed_ms=row["elapsed_ms"],
                         payload=json.loads(row["payload_json"]),
+                        duration_seconds=row["duration_seconds"],
                     )
                 )
             else:
@@ -672,6 +692,7 @@ class ConversationStore:
                         kind=kind,
                         elapsed_ms=row["elapsed_ms"],
                         payload=json.loads(row["payload_json"]),
+                        duration_seconds=row["duration_seconds"],
                     )
                 )
         return tuple(result)

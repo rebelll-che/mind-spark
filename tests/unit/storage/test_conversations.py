@@ -9,6 +9,7 @@ from persona_atlas.paths import resolve_app_paths
 from persona_atlas.llm.settings import ModelSettings
 from persona_atlas.retrieval.search import CorpusFragment
 from persona_atlas.storage.conversations import ConversationStore
+from persona_atlas.storage import conversations
 from persona_atlas.storage.database import initialize_user_database
 
 
@@ -85,7 +86,13 @@ def test_successful_run_preserves_api_messages_evidence_and_trace(
     )
     trace = (
         TraceEvent(0, "model_request", 0, {"messages": [{"role": "user"}]}),
-        TraceEvent(1, "model_response", 12, {"content": "完整响应"}),
+        TraceEvent(
+            1,
+            "model_response",
+            12,
+            {"content": "完整响应"},
+            duration_seconds=1.25,
+        ),
     )
 
     final_message_id = store.complete_run(
@@ -116,8 +123,35 @@ def test_successful_run_preserves_api_messages_evidence_and_trace(
         "model_request",
         "model_response",
     ]
+    assert saved_trace[0].duration_seconds is None
+    assert saved_trace[1].duration_seconds == 1.25
     assert store.get_run(started.run_id).status == "completed"
     assert store.get_run(started.run_id).final_message_id == final_message_id
+    store.close()
+
+
+def test_completed_run_exposes_total_duration_from_saved_timestamps(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+    timestamps = iter(
+        (
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01T00:00:12.500000+00:00",
+        )
+    )
+    monkeypatch.setattr(conversations, "_now", lambda: next(timestamps))
+    started = store.start_run(conversation.id, "计时问题")
+    store.complete_run(
+        started.run_id,
+        [{"role": "assistant", "content": '{"answer":"回答","evidence":[]}'}],
+        FinalResponse("回答", ()),
+        (),
+    )
+
+    assert store.get_run(started.run_id).duration_seconds == 12.5
     store.close()
 
 
@@ -486,7 +520,11 @@ def test_legacy_trace_kind_remains_readable(tmp_path: Path) -> None:
     conversation = store.create_conversation()
     started = store.start_run(conversation.id, "旧运行")
     store._connection.execute(
-        "INSERT INTO trace_events VALUES (?, ?, ?, ?, ?)",
+        """
+        INSERT INTO trace_events (
+            run_id, sequence, kind, elapsed_ms, payload_json
+        ) VALUES (?, ?, ?, ?, ?)
+        """,
         (started.run_id, 0, "final_validation", 4, '{"passed":true}'),
     )
     store._connection.commit()
@@ -496,4 +534,5 @@ def test_legacy_trace_kind_remains_readable(tmp_path: Path) -> None:
     assert isinstance(event, LegacyTraceEvent)
     assert event.kind == "final_validation"
     assert event.payload == {"passed": True}
+    assert event.duration_seconds is None
     store.close()

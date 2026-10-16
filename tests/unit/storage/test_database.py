@@ -37,6 +37,48 @@ def test_initialize_user_database_creates_current_schema(tmp_path: Path) -> None
         "trace_events",
         "conversation_summaries",
     } <= tables
+    with closing(sqlite3.connect(paths.user_db)) as connection:
+        trace_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(trace_events)")
+        }
+    assert "duration_seconds" in trace_columns
+
+
+def test_v3_upgrade_adds_optional_trace_duration_and_preserves_old_trace(
+    tmp_path: Path,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    paths.root.mkdir(parents=True)
+    with closing(sqlite3.connect(paths.user_db)) as connection:
+        database._create_schema_v1(connection)
+        database._create_schema_v2(connection)
+        database._create_schema_v3(connection)
+        connection.execute("PRAGMA user_version = 3")
+        connection.execute(
+            "INSERT INTO conversations VALUES (?, ?, ?, ?)",
+            ("conv-old", "旧对话", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"),
+        )
+        connection.execute(
+            "INSERT INTO runs (id, conversation_id, user_message_id, status, started_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("run-old", "conv-old", "msg-old", "failed", "2026-01-01T00:00:00+00:00"),
+        )
+        connection.execute(
+            "INSERT INTO trace_events VALUES (?, ?, ?, ?, ?)",
+            ("run-old", 0, "error", 25, '{"message":"旧记录"}'),
+        )
+        connection.commit()
+
+    database.initialize_user_database(paths)
+
+    assert read_schema_version(paths.user_db) == database.CURRENT_SCHEMA_VERSION
+    assert len(list(paths.backups.glob("user-*.db"))) == 1
+    with closing(sqlite3.connect(paths.user_db)) as connection:
+        row = connection.execute(
+            "SELECT payload_json, duration_seconds FROM trace_events WHERE run_id = ?",
+            ("run-old",),
+        ).fetchone()
+    assert row == ('{"message":"旧记录"}', None)
 
 
 def test_upgrade_backs_up_existing_database_and_preserves_data(

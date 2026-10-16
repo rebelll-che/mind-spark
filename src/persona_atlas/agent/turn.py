@@ -65,8 +65,17 @@ def _append_event(
     kind: TraceKind,
     payload: dict[str, Any],
     elapsed_ms: int = 0,
+    duration_seconds: float | None = None,
 ) -> None:
-    events.append(TraceEvent(len(events), kind, elapsed_ms, payload))
+    events.append(
+        TraceEvent(
+            len(events),
+            kind,
+            elapsed_ms,
+            payload,
+            duration_seconds=duration_seconds,
+        )
+    )
 
 
 class AgentTurn:
@@ -123,6 +132,7 @@ class AgentTurn:
                         "error_type": error.error_type,
                     },
                     error.response.elapsed_ms,
+                    error.response.elapsed_ms / 1000,
                 )
             _append_event(
                 trace,
@@ -134,6 +144,7 @@ class AgentTurn:
                     "details": error.details,
                 },
                 error.elapsed_ms,
+                error.elapsed_ms / 1000 if error.response is None else None,
             )
             raise AgentTurnError(
                 str(error),
@@ -244,6 +255,7 @@ class AgentTurn:
                     "error_type": None,
                 },
                 plan.summary_response.elapsed_ms,
+                plan.summary_response.elapsed_ms / 1000,
             )
             _append_event(
                 trace,
@@ -258,7 +270,13 @@ class AgentTurn:
             )
         except AgentRunError as error:
             for event in error.trace:
-                _append_event(trace, event.kind, event.payload, event.elapsed_ms)
+                _append_event(
+                    trace,
+                    event.kind,
+                    event.payload,
+                    event.elapsed_ms,
+                    event.duration_seconds,
+                )
             raise AgentTurnError(
                 str(error),
                 trace,
@@ -269,7 +287,13 @@ class AgentTurn:
             ) from error
 
         for event in result.trace:
-            _append_event(trace, event.kind, event.payload, event.elapsed_ms)
+            _append_event(
+                trace,
+                event.kind,
+                event.payload,
+                event.elapsed_ms,
+                event.duration_seconds,
+            )
         new_messages = result.messages[len(plan.messages) :]
         new_metadata = result.message_metadata[len(plan.messages) :]
         return AgentTurnResult(
