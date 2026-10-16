@@ -1,10 +1,10 @@
 # Persona Atlas v0.1.0 验收标准
 
-> 状态：In review
+> 状态：Approved
 >
-> 基于批准修订：统一 Windows 数据目录验收标准 commit `2b8a058`（用户于 2026-10-16 批准）；其余内容沿用 Trace 自动换行验收标准 commit `e2914fc` 与返工方案 commit `68a23369d9f703dbb2e0181f3c311e6cb76b1f6e`
+> 批准修订：`d056d39`（用户于 2026-10-16 批准）
 >
-> 对应技术方案：`implementation.md` In review（`CHG-0.1.0-005` Agent 循环与失败判断简化）
+> 对应技术方案：`implementation.md` Approved（`CHG-0.1.0-005` Agent 循环与失败判断简化）
 
 ## 1. 验收目的
 
