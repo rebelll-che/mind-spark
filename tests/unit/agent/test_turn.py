@@ -1,5 +1,6 @@
 from persona_atlas.agent.context import (
     ContextPlan,
+    ContextTooLongError,
     ConversationSummary,
     SummaryCallError,
 )
@@ -13,6 +14,7 @@ from persona_atlas.agent.runner import (
 )
 from persona_atlas.agent.turn import AgentTurn, AgentTurnError
 from persona_atlas.llm.client import SummaryResult
+from persona_atlas.retrieval.search import RetrievalError
 
 
 class FakeContextBuilder:
@@ -21,6 +23,14 @@ class FakeContextBuilder:
 
     def build(self, history, current_user_message, summary=None):
         return self.plan
+
+
+class RaisingContextBuilder:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def build(self, history, current_user_message, summary=None):
+        raise self.error
 
 
 class FailingSummaryBuilder:
@@ -179,3 +189,22 @@ def test_summary_failure_keeps_request_and_safe_error_in_trace() -> None:
         assert error.trace[1].elapsed_ms == 27
     else:
         raise AssertionError("AgentTurnError was not raised")
+
+
+def test_context_failures_keep_distinct_error_categories() -> None:
+    cases = [
+        (ContextTooLongError("context too long"), AgentErrorCode.CONTEXT_ERROR),
+        (RetrievalError("index unavailable"), AgentErrorCode.MATERIAL_ERROR),
+        (RuntimeError("unexpected bug"), AgentErrorCode.UNEXPECTED_ERROR),
+    ]
+
+    for failure, expected in cases:
+        turn = AgentTurn(RaisingContextBuilder(failure), FakeRunner())
+        try:
+            turn.execute([], {"role": "user", "content": "问题"})
+        except AgentTurnError as error:
+            assert error.code == expected
+            assert error.details["message"] == str(failure)
+            assert error.trace[-1].payload["code"] == expected.value
+        else:
+            raise AssertionError("AgentTurnError was not raised")

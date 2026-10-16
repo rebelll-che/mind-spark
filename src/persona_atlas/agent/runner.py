@@ -19,7 +19,12 @@ from persona_atlas.agent.final_response import (
     parse_final_response,
 )
 from persona_atlas.llm.client import ModelDelta, TokenUsage, ToolCallDelta
-from persona_atlas.retrieval.search import CorpusFragment, SearchResponse
+from persona_atlas.retrieval.search import (
+    CorpusFragment,
+    RetrievalError,
+    SearchQueryError,
+    SearchResponse,
+)
 
 
 SYSTEM_PROMPT = """你正在 Persona Atlas 中与用户对话，当前人物是卡尔·马克思。
@@ -584,7 +589,7 @@ class AgentRunner:
                 try:
                     for call in response.tool_calls:
                         query = self._query(call)
-                        if call.id in call_ids:
+                        if call.id in call_ids or call.id in internal_identifiers:
                             raise ValueError("tool call identifiers must be unique")
                         call_ids.add(str(call.id))
                         queries.append((call, query))
@@ -617,12 +622,35 @@ class AgentRunner:
                 for call, query in queries:
                     try:
                         search_result = self._search.search(query)
-                    except Exception as error:
+                    except SearchQueryError as error:
+                        raise self._fail(
+                            "search query cannot be executed",
+                            stage="tool_execution",
+                            code=AgentErrorCode.INVALID_MODEL_RESPONSE,
+                            details={
+                                "error_type": type(error).__name__,
+                                "message": str(error),
+                            },
+                        ) from error
+                    except RetrievalError as error:
                         raise self._fail(
                             "corpus search failed",
                             stage="tool_execution",
                             code=AgentErrorCode.MATERIAL_ERROR,
-                            details={"error_type": type(error).__name__},
+                            details={
+                                "error_type": type(error).__name__,
+                                "message": str(error),
+                            },
+                        ) from error
+                    except Exception as error:
+                        raise self._fail(
+                            "unexpected search failure",
+                            stage="tool_execution",
+                            code=AgentErrorCode.UNEXPECTED_ERROR,
+                            details={
+                                "error_type": type(error).__name__,
+                                "message": str(error),
+                            },
                         ) from error
                     for fragment in search_result.fragments:
                         available[fragment.fragment_id] = fragment

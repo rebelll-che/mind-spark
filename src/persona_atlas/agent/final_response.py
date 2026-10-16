@@ -72,7 +72,7 @@ def _parse_claim(
         raise FinalResponseError("claim_text must be non-empty text")
     if claim_text not in answer:
         raise FinalResponseError("claim_text must occur verbatim in answer")
-    if kind not in _EVIDENCE_KINDS:
+    if not isinstance(kind, str) or kind not in _EVIDENCE_KINDS:
         raise FinalResponseError("evidence type is invalid")
     if (
         not isinstance(fragment_ids, list)

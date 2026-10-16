@@ -714,16 +714,35 @@ class MainWindow(QMainWindow):
                 message_metadata=result.message_metadata,
                 summary_update=result.summary_update,
             )
-        except Exception:
+        except Exception as error:
             logging.getLogger("persona_atlas").exception(
                 "completed answer could not be saved"
+            )
+            details = {
+                "error_type": type(error).__name__,
+                "message": "completed answer could not be saved",
+                "cause": str(error),
+            }
+            failure_trace = (
+                *result.trace,
+                TraceEvent(
+                    len(result.trace),
+                    "error",
+                    0,
+                    {
+                        "stage": "result_persistence",
+                        "code": "unexpected_error",
+                        "message": "completed answer could not be saved",
+                        "details": details,
+                    },
+                ),
             )
             try:
                 self.store.fail_run(
                     run_id,
                     "failed",
                     "回答已经生成，但无法保存到本地，可以重试。",
-                    result.trace,
+                    failure_trace,
                     summary_update=result.summary_update,
                 )
             except Exception:
@@ -733,8 +752,10 @@ class MainWindow(QMainWindow):
                 self._ephemeral_failures[run_id] = _EphemeralFailure(
                     "failed",
                     "回答已经生成，但无法保存到本地，可以重试。",
-                    tuple(result.trace),
+                    tuple(failure_trace),
                     result.summary_update,
+                    "unexpected_error",
+                    details,
                 )
             self._finish_run_ui("失败")
             return

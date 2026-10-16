@@ -89,6 +89,27 @@ def test_parse_final_response_rejects_invalid_or_invisible_material() -> None:
             parse_final_response(raw, visible)
 
 
+@pytest.mark.parametrize("invalid_kind", [[], {}, 1, None])
+def test_non_text_evidence_type_is_a_final_response_error(invalid_kind) -> None:
+    identifier = "frag_1234567890abcdef"
+    visible = {identifier: fragment(identifier, "材料")}
+    raw = json.dumps(
+        {
+            "answer": "判断",
+            "evidence": [
+                {
+                    "claim_text": "判断",
+                    "type": invalid_kind,
+                    "fragment_ids": [identifier],
+                }
+            ],
+        }
+    )
+
+    with pytest.raises(FinalResponseError, match="type"):
+        parse_final_response(raw, visible)
+
+
 def test_parse_final_response_rejects_claim_not_in_answer_and_internal_ids() -> None:
     identifier = "frag_1234567890abcdef"
     visible = {identifier: fragment(identifier, "材料")}

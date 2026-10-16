@@ -19,8 +19,16 @@ from persona_atlas.storage.conversations import StoredMessage
 
 
 class FakeSummarizer:
-    def __init__(self, result: str = "较早对话的摘要") -> None:
+    def __init__(
+        self,
+        result: str = "较早对话的摘要",
+        *,
+        finish_reason: str = "stop",
+        tool_calls: tuple[dict[str, object], ...] = (),
+    ) -> None:
         self.result = result
+        self.finish_reason = finish_reason
+        self.tool_calls = tool_calls
         self.calls: list[tuple[str | None, list[dict[str, object]]]] = []
 
     def summarize(
@@ -37,6 +45,8 @@ class FakeSummarizer:
             model="deepseek-flash",
             usage=None,
             elapsed_ms=12,
+            finish_reason=self.finish_reason,
+            tool_calls=self.tool_calls,
         )
 
 
@@ -366,6 +376,41 @@ def test_existing_summary_is_replaced_and_never_becomes_material() -> None:
 
     with pytest.raises(ContextTooLongError, match="internal identifier"):
         builder.build(history, {"role": "user", "content": "继续"}, old)
+
+
+def test_truncated_summary_is_rejected_before_history_position_advances() -> None:
+    summarizer = FakeSummarizer("被截断但非空的摘要", finish_reason="length")
+    builder = ContextBuilder(
+        Path("unused.db"),
+        summarizer,
+        context_window=600,
+        max_output_tokens=50,
+        system_prompt="固定规则",
+        tools=(),
+    )
+    history = [
+        stored(0, "user", {"role": "user", "content": "第一问" * 25}),
+        stored(
+            1,
+            "assistant_final",
+            {"role": "assistant", "content": "第一答" * 25},
+        ),
+        stored(2, "user", {"role": "user", "content": "最近一问"}),
+        stored(
+            3,
+            "assistant_final",
+            {"role": "assistant", "content": "最近一答"},
+        ),
+    ]
+
+    with pytest.raises(SummaryCallError) as caught:
+        builder.build(history, {"role": "user", "content": "当前问题"})
+
+    assert caught.value.details == {
+        "source": "model_response",
+        "finish_reason": "length",
+        "tool_calls": [],
+    }
 
 
 def test_context_fails_without_dropping_history_when_it_cannot_fit() -> None:

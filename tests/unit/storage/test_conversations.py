@@ -462,11 +462,21 @@ def test_interrupted_running_rows_are_recovered_as_retryable_failures(
     run = reopened.get_run(started.run_id)
     assert run.status == "failed"
     assert "中断" in run.error
+    assert run.failure_code == "unexpected_error"
+    assert run.failure_details == {
+        "error_type": "ProcessInterrupted",
+        "message": "previous process ended before completion",
+    }
     trace = reopened.load_trace(started.run_id)
     assert trace[-1].kind == TraceKind.ERROR
     assert trace[-1].payload == {
         "stage": "process_interrupted",
+        "code": "unexpected_error",
         "message": "previous process ended before completion",
+        "details": {
+            "error_type": "ProcessInterrupted",
+            "message": "previous process ended before completion",
+        },
     }
     reopened.close()
 

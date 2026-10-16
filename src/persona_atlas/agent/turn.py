@@ -6,7 +6,11 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Protocol
 
-from persona_atlas.agent.context import ConversationSummary, SummaryCallError
+from persona_atlas.agent.context import (
+    ContextTooLongError,
+    ConversationSummary,
+    SummaryCallError,
+)
 from persona_atlas.agent.final_response import FinalResponse
 from persona_atlas.agent.runner import (
     AgentErrorCode,
@@ -16,6 +20,7 @@ from persona_atlas.agent.runner import (
     TraceKind,
 )
 from persona_atlas.storage.conversations import StoredMessage
+from persona_atlas.retrieval.search import RetrievalError
 
 
 class ContextPreparer(Protocol):
@@ -115,7 +120,7 @@ class AgentTurn:
                 code=AgentErrorCode.PROVIDER_ERROR,
                 details=error.details,
             ) from error
-        except Exception as error:
+        except ContextTooLongError as error:
             _append_event(
                 trace,
                 TraceKind.ERROR,
@@ -123,7 +128,10 @@ class AgentTurn:
                     "stage": "context_preparation",
                     "code": AgentErrorCode.CONTEXT_ERROR.value,
                     "message": "context preparation failed",
-                    "details": {"error_type": type(error).__name__},
+                    "details": {
+                        "error_type": type(error).__name__,
+                        "message": str(error),
+                    },
                 },
             )
             raise AgentTurnError(
@@ -131,7 +139,54 @@ class AgentTurn:
                 trace,
                 None,
                 code=AgentErrorCode.CONTEXT_ERROR,
-                details={"error_type": type(error).__name__},
+                details={
+                    "error_type": type(error).__name__,
+                    "message": str(error),
+                },
+            ) from error
+        except RetrievalError as error:
+            details = {
+                "error_type": type(error).__name__,
+                "message": str(error),
+            }
+            _append_event(
+                trace,
+                TraceKind.ERROR,
+                {
+                    "stage": "context_preparation",
+                    "code": AgentErrorCode.MATERIAL_ERROR.value,
+                    "message": "material context could not be prepared",
+                    "details": details,
+                },
+            )
+            raise AgentTurnError(
+                "material context could not be prepared",
+                trace,
+                None,
+                code=AgentErrorCode.MATERIAL_ERROR,
+                details=details,
+            ) from error
+        except Exception as error:
+            details = {
+                "error_type": type(error).__name__,
+                "message": str(error),
+            }
+            _append_event(
+                trace,
+                TraceKind.ERROR,
+                {
+                    "stage": "context_preparation",
+                    "code": AgentErrorCode.UNEXPECTED_ERROR.value,
+                    "message": "unexpected context preparation failure",
+                    "details": details,
+                },
+            )
+            raise AgentTurnError(
+                "unexpected context preparation failure",
+                trace,
+                None,
+                code=AgentErrorCode.UNEXPECTED_ERROR,
+                details=details,
             ) from error
 
         if (

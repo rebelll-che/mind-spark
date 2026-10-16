@@ -918,6 +918,43 @@ def test_unsaved_completed_answer_stays_visible_as_retryable_failure(
     )
 
 
+def test_completed_answer_save_failure_persists_structured_error(
+    tmp_path: Path,
+    qtbot,
+    monkeypatch,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+
+    def fail_complete(*_args, **_kwargs):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(store, "complete_run", fail_complete)
+    window = MainWindow(
+        paths,
+        store,
+        connection_manager=ReadyConnection(),
+        worker_factory=lambda *_args, **_kwargs: SuccessfulWorker(),
+    )
+    qtbot.addWidget(window)
+    window.composer.setPlainText("保存失败需要结构化记录")
+
+    window.send_button.click()
+    qtbot.waitUntil(lambda: window.active_run_id is None)
+    qtbot.waitUntil(window.send_button.isEnabled)
+
+    run = store.list_runs(window.current_conversation_id)[0]
+    assert run.status == "failed"
+    assert run.failure_code == "unexpected_error"
+    assert run.failure_details == {
+        "error_type": "OSError",
+        "message": "completed answer could not be saved",
+        "cause": "disk unavailable",
+    }
+    assert store.load_trace(run.id)[-1].payload["stage"] == "result_persistence"
+
+
 def test_unsaved_model_failure_keeps_failure_card_and_trace(
     tmp_path: Path,
     qtbot,

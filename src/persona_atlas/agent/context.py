@@ -333,6 +333,17 @@ class ContextBuilder:
                 elapsed_ms,
                 provider_error_details(error, self._redact_values),
             ) from error
+        if summary_result.finish_reason != "stop" or summary_result.tool_calls:
+            raise SummaryCallError(
+                summary_request_payload,
+                "InvalidSummaryResponse",
+                summary_result.elapsed_ms,
+                {
+                    "source": "model_response",
+                    "finish_reason": summary_result.finish_reason,
+                    "tool_calls": list(summary_result.tool_calls),
+                },
+            )
         new_summary_text = summary_result.content.strip()
         if not new_summary_text:
             raise ContextTooLongError("conversation summary was empty")

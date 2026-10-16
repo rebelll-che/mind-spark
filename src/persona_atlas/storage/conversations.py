@@ -596,6 +596,25 @@ class ConversationStore:
         """Turn rows left running by an earlier process into retryable failures."""
 
         timestamp = _now()
+        user_message = "应用上次运行时中断，可以重试。"
+        details = {
+            "error_type": "ProcessInterrupted",
+            "message": "previous process ended before completion",
+        }
+        trace_payload = {
+            "stage": "process_interrupted",
+            "code": "unexpected_error",
+            "message": details["message"],
+            "details": details,
+        }
+        stored_error = _json(
+            {
+                "format": "agent_error_v1",
+                "message": user_message,
+                "code": "unexpected_error",
+                "details": details,
+            }
+        )
         with self._connection:
             running = self._connection.execute(
                 """
@@ -615,24 +634,17 @@ class ConversationStore:
                         row["next_sequence"],
                         TraceKind.ERROR.value,
                         0,
-                        _json(
-                            {
-                                "stage": "process_interrupted",
-                                "message": "previous process ended before completion",
-                            }
-                        ),
+                        _json(trace_payload),
                     ),
                 )
-            self._connection.execute(
-                """
-                UPDATE runs
-                SET status = 'failed',
-                    error = '应用上次运行时中断，可以重试。',
-                    completed_at = ?
-                WHERE status = 'running'
-                """,
-                (timestamp,),
-            )
+                self._connection.execute(
+                    """
+                    UPDATE runs
+                    SET status = 'failed', error = ?, completed_at = ?
+                    WHERE id = ?
+                    """,
+                    (stored_error, timestamp, row["id"]),
+                )
         return len(running)
 
     def load_trace(self, run_id: str) -> tuple[TraceRecord, ...]:
