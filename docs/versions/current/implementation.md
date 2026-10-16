@@ -64,7 +64,7 @@ tests/
 运行数据放在当前 Windows 用户的本地应用数据目录，因为安装目录可能只读，也可能在升级时被替换：
 
 ```text
-%LOCALAPPDATA%/PersonaAtlas/
+Windows 当前用户的 LocalAppData 已知目录/PersonaAtlas/
 ├─ user.db                         # 会话、回答、依据关系、设置和 Trace
 ├─ backups/                        # 最近一次 user.db 升级前的备份
 ├─ corpus/
