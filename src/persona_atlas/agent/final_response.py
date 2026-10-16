@@ -57,7 +57,6 @@ def _decode(raw: str) -> dict[str, Any]:
 def _parse_claim(
     value: Any,
     *,
-    answer: str,
     visible_fragments: Mapping[str, CorpusFragment],
 ) -> EvidenceClaim:
     if not isinstance(value, dict):
@@ -70,8 +69,6 @@ def _parse_claim(
     fragment_ids = value["fragment_ids"]
     if not isinstance(claim_text, str) or not claim_text.strip():
         raise FinalResponseError("claim_text must be non-empty text")
-    if claim_text not in answer:
-        raise FinalResponseError("claim_text must occur verbatim in answer")
     if not isinstance(kind, str) or kind not in _EVIDENCE_KINDS:
         raise FinalResponseError("evidence type is invalid")
     if (
@@ -120,7 +117,6 @@ def parse_final_response(
     claims = tuple(
         _parse_claim(
             item,
-            answer=answer,
             visible_fragments=visible_fragments,
         )
         for item in evidence

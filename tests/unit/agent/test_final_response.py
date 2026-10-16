@@ -110,26 +110,34 @@ def test_non_text_evidence_type_is_a_final_response_error(invalid_kind) -> None:
         parse_final_response(raw, visible)
 
 
-def test_parse_final_response_rejects_claim_not_in_answer_and_internal_ids() -> None:
+def test_parse_final_response_accepts_claim_text_not_in_answer() -> None:
+    identifier = "frag_1234567890abcdef"
+    visible = {identifier: fragment(identifier, "材料")}
+    response = parse_final_response(
+        json.dumps(
+            {
+                "answer": "回答正文",
+                "evidence": [
+                    {
+                        "claim_text": "另一个判断",
+                        "type": "direct",
+                        "fragment_ids": [identifier],
+                    }
+                ],
+            }
+        ),
+        visible,
+    )
+
+    assert response.answer == "回答正文"
+    assert response.evidence[0].claim_text == "另一个判断"
+    assert response.evidence[0].fragments == (visible[identifier],)
+
+
+def test_parse_final_response_rejects_internal_ids() -> None:
     identifier = "frag_1234567890abcdef"
     visible = {identifier: fragment(identifier, "材料")}
 
-    with pytest.raises(FinalResponseError, match="claim_text"):
-        parse_final_response(
-            json.dumps(
-                {
-                    "answer": "回答正文",
-                    "evidence": [
-                        {
-                            "claim_text": "另一个判断",
-                            "type": "direct",
-                            "fragment_ids": [identifier],
-                        }
-                    ],
-                }
-            ),
-            visible,
-        )
     with pytest.raises(FinalResponseError, match="internal"):
         parse_final_response(
             json.dumps({"answer": f"参见 {identifier}", "evidence": []}),

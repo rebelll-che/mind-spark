@@ -147,6 +147,21 @@ def tool_history(fragment: object, corpus_digest: str) -> list[StoredMessage]:
     ]
 
 
+def test_default_system_prompt_states_evidence_output_boundaries(
+    tmp_path: Path,
+) -> None:
+    index_path, _material, _digest = build_index_with_one_fragment(tmp_path)
+    plan = ContextBuilder(index_path, FakeSummarizer()).build(
+        [],
+        {"role": "user", "content": "你好"},
+    )
+
+    prompt = str(plan.messages[0]["content"]).replace("\n", "")
+    assert "先写完 answer，再从 answer 中逐字复制 claim_text" in prompt
+    assert "evidence 为空时" in prompt
+    assert "不得包含人物事实、经历、观点、作品内容、引文或思想框架分析" in prompt
+
+
 def test_context_keeps_valid_tool_pair_and_loads_visible_material(
     tmp_path: Path,
 ) -> None:

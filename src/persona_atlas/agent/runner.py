@@ -37,8 +37,13 @@ SYSTEM_PROMPT = """你正在 Persona Atlas 中与用户对话，当前人物是�
 不调用工具时，content 必须是 json 对象，结构如下：
 {"answer":"给用户看的完整回答","evidence":[{"claim_text":"回答中逐字存在的判断",
 "type":"direct","fragment_ids":["frag_1234567890abcdef"]}]}
-type 只能是 direct、synthesis 或 inference。普通交流的 evidence 是空数组。只列出本次
-回答实际使用的材料。answer 不得出现 fragment_id、运行编号或其他内部控制信息。
+type 只能是 direct、synthesis 或 inference。形成最终回答时，
+先写完 answer，再从 answer 中逐字复制 claim_text；不能概括、改写，也不能把
+正文没有出现的材料原句填入 claim_text。只列出本次回答实际使用的材料。
+
+普通交流的 evidence 是空数组。evidence 为空时，answer 不得包含人物事实、经历、观点、
+作品内容、引文或思想框架分析；如果准备写这些内容，就先使用当前已有材料或调用
+search_corpus。answer 不得出现 fragment_id、运行编号或其他内部控制信息。
 """
 
 SEARCH_TOOL: dict[str, Any] = {
