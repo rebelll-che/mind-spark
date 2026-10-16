@@ -1,3 +1,5 @@
+import pytest
+
 from persona_atlas.agent.context import (
     ContextPlan,
     ContextTooLongError,
@@ -48,6 +50,33 @@ class FailingSummaryBuilder:
             },
             "RuntimeError",
             27,
+        )
+
+
+class InvalidSummaryResponseBuilder:
+    def build(self, history, current_user_message, summary=None):
+        response = SummaryResult(
+            content="被截断的摘要",
+            response_id="summary-invalid",
+            model="deepseek-flash",
+            usage=None,
+            elapsed_ms=31,
+            finish_reason="length",
+            reasoning_content="未完成",
+        )
+        raise SummaryCallError(
+            {
+                "model": "deepseek-flash",
+                "messages": [{"role": "user", "content": "旧对话"}],
+            },
+            "InvalidSummaryResponse",
+            response.elapsed_ms,
+            {
+                "source": "model_response",
+                "finish_reason": "length",
+                "tool_calls": [],
+            },
+            response=response,
         )
 
 
@@ -189,6 +218,33 @@ def test_summary_failure_keeps_request_and_safe_error_in_trace() -> None:
         assert error.trace[1].elapsed_ms == 27
     else:
         raise AssertionError("AgentTurnError was not raised")
+
+
+def test_invalid_summary_response_keeps_complete_response_before_error() -> None:
+    turn = AgentTurn(InvalidSummaryResponseBuilder(), FakeRunner())
+
+    with pytest.raises(AgentTurnError) as caught:
+        turn.execute([], {"role": "user", "content": "当前问题"})
+
+    error = caught.value
+    assert [event.kind for event in error.trace] == [
+        TraceKind.MODEL_REQUEST,
+        TraceKind.MODEL_RESPONSE,
+        TraceKind.ERROR,
+    ]
+    assert error.trace[1].payload == {
+        "purpose": "context_compression",
+        "content": "被截断的摘要",
+        "response_id": "summary-invalid",
+        "model": "deepseek-flash",
+        "reasoning_content": "未完成",
+        "tool_calls": [],
+        "finish_reason": "length",
+        "usage": None,
+        "completed": False,
+        "error_type": "InvalidSummaryResponse",
+    }
+    assert error.trace[1].elapsed_ms == 31
 
 
 def test_context_failures_keep_distinct_error_categories() -> None:

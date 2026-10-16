@@ -378,8 +378,31 @@ def test_existing_summary_is_replaced_and_never_becomes_material() -> None:
         builder.build(history, {"role": "user", "content": "继续"}, old)
 
 
-def test_truncated_summary_is_rejected_before_history_position_advances() -> None:
-    summarizer = FakeSummarizer("被截断但非空的摘要", finish_reason="length")
+@pytest.mark.parametrize(
+    ("finish_reason", "tool_calls"),
+    [
+        ("length", ()),
+        (
+            "stop",
+            (
+                {
+                    "id": "summary-tool",
+                    "type": "function",
+                    "function": {"name": "unexpected", "arguments": "{}"},
+                },
+            ),
+        ),
+    ],
+)
+def test_invalid_summary_response_is_rejected_before_history_position_advances(
+    finish_reason: str,
+    tool_calls: tuple[dict[str, object], ...],
+) -> None:
+    summarizer = FakeSummarizer(
+        "不能接受的非空摘要",
+        finish_reason=finish_reason,
+        tool_calls=tool_calls,
+    )
     builder = ContextBuilder(
         Path("unused.db"),
         summarizer,
@@ -408,9 +431,11 @@ def test_truncated_summary_is_rejected_before_history_position_advances() -> Non
 
     assert caught.value.details == {
         "source": "model_response",
-        "finish_reason": "length",
-        "tool_calls": [],
+        "finish_reason": finish_reason,
+        "tool_calls": list(tool_calls),
     }
+    assert caught.value.response is not None
+    assert caught.value.response.content == "不能接受的非空摘要"
 
 
 def test_context_fails_without_dropping_history_when_it_cannot_fit() -> None:

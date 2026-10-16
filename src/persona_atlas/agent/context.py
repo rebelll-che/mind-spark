@@ -42,12 +42,15 @@ class SummaryCallError(RuntimeError):
         error_type: str,
         elapsed_ms: int,
         details: dict[str, Any] | None = None,
+        *,
+        response: SummaryResult | None = None,
     ) -> None:
         super().__init__(f"conversation summary failed ({error_type})")
         self.request = deepcopy(request)
         self.error_type = error_type
         self.elapsed_ms = elapsed_ms
         self.details = dict(details or {"error_type": error_type})
+        self.response = response
 
 
 class Summarizer(Protocol):
@@ -343,6 +346,7 @@ class ContextBuilder:
                     "finish_reason": summary_result.finish_reason,
                     "tool_calls": list(summary_result.tool_calls),
                 },
+                response=summary_result,
             )
         new_summary_text = summary_result.content.strip()
         if not new_summary_text:

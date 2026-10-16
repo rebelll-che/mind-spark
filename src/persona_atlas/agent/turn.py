@@ -102,6 +102,28 @@ class AgentTurn:
                     "request": error.request,
                 },
             )
+            if error.response is not None:
+                _append_event(
+                    trace,
+                    TraceKind.MODEL_RESPONSE,
+                    {
+                        "purpose": "context_compression",
+                        "content": error.response.content,
+                        "response_id": error.response.response_id,
+                        "model": error.response.model,
+                        "reasoning_content": error.response.reasoning_content,
+                        "tool_calls": list(error.response.tool_calls),
+                        "finish_reason": error.response.finish_reason,
+                        "usage": (
+                            asdict(error.response.usage)
+                            if error.response.usage
+                            else None
+                        ),
+                        "completed": False,
+                        "error_type": error.error_type,
+                    },
+                    error.response.elapsed_ms,
+                )
             _append_event(
                 trace,
                 TraceKind.ERROR,
