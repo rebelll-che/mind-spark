@@ -166,7 +166,7 @@
 - 新产生的事件只允许 `model_request`、`model_response`、`tool_result`、`context_compressed` 和 `error`；摘要模型调用通过 `purpose=context_compression` 使用相同的模型事件，普通调用使用 `purpose=agent`；
 - 新运行不再写 `final_validation`、`summary_request`、`summary_response`、`context_ready` 等旧类型，也不保存 `passed` 或 `reason`；已有数据库中的旧事件仍可打开查看；
 - `model_request` 保存除凭据外实际发送的完整请求参数；`model_response` 保存流式合并后的完整 `response_id`、模型、正文、思考字段、工具调用、结束原因和 `usage`；`tool_result` 与实际交回模型的结果一致；
-- 用可控时钟验证普通模型调用、上下文压缩模型调用、同一响应中的多个顺序工具调用，以及开始后失败的模型或工具调用；每个 `model_response`、`tool_result` 和具有调用起点的 `error` 保存的是自己从开始到完成或失败的耗时，不是从整次运行开始计算的累计时间；
+- 用可控时钟验证普通模型调用、上下文压缩模型调用、同一响应中的多个顺序工具调用，以及开始后失败的模型或工具调用；每个 `model_response`、`tool_result` 和具有调用起点的 `error` 保存的是自己从开始到完成或失败的耗时，不是从整次运行开始计算的累计时间；模型失败时，已有 `model_response` 则耗时只属于它，没有 `model_response` 才属于 `error`，同一次调用不在两个事件上重复显示；
 - Trace 步骤列表对有精确耗时的模型返回、工具结果和错误显示“N.N 秒”；模型请求、上下文压缩标记、实际调用开始前的错误和没有精确耗时的旧事件不显示伪造数值。新界面不出现 `ms` 或“毫秒”；
 - 模拟 `null` 字段、长工具结果、多次流式分块和工具调用，确认数据库保存第一手完整值，只有 API Key、认证头和其他认证值被删除；显示层的说明不会写回原始内容；
 - 最终回答检查成功时不产生与 `model_response` 重复的步骤；检查失败时产生带阶段和类型的 `error`，并且不会调用第二次模型；
