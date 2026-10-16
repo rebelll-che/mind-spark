@@ -60,7 +60,6 @@ def test_parse_final_response_accepts_answer_and_visible_evidence() -> None:
         ({"answer": "你好"}, "evidence"),
         ({"answer": "", "evidence": []}, "answer"),
         ({"answer": "你好", "evidence": {},}, "evidence"),
-        ({"answer": "你好", "evidence": [], "extra": True}, "top-level"),
     ],
 )
 def test_parse_final_response_rejects_invalid_top_level(
@@ -117,25 +116,28 @@ def test_parse_final_response_rejects_claim_not_in_answer_and_internal_ids() -> 
         )
 
 
-def test_direct_quote_must_exist_in_one_of_its_fragments() -> None:
+def test_final_response_ignores_extra_fields_and_deduplicates_fragment_ids() -> None:
     identifier = "frag_1234567890abcdef"
-    visible = {identifier: fragment(identifier, "原文并没有这句话")}
+    item = fragment(identifier, "材料原文")
     raw = json.dumps(
         {
-            "answer": "马克思写道：“并不存在的引文。”",
+            "answer": "这是材料支持的判断。",
             "evidence": [
                 {
-                    "claim_text": "马克思写道：“并不存在的引文。”",
+                    "claim_text": "材料支持的判断",
                     "type": "direct",
-                    "fragment_ids": [identifier],
+                    "fragment_ids": [identifier, identifier],
+                    "unused": "ignored",
                 }
             ],
+            "unused": True,
         },
         ensure_ascii=False,
     )
 
-    with pytest.raises(FinalResponseError, match="quotation"):
-        parse_final_response(raw, visible)
+    response = parse_final_response(raw, {identifier: item})
+
+    assert response.evidence[0].fragments == (item,)
 
 
 def test_duplicate_json_fields_are_rejected() -> None:
@@ -153,8 +155,8 @@ def test_tool_call_identifier_is_rejected_from_final_answer() -> None:
         parse_final_response(raw, {}, forbidden_identifiers={call_id})
 
 
-@pytest.mark.parametrize("kind", ["synthesis", "inference"])
-def test_any_material_quote_must_be_covered_and_exist_in_source(kind: str) -> None:
+@pytest.mark.parametrize("kind", ["direct", "synthesis", "inference"])
+def test_quote_text_is_not_compared_character_by_character_with_source(kind: str) -> None:
     identifier = "frag_1234567890abcdef"
     visible = {identifier: fragment(identifier, "原文并没有这句话")}
     raw = json.dumps(
@@ -171,5 +173,6 @@ def test_any_material_quote_must_be_covered_and_exist_in_source(kind: str) -> No
         ensure_ascii=False,
     )
 
-    with pytest.raises(FinalResponseError, match="quotation"):
-        parse_final_response(raw, visible)
+    response = parse_final_response(raw, visible)
+
+    assert response.evidence[0].kind == kind

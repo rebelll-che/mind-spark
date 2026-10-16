@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from threading import Event
 from time import monotonic
 from typing import Any
@@ -10,7 +10,12 @@ from typing import Any
 from PySide6.QtCore import QObject, Signal, Slot
 
 from persona_atlas.agent.context import ContextBuilder, ConversationSummary
-from persona_atlas.agent.runner import AgentRunner, TraceEvent, TraceKind
+from persona_atlas.agent.runner import (
+    AgentErrorCode,
+    AgentRunner,
+    TraceEvent,
+    TraceKind,
+)
 from persona_atlas.agent.turn import AgentTurn, AgentTurnError, AgentTurnResult
 from persona_atlas.llm.client import DeepSeekClient
 from persona_atlas.llm.settings import ModelSettings
@@ -20,16 +25,6 @@ from persona_atlas.storage.conversations import StoredMessage
 
 
 TurnFactory = Callable[..., tuple[Any, AgentRunner | None]]
-
-
-_SETTINGS_FAILURES = frozenset(
-    {
-        "API Key 无效或没有访问权限，请检查模型设置。",
-        "API 地址或模型配置不可用，请检查模型设置。",
-        "无法连接在线模型，请检查网络或 API 地址。",
-        "连接在线模型失败，可以重试。",
-    }
-)
 
 
 def _default_turn(
@@ -50,44 +45,66 @@ def _default_turn(
         on_answer_reset=on_reset,
         on_status=on_status,
         is_cancelled=is_cancelled,
+        max_iterations=settings.max_agent_iterations,
+        redact_values=(api_key,),
     )
     context = ContextBuilder(
         paths.index_db,
         client,
         context_window=settings.context_window,
         max_output_tokens=settings.max_output_tokens,
+        redact_values=(api_key,),
     )
     return AgentTurn(context, runner), runner
 
 
-def _safe_failure(message: str) -> str:
-    lowered = message.casefold()
-    if "corpus" in lowered or "index" in lowered or "material" in lowered:
+def _provider_message(details: Mapping[str, Any]) -> str | None:
+    body = details.get("body")
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            return error["message"]
+    message = details.get("message")
+    return message if isinstance(message, str) and message else None
+
+
+def _safe_failure(
+    code: AgentErrorCode,
+    details: Mapping[str, Any],
+) -> str:
+    if code == AgentErrorCode.MATERIAL_ERROR:
         return "本地材料库暂时不可用，请检查材料库后重试。"
-    if "context" in lowered or "too long" in lowered:
+    if code == AgentErrorCode.CONTEXT_ERROR:
         return "当前对话内容过长，请缩短问题后重试。"
-    if "authenticationerror" in lowered or "permissiondeniederror" in lowered:
-        return "API Key 无效或没有访问权限，请检查模型设置。"
-    if "badrequesterror" in lowered or "notfounderror" in lowered:
-        return "API 地址或模型配置不可用，请检查模型设置。"
-    if "ratelimiterror" in lowered or "quota" in lowered:
-        return "模型服务当前限流或额度不足，请稍后重试。"
-    if (
-        "apiconnectionerror" in lowered
-        or "apitimeouterror" in lowered
-        or "network" in lowered
-        or "connection" in lowered
-    ):
-        return "无法连接在线模型，请检查网络或 API 地址。"
-    if "request failed" in lowered:
-        return "连接在线模型失败，可以重试。"
+    if code == AgentErrorCode.INVALID_MODEL_RESPONSE:
+        return "模型返回的内容格式不完整，可以重试。"
+    if code == AgentErrorCode.REACT_ITERATION_LIMIT:
+        limit = details.get("max_iterations")
+        if isinstance(limit, int):
+            return f"已达到最大迭代次数（{limit} 次），本次回答未能完成。"
+        return "已达到最大迭代次数，本次回答未能完成。"
+    if code == AgentErrorCode.PROVIDER_ERROR:
+        status = details.get("status_code")
+        suffix = f"（HTTP {status}）" if isinstance(status, int) else ""
+        provider_message = _provider_message(details)
+        if provider_message:
+            return f"模型服务请求失败{suffix}：{provider_message}"
+        return f"模型服务请求失败{suffix}，可以重试。"
     return "回答没有完整生成，可以重试。"
 
 
-def failure_needs_settings(message: str) -> bool:
-    """Return whether changing the model connection could resolve a safe failure."""
+def failure_needs_settings(
+    code: str | None,
+    details: Mapping[str, Any],
+) -> bool:
+    """Use the saved error code and HTTP status, never display text, for this choice."""
 
-    return message in _SETTINGS_FAILURES
+    if code != AgentErrorCode.PROVIDER_ERROR.value:
+        return False
+    if details.get("source") != "provider_exception":
+        return False
+    status = details.get("status_code")
+    return status is None or status in {400, 401, 403, 404, 422}
 
 
 class AgentWorker(QObject):
@@ -152,11 +169,11 @@ class AgentWorker(QObject):
             else:
                 self.succeeded.emit(result)
         except AgentTurnError as error:
-            if self._cancelled.is_set() or "cancelled" in str(error).casefold():
+            if self._cancelled.is_set() or error.cancelled:
                 self.cancelled.emit(error.trace, error.summary_update)
             else:
                 self.failed.emit(
-                    _safe_failure(str(error)),
+                    _safe_failure(error.code, error.details),
                     error.trace,
                     error.summary_update,
                 )
@@ -166,13 +183,22 @@ class AgentWorker(QObject):
                     0,
                     TraceKind.ERROR,
                     int((monotonic() - started) * 1000),
-                    {"stage": stage, "error_type": type(error).__name__},
+                    {
+                        "stage": stage,
+                        "code": AgentErrorCode.UNEXPECTED_ERROR.value,
+                        "message": "回答没有完整生成，可以重试。",
+                        "details": {"error_type": type(error).__name__},
+                    },
                 ),
             )
             if self._cancelled.is_set():
                 self.cancelled.emit(trace, None)
             else:
-                self.failed.emit(_safe_failure(str(error)), trace, None)
+                self.failed.emit(
+                    _safe_failure(AgentErrorCode.UNEXPECTED_ERROR, {}),
+                    trace,
+                    None,
+                )
         finally:
             self.finished.emit()
 

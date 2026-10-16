@@ -111,8 +111,6 @@ def tool_history(fragment: object, corpus_digest: str) -> list[StoredMessage]:
     payload = SearchResponse(
         query="异化",
         fragments=(fragment,),
-        searches_remaining=2,
-        search_closed=False,
         corpus_digest=corpus_digest,
     ).to_tool_dict()
     return [
@@ -158,6 +156,88 @@ def test_context_keeps_valid_tool_pair_and_loads_visible_material(
     ]
     assert plan.visible_fragments == {material.fragment_id: material}
     assert plan.summary_update is None
+
+
+def test_context_restores_a_complete_multi_tool_group(tmp_path: Path) -> None:
+    index_path, material, digest = build_index_with_one_fragment(tmp_path)
+    first_payload = SearchResponse(
+        query="异化",
+        fragments=(material,),
+        corpus_digest=digest,
+    ).to_tool_dict()
+    second_payload = SearchResponse(
+        query="劳动",
+        fragments=(),
+        corpus_digest=digest,
+    ).to_tool_dict()
+    history = [
+        stored(0, "user", {"role": "user", "content": "解释异化"}),
+        stored(
+            1,
+            "assistant_tool",
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {
+                            "name": "search_corpus",
+                            "arguments": '{"query":"异化"}',
+                        },
+                    },
+                    {
+                        "id": "call-2",
+                        "type": "function",
+                        "function": {
+                            "name": "search_corpus",
+                            "arguments": '{"query":"劳动"}',
+                        },
+                    },
+                ],
+            },
+        ),
+        stored(
+            2,
+            "tool",
+            {
+                "role": "tool",
+                "tool_call_id": "call-1",
+                "content": json.dumps(first_payload, ensure_ascii=False),
+            },
+            {"corpus_digest": digest},
+        ),
+        stored(
+            3,
+            "tool",
+            {
+                "role": "tool",
+                "tool_call_id": "call-2",
+                "content": json.dumps(second_payload, ensure_ascii=False),
+            },
+            {"corpus_digest": digest},
+        ),
+        stored(
+            4,
+            "assistant_final",
+            {"role": "assistant", "content": '{"answer":"回答","evidence":[]}'},
+        ),
+    ]
+    builder = ContextBuilder(index_path, FakeSummarizer(), system_prompt="规则")
+
+    plan = builder.build(history, {"role": "user", "content": "继续"})
+
+    assert [message["role"] for message in plan.messages] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "tool",
+        "assistant",
+        "user",
+    ]
+    assert plan.visible_fragments == {material.fragment_id: material}
 
 
 def test_context_removes_stale_tool_call_and_result_as_one_pair(

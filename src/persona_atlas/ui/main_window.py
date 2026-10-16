@@ -59,10 +59,24 @@ class _EphemeralFailure:
     detail: str
     trace: tuple[TraceEvent, ...]
     summary_update: ConversationSummary | None
+    failure_code: str | None = None
+    failure_details: dict[str, Any] | None = None
 
     @property
     def title(self) -> str:
         return "已取消" if self.status == "cancelled" else "失败"
+
+
+def _failure_metadata(trace) -> tuple[str | None, dict[str, Any]]:
+    for event in reversed(trace):
+        if event.kind != "error":
+            continue
+        code = event.payload.get("code")
+        details = event.payload.get("details")
+        if isinstance(code, str) and isinstance(details, dict):
+            return code, dict(details)
+        break
+    return None, {}
 
 
 class ComposerTextEdit(QTextEdit):
@@ -421,7 +435,10 @@ class MainWindow(QMainWindow):
             if ephemeral is not None:
                 open_settings = (
                     self.open_settings
-                    if failure_needs_settings(ephemeral.detail)
+                    if failure_needs_settings(
+                        ephemeral.failure_code,
+                        ephemeral.failure_details or {},
+                    )
                     else None
                 )
                 self.message_layout.addWidget(
@@ -473,7 +490,12 @@ class MainWindow(QMainWindow):
                 )
                 retry_text = user_message.display_text if user_message else ""
                 open_settings = (
-                    self.open_settings if failure_needs_settings(detail) else None
+                    self.open_settings
+                    if failure_needs_settings(
+                        run.failure_code,
+                        run.failure_details,
+                    )
+                    else None
                 )
                 self.message_layout.addWidget(
                     RunStateMessage(
@@ -723,6 +745,7 @@ class MainWindow(QMainWindow):
         run_id = self.active_run_id
         if run_id is None:
             return
+        failure_code, failure_details = _failure_metadata(trace)
         try:
             self.store.fail_run(
                 run_id,
@@ -740,6 +763,8 @@ class MainWindow(QMainWindow):
                 message,
                 tuple(trace),
                 summary_update,
+                failure_code,
+                failure_details,
             )
         self._finish_run_ui("失败")
 

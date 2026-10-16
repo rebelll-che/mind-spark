@@ -1,4 +1,4 @@
-"""Search the generated corpus index and enforce one Agent run's limits."""
+"""Search the generated corpus index for one Agent run."""
 
 from __future__ import annotations
 
@@ -17,10 +17,6 @@ class RetrievalError(RuntimeError):
 
 class SearchQueryError(ValueError):
     """Raised when the tool query contains no searchable text."""
-
-
-class SearchClosedError(RuntimeError):
-    """Raised when an Agent tries to search after its search window closed."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,22 +80,16 @@ class CorpusFragment:
 class SearchResponse:
     query: str
     fragments: tuple[CorpusFragment, ...]
-    searches_remaining: int
-    search_closed: bool
     corpus_digest: str | None = None
 
     def to_tool_dict(self) -> dict[str, Any]:
         return {
             "query": self.query,
             "fragments": [fragment.to_tool_dict() for fragment in self.fragments],
-            "searches_remaining": self.searches_remaining,
-            "search_closed": self.search_closed,
         }
 
 
 _PER_SEARCH_LIMIT = 6
-_MAX_SEARCHES = 3
-_MAX_FRAGMENTS = 18
 
 
 def _query_terms(query: str) -> tuple[str, ...]:
@@ -334,45 +324,28 @@ class SearchSession:
     def __init__(self, index_path: Path) -> None:
         self._index_path = index_path
         self._corpus_digest: str | None = None
-        self._searches_used = 0
         self._seen_fragment_ids: set[str] = set()
-        self._closed = False
 
     @property
     def visible_fragment_ids(self) -> frozenset[str]:
         return frozenset(self._seen_fragment_ids)
 
     def search(self, query: str) -> SearchResponse:
-        if self._closed:
-            raise SearchClosedError("corpus search is closed for this run")
         if self._corpus_digest is None:
             self._corpus_digest = read_corpus_digest(self._index_path)
 
-        remaining_capacity = _MAX_FRAGMENTS - len(self._seen_fragment_ids)
-        candidate_limit = min(
-            _MAX_FRAGMENTS,
-            _PER_SEARCH_LIMIT + len(self._seen_fragment_ids),
-        )
+        candidate_limit = _PER_SEARCH_LIMIT + len(self._seen_fragment_ids)
         candidates = search_index(self._index_path, query, limit=candidate_limit)
         new_fragments = tuple(
             fragment
             for fragment in candidates
             if fragment.fragment_id not in self._seen_fragment_ids
-        )[: min(_PER_SEARCH_LIMIT, remaining_capacity)]
+        )[:_PER_SEARCH_LIMIT]
         self._seen_fragment_ids.update(
             fragment.fragment_id for fragment in new_fragments
-        )
-        self._searches_used += 1
-        searches_remaining = _MAX_SEARCHES - self._searches_used
-        self._closed = (
-            not new_fragments
-            or searches_remaining == 0
-            or len(self._seen_fragment_ids) == _MAX_FRAGMENTS
         )
         return SearchResponse(
             query=query.strip(),
             fragments=new_fragments,
-            searches_remaining=searches_remaining,
-            search_closed=self._closed,
             corpus_digest=self._corpus_digest,
         )

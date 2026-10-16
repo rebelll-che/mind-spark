@@ -4,7 +4,13 @@ from threading import Event, Thread
 
 import pytest
 
-from persona_atlas.agent.runner import AgentRunError, AgentRunner, TraceEvent, TraceKind
+from persona_atlas.agent.runner import (
+    AgentErrorCode,
+    AgentRunError,
+    AgentRunner,
+    TraceEvent,
+    TraceKind,
+)
 from persona_atlas.llm.client import ModelDelta, ToolCallDelta
 from persona_atlas.retrieval.search import CorpusFragment, SearchResponse
 
@@ -80,7 +86,10 @@ def final_delta(answer: str, evidence: list[dict[str, object]]) -> ModelDelta:
 
 
 def tool_response(
-    call_id: str = "call-1", query: str = "异化劳动"
+    call_id: str = "call-1",
+    query: str = "异化劳动",
+    *,
+    finish_reason: str = "tool_calls",
 ) -> list[ModelDelta]:
     return [
         ModelDelta(
@@ -109,7 +118,7 @@ def tool_response(
                     arguments=f'{query}"}}',
                 ),
             ),
-            finish_reason="tool_calls",
+            finish_reason=finish_reason,
         ),
     ]
 
@@ -164,8 +173,6 @@ def test_search_result_is_returned_to_model_and_can_support_final_answer() -> No
     search_result = SearchResponse(
         query="异化劳动",
         fragments=(material,),
-        searches_remaining=2,
-        search_closed=False,
     )
     evidence = [
         {
@@ -239,8 +246,6 @@ def test_runner_reports_search_and_generation_states() -> None:
                 SearchResponse(
                     query="异化劳动",
                     fragments=(material,),
-                    searches_remaining=2,
-                    search_closed=False,
                 )
             ]
         ),
@@ -276,55 +281,97 @@ def test_visible_history_material_can_be_used_without_new_search() -> None:
     assert result.response.evidence[0].fragments == (material,)
 
 
-def test_multiple_or_invalid_tool_calls_fail_without_searching() -> None:
+def test_multiple_tool_calls_execute_in_order_and_return_one_tool_message_each() -> None:
+    first = fragment("frag_1111111111111111")
+    second = fragment("frag_2222222222222222")
     calls = tuple(
         ToolCallDelta(
             index=index,
             id=f"call-{index}",
             type="function",
             name="search_corpus",
-            arguments='{"query":"异化"}',
+            arguments=json.dumps({"query": query}, ensure_ascii=False),
         )
-        for index in range(2)
+        for index, query in enumerate(("异化", "劳动"))
     )
     client = FakeClient(
-        [[
-            ModelDelta(
-                response_id="bad",
-                model="deepseek-flash",
-                tool_calls=calls,
-                finish_reason="tool_calls",
-            )
-        ]]
+        [
+            [
+                ModelDelta(
+                    response_id="tools",
+                    model="deepseek-flash",
+                    tool_calls=calls,
+                    finish_reason="tool_calls",
+                )
+            ],
+            [final_delta("回答", [])],
+        ]
     )
-    search = FakeSearch([])
+    search = FakeSearch(
+        [
+            SearchResponse("异化", (first,)),
+            SearchResponse("劳动", (second,)),
+        ]
+    )
 
-    with pytest.raises(AgentRunError, match="one tool call"):
-        AgentRunner(client, search).run([{"role": "user", "content": "问题"}])
+    result = AgentRunner(client, search).run(
+        [{"role": "user", "content": "问题"}]
+    )
 
-    assert search.queries == []
+    assert search.queries == ["异化", "劳动"]
+    assert [message["role"] for message in client.calls[1][0][-3:]] == [
+        "assistant",
+        "tool",
+        "tool",
+    ]
+    assert [message["tool_call_id"] for message in client.calls[1][0][-2:]] == [
+        "call-0",
+        "call-1",
+    ]
+    assert len([event for event in result.trace if event.kind == "tool_result"]) == 2
 
 
-def test_fourth_search_request_is_rejected_without_a_fifth_model_call() -> None:
+def test_iteration_limit_rejects_tool_calls_on_last_iteration() -> None:
     material = fragment()
-    responses = [tool_response(f"call-{index}", f"查询{index}") for index in range(4)]
+    responses = [tool_response(f"call-{index}", f"查询{index}") for index in range(3)]
     search_responses = [
         SearchResponse(
             query=f"查询{index}",
             fragments=(material,),
-            searches_remaining=3 - index,
-            search_closed=index == 3,
         )
-        for index in range(1, 4)
+        for index in range(2)
     ]
     client = FakeClient(responses)
     search = FakeSearch(search_responses)
 
-    with pytest.raises(AgentRunError, match="search limit"):
-        AgentRunner(client, search).run([{"role": "user", "content": "问题"}])
+    with pytest.raises(AgentRunError, match="3") as caught:
+        AgentRunner(client, search, max_iterations=3).run(
+            [{"role": "user", "content": "问题"}]
+        )
 
-    assert len(client.calls) == 4
-    assert search.queries == ["查询0", "查询1", "查询2"]
+    assert caught.value.code == AgentErrorCode.REACT_ITERATION_LIMIT
+    assert len(client.calls) == 3
+    assert search.queries == ["查询0", "查询1"]
+
+
+def test_tool_calls_accept_stop_but_reject_abnormal_finish_reason() -> None:
+    ok_client = FakeClient(
+        [tool_response(finish_reason="stop"), [final_delta("回答", [])]]
+    )
+    AgentRunner(ok_client, FakeSearch([SearchResponse("异化劳动", ())])).run(
+        [{"role": "user", "content": "问题"}]
+    )
+
+    bad_search = FakeSearch([])
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(
+            FakeClient([tool_response(finish_reason="length")]),
+            bad_search,
+        ).run([{"role": "user", "content": "问题"}])
+
+    assert caught.value.code == AgentErrorCode.PROVIDER_ERROR
+    assert caught.value.details["finish_reason"] == "length"
+    assert bad_search.queries == []
 
 
 @pytest.mark.parametrize(
@@ -383,16 +430,38 @@ def test_cancel_just_before_worker_starts_is_not_lost() -> None:
     assert client.calls == []
 
 
-def test_model_exception_is_wrapped_without_copying_secret_text() -> None:
+def test_provider_exception_preserves_structured_details_and_redacts_secret() -> None:
+    class ProviderFailure(RuntimeError):
+        status_code = 401
+        request_id = "request-123"
+        body = {
+            "error": {
+                "message": "invalid secret-value",
+                "code": "auth_failed",
+                "provider_extra": {"retryable": False},
+            }
+        }
+
     class FailingClient:
         def stream(self, messages, tools):
-            raise RuntimeError("Authorization: Bearer secret-value")
+            raise ProviderFailure("Authorization: Bearer secret-value")
 
-    with pytest.raises(AgentRunError, match="RuntimeError") as caught:
-        AgentRunner(FailingClient(), FakeSearch([])).run(
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(
+            FailingClient(),
+            FakeSearch([]),
+            redact_values=("secret-value",),
+        ).run(
             [{"role": "user", "content": "问题"}]
         )
 
+    assert caught.value.code == AgentErrorCode.PROVIDER_ERROR
+    assert caught.value.details["status_code"] == 401
+    assert caught.value.details["request_id"] == "request-123"
+    assert caught.value.details["body"]["error"]["code"] == "auth_failed"
+    assert caught.value.details["body"]["error"]["provider_extra"] == {
+        "retryable": False
+    }
     assert "secret-value" not in str(caught.value)
     assert "secret-value" not in str(caught.value.trace)
     assert [event.kind for event in caught.value.trace] == [
@@ -401,11 +470,8 @@ def test_model_exception_is_wrapped_without_copying_secret_text() -> None:
         "error",
     ]
     assert caught.value.trace[1].payload["completed"] is False
-    assert caught.value.trace[-1].payload == {
-        "stage": "model_request",
-        "error_type": "RuntimeError",
-        "message": "model request failed (RuntimeError)",
-    }
+    assert caught.value.trace[-1].payload["code"] == "provider_error"
+    assert caught.value.trace[-1].payload["details"] == caught.value.details
 
 
 def test_invalid_final_json_clears_temporary_streamed_answer() -> None:
@@ -428,8 +494,9 @@ def test_invalid_final_json_clears_temporary_streamed_answer() -> None:
 
     assert visible
     assert resets == [True]
+    assert caught.value.code == AgentErrorCode.INVALID_MODEL_RESPONSE
     assert caught.value.trace[-1].payload["stage"] == "final_response_validation"
-    assert caught.value.trace[-1].payload["error_type"] == "FinalResponseError"
+    assert caught.value.trace[-1].payload["code"] == "invalid_model_response"
 
 
 def test_search_failure_records_tool_stage_without_raw_exception_text() -> None:
@@ -443,11 +510,9 @@ def test_search_failure_records_tool_stage_without_raw_exception_text() -> None:
         )
 
     assert "hidden-search-secret" not in str(caught.value.trace)
-    assert caught.value.trace[-1].payload == {
-        "stage": "tool_execution",
-        "error_type": "RuntimeError",
-        "message": "corpus search failed",
-    }
+    assert caught.value.code == AgentErrorCode.MATERIAL_ERROR
+    assert caught.value.trace[-1].payload["code"] == "material_error"
+    assert caught.value.trace[-1].payload["stage"] == "tool_execution"
 
 
 def test_cancel_actively_closes_a_blocked_stream_and_clears_output() -> None:
@@ -500,8 +565,6 @@ def test_tool_result_hides_corpus_digest_from_model() -> None:
     search_result = SearchResponse(
         query="异化劳动",
         fragments=(material,),
-        searches_remaining=2,
-        search_closed=False,
         corpus_digest="private-corpus-digest",
     )
     client = FakeClient(

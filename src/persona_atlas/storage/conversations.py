@@ -99,6 +99,8 @@ class StoredRun:
     error: str | None
     started_at: str
     completed_at: str | None
+    failure_code: str | None = None
+    failure_details: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -484,12 +486,62 @@ class ConversationStore:
                     timestamp,
                 )
             self._save_trace(run_id, trace)
+            stored_error = error
+            if error is not None:
+                for event in reversed(trace):
+                    if event.kind != TraceKind.ERROR:
+                        continue
+                    code = event.payload.get("code")
+                    details = event.payload.get("details")
+                    if isinstance(code, str) and isinstance(details, dict):
+                        stored_error = _json(
+                            {
+                                "format": "agent_error_v1",
+                                "message": error,
+                                "code": code,
+                                "details": redact_authentication(details),
+                            }
+                        )
+                    break
             self._connection.execute(
                 """
                 UPDATE runs SET status = ?, error = ?, completed_at = ? WHERE id = ?
                 """,
-                (status, error, timestamp, run_id),
+                (status, stored_error, timestamp, run_id),
             )
+
+    @staticmethod
+    def _stored_run(row: sqlite3.Row) -> StoredRun:
+        message = row["error"]
+        code: str | None = None
+        details: dict[str, Any] = {}
+        if isinstance(message, str):
+            try:
+                value = json.loads(message)
+            except json.JSONDecodeError:
+                value = None
+            if (
+                isinstance(value, dict)
+                and value.get("format") == "agent_error_v1"
+                and isinstance(value.get("message"), str)
+                and isinstance(value.get("code"), str)
+                and isinstance(value.get("details"), dict)
+            ):
+                message = value["message"]
+                code = value["code"]
+                details = value["details"]
+        return StoredRun(
+            id=row["id"],
+            conversation_id=row["conversation_id"],
+            user_message_id=row["user_message_id"],
+            final_message_id=row["final_message_id"],
+            status=row["status"],
+            error=message,
+            started_at=row["started_at"],
+            completed_at=row["completed_at"],
+            failure_code=code,
+            failure_details=details,
+        )
 
     def load_messages(self, conversation_id: str) -> tuple[StoredMessage, ...]:
         rows = self._connection.execute(
@@ -516,16 +568,7 @@ class ConversationStore:
         ).fetchone()
         if row is None:
             raise KeyError("run does not exist")
-        return StoredRun(
-            id=row["id"],
-            conversation_id=row["conversation_id"],
-            user_message_id=row["user_message_id"],
-            final_message_id=row["final_message_id"],
-            status=row["status"],
-            error=row["error"],
-            started_at=row["started_at"],
-            completed_at=row["completed_at"],
-        )
+        return self._stored_run(row)
 
     def list_runs(self, conversation_id: str) -> tuple[StoredRun, ...]:
         rows = self._connection.execute(
@@ -533,16 +576,7 @@ class ConversationStore:
             (conversation_id,),
         ).fetchall()
         return tuple(
-            StoredRun(
-                id=row["id"],
-                conversation_id=row["conversation_id"],
-                user_message_id=row["user_message_id"],
-                final_message_id=row["final_message_id"],
-                status=row["status"],
-                error=row["error"],
-                started_at=row["started_at"],
-                completed_at=row["completed_at"],
-            )
+            self._stored_run(row)
             for row in rows
         )
 
@@ -691,6 +725,7 @@ class ConversationStore:
             base_url=value.get("base_url", ""),
             model=value.get("model", ""),
             reasoning_effort=value.get("reasoning_effort", ""),
+            max_agent_iterations=value.get("max_agent_iterations", 10),
             enabled=value.get("enabled", False),
         )
         key_revision = value.get("key_revision", 0)
@@ -716,6 +751,7 @@ class ConversationStore:
             "base_url": settings.base_url,
             "model": settings.model,
             "reasoning_effort": settings.reasoning_effort,
+            "max_agent_iterations": settings.max_agent_iterations,
             "enabled": settings.enabled,
             "key_revision": key_revision,
             "tested_signature": tested_signature,

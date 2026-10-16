@@ -127,7 +127,21 @@ def test_failed_run_keeps_user_message_and_trace_but_no_temporary_answer(
     store = create_store(tmp_path)
     conversation = store.create_conversation()
     started = store.start_run(conversation.id, "没有完成的问题")
-    trace = (TraceEvent(0, "error", 9, {"message": "network failed"}),)
+    trace = (
+        TraceEvent(
+            0,
+            "error",
+            9,
+            {
+                "code": "provider_error",
+                "message": "network failed",
+                "details": {
+                    "source": "provider_exception",
+                    "status_code": 401,
+                },
+            },
+        ),
+    )
 
     store.fail_run(started.run_id, "failed", "network failed", trace)
 
@@ -138,8 +152,18 @@ def test_failed_run_keeps_user_message_and_trace_but_no_temporary_answer(
     run = store.get_run(started.run_id)
     assert run.status == "failed"
     assert run.error == "network failed"
+    assert run.failure_code == "provider_error"
+    assert run.failure_details == {
+        "source": "provider_exception",
+        "status_code": 401,
+    }
     assert store.load_trace(started.run_id)[0].payload == {
-        "message": "network failed"
+        "code": "provider_error",
+        "message": "network failed",
+        "details": {
+            "source": "provider_exception",
+            "status_code": 401,
+        },
     }
     store.close()
 
@@ -374,6 +398,15 @@ def test_model_settings_keep_only_current_connection_and_test_signature(
     tested = store.load_model_settings()
     assert tested.settings == original
     assert tested.connection_tested
+
+    changed_iterations = ModelSettings(
+        reasoning_effort="low",
+        max_agent_iterations=20,
+    )
+    store.save_model_settings(changed_iterations, key_revision=1)
+    iteration_changed = store.load_model_settings()
+    assert iteration_changed.settings == changed_iterations
+    assert iteration_changed.connection_tested
 
     changed = ModelSettings(
         base_url="https://api.deepseek.com/v1",

@@ -39,6 +39,7 @@ def test_settings_dialog_saves_only_approved_connection_fields(tmp_path: Path, q
     dialog, store, manager = make_dialog(tmp_path, qtbot)
     dialog.api_key_edit.setText("secret-key")
     dialog.reasoning_combo.setCurrentText("low")
+    dialog.max_iterations_spin.setValue(12)
     dialog.enabled_checkbox.setChecked(True)
 
     dialog.save_button.click()
@@ -48,6 +49,7 @@ def test_settings_dialog_saves_only_approved_connection_fields(tmp_path: Path, q
     assert saved.base_url == "https://api.deepseek.com"
     assert saved.model == "deepseek-flash"
     assert saved.reasoning_effort == "low"
+    assert saved.max_agent_iterations == 12
     assert saved.enabled
     assert manager.load_api_key() == "secret-key"
     assert "已保存" in dialog.key_status.text()
@@ -124,6 +126,7 @@ def test_connection_fields_are_locked_until_test_finishes(tmp_path: Path, qtbot)
     assert not dialog.base_url_edit.isEnabled()
     assert not dialog.api_key_edit.isEnabled()
     assert not dialog.reasoning_combo.isEnabled()
+    assert not dialog.max_iterations_spin.isEnabled()
     assert not dialog.enabled_checkbox.isEnabled()
     assert not dialog.save_button.isEnabled()
     assert not dialog.delete_key_button.isEnabled()

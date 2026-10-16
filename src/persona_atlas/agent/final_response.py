@@ -11,7 +11,6 @@ from persona_atlas.retrieval.search import CorpusFragment
 
 
 _FRAGMENT_ID = re.compile(r"frag_[0-9a-f]{16}")
-_QUOTED_TEXT = re.compile(r'“([^”]+)”|"([^"]+)"|‘([^’]+)’')
 _EVIDENCE_KINDS = {"direct", "synthesis", "inference"}
 
 
@@ -48,43 +47,11 @@ def _decode(raw: str) -> dict[str, Any]:
         raise FinalResponseError("final content is not valid JSON") from error
     if not isinstance(value, dict):
         raise FinalResponseError("final JSON must be an object")
-    if set(value) != {"answer", "evidence"}:
+    if not {"answer", "evidence"}.issubset(value):
         raise FinalResponseError(
-            "final JSON top-level fields must be answer and evidence"
+            "final JSON must contain answer and evidence"
         )
     return value
-
-
-def _quotes_covering_claim(answer: str, claim: str) -> tuple[str, ...]:
-    claim_start = answer.find(claim)
-    claim_end = claim_start + len(claim)
-    quotes: list[str] = []
-    for match in _QUOTED_TEXT.finditer(answer):
-        quoted = next(group for group in match.groups() if group is not None)
-        if (
-            match.start() <= claim_start < match.end()
-            or match.start() < claim_end <= match.end()
-            or (claim_start <= match.start() and match.end() <= claim_end)
-        ):
-            quotes.append(quoted)
-    return tuple(quotes)
-
-
-def _claim_overlaps_range(
-    answer: str,
-    claim: str,
-    start: int,
-    end: int,
-) -> bool:
-    search_from = 0
-    while True:
-        claim_start = answer.find(claim, search_from)
-        if claim_start < 0:
-            return False
-        claim_end = claim_start + len(claim)
-        if claim_start < end and start < claim_end:
-            return True
-        search_from = claim_start + 1
 
 
 def _parse_claim(
@@ -95,7 +62,7 @@ def _parse_claim(
 ) -> EvidenceClaim:
     if not isinstance(value, dict):
         raise FinalResponseError("each evidence item must be an object")
-    if set(value) != {"claim_text", "type", "fragment_ids"}:
+    if not {"claim_text", "type", "fragment_ids"}.issubset(value):
         raise FinalResponseError("evidence item fields are invalid")
 
     claim_text = value["claim_text"]
@@ -113,8 +80,7 @@ def _parse_claim(
         or any(not isinstance(identifier, str) for identifier in fragment_ids)
     ):
         raise FinalResponseError("fragment_ids must be a non-empty text array")
-    if len(set(fragment_ids)) != len(fragment_ids):
-        raise FinalResponseError("fragment_ids must not contain duplicates")
+    fragment_ids = list(dict.fromkeys(fragment_ids))
 
     fragments: list[CorpusFragment] = []
     for identifier in fragment_ids:
@@ -125,12 +91,6 @@ def _parse_claim(
             raise FinalResponseError("fragment_id was not visible to the model")
         fragments.append(fragment)
 
-    if kind == "direct":
-        for quotation in _quotes_covering_claim(answer, claim_text):
-            if not any(quotation in fragment.text for fragment in fragments):
-                raise FinalResponseError(
-                    "direct quotation does not occur in its evidence"
-                )
     return EvidenceClaim(
         claim_text=claim_text,
         kind=kind,
@@ -165,25 +125,4 @@ def parse_final_response(
         )
         for item in evidence
     )
-    if claims:
-        for match in _QUOTED_TEXT.finditer(answer):
-            quotation = next(group for group in match.groups() if group is not None)
-            supporting = [
-                claim
-                for claim in claims
-                if _claim_overlaps_range(
-                    answer,
-                    claim.claim_text,
-                    match.start(),
-                    match.end(),
-                )
-            ]
-            if not supporting or not any(
-                quotation in fragment.text
-                for claim in supporting
-                for fragment in claim.fragments
-            ):
-                raise FinalResponseError(
-                    "quotation must be covered by evidence and occur in its source"
-                )
     return FinalResponse(answer=answer, evidence=claims)

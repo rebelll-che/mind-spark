@@ -555,8 +555,24 @@ class FailedWithSummaryWorker(SuccessfulWorker):
 class AuthenticationFailedWorker(SuccessfulWorker):
     def run(self) -> None:
         self.failed.emit(
-            "API Key 无效或没有访问权限，请检查模型设置。",
-            (TraceEvent(0, "error", 12, {"stage": "model", "error_type": "AuthenticationError"}),),
+            "模型服务请求失败（HTTP 401）：invalid key",
+            (
+                TraceEvent(
+                    0,
+                    "error",
+                    12,
+                    {
+                        "stage": "model",
+                        "code": "provider_error",
+                        "message": "model request failed",
+                        "details": {
+                            "source": "provider_exception",
+                            "status_code": 401,
+                            "message": "invalid key",
+                        },
+                    },
+                ),
+            ),
             None,
         )
         self.finished.emit()

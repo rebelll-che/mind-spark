@@ -9,6 +9,7 @@ from typing import Any, Protocol
 from persona_atlas.agent.context import ConversationSummary, SummaryCallError
 from persona_atlas.agent.final_response import FinalResponse
 from persona_atlas.agent.runner import (
+    AgentErrorCode,
     AgentRunError,
     AgentRunner,
     TraceEvent,
@@ -41,10 +42,17 @@ class AgentTurnError(RuntimeError):
         message: str,
         trace: Sequence[TraceEvent],
         summary_update: ConversationSummary | None,
+        *,
+        code: AgentErrorCode = AgentErrorCode.UNEXPECTED_ERROR,
+        details: dict[str, Any] | None = None,
+        cancelled: bool = False,
     ) -> None:
         super().__init__(message)
         self.trace = tuple(trace)
         self.summary_update = summary_update
+        self.code = AgentErrorCode(code)
+        self.details = dict(details or {})
+        self.cancelled = cancelled
 
 
 def _append_event(
@@ -94,18 +102,37 @@ class AgentTurn:
                 TraceKind.ERROR,
                 {
                     "stage": "context_compression",
-                    "error_type": error.error_type,
+                    "code": AgentErrorCode.PROVIDER_ERROR.value,
+                    "message": str(error),
+                    "details": error.details,
                 },
                 error.elapsed_ms,
             )
-            raise AgentTurnError(str(error), trace, None) from error
+            raise AgentTurnError(
+                str(error),
+                trace,
+                None,
+                code=AgentErrorCode.PROVIDER_ERROR,
+                details=error.details,
+            ) from error
         except Exception as error:
             _append_event(
                 trace,
                 TraceKind.ERROR,
-                {"stage": "context_preparation", "message": str(error)},
+                {
+                    "stage": "context_preparation",
+                    "code": AgentErrorCode.CONTEXT_ERROR.value,
+                    "message": "context preparation failed",
+                    "details": {"error_type": type(error).__name__},
+                },
             )
-            raise AgentTurnError(str(error), trace, None) from error
+            raise AgentTurnError(
+                "context preparation failed",
+                trace,
+                None,
+                code=AgentErrorCode.CONTEXT_ERROR,
+                details={"error_type": type(error).__name__},
+            ) from error
 
         if (
             plan.summary_request is not None
@@ -156,7 +183,12 @@ class AgentTurn:
             for event in error.trace:
                 _append_event(trace, event.kind, event.payload, event.elapsed_ms)
             raise AgentTurnError(
-                str(error), trace, plan.summary_update
+                str(error),
+                trace,
+                plan.summary_update,
+                code=error.code,
+                details=error.details,
+                cancelled=error.cancelled,
             ) from error
 
         for event in result.trace:

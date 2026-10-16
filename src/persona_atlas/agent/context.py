@@ -11,7 +11,11 @@ import re
 from time import monotonic
 from typing import Any, Protocol
 
-from persona_atlas.agent.runner import SEARCH_TOOL, SYSTEM_PROMPT
+from persona_atlas.agent.runner import (
+    SEARCH_TOOL,
+    SYSTEM_PROMPT,
+    provider_error_details,
+)
 from persona_atlas.llm.client import SummaryResult
 from persona_atlas.retrieval.search import (
     CorpusFragment,
@@ -37,11 +41,13 @@ class SummaryCallError(RuntimeError):
         request: dict[str, Any],
         error_type: str,
         elapsed_ms: int,
+        details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(f"conversation summary failed ({error_type})")
         self.request = deepcopy(request)
         self.error_type = error_type
         self.elapsed_ms = elapsed_ms
+        self.details = dict(details or {"error_type": error_type})
 
 
 class Summarizer(Protocol):
@@ -103,6 +109,7 @@ class ContextBuilder:
         fragment_loader: Callable[
             [Path, Sequence[str]], dict[str, CorpusFragment]
         ] = load_fragments,
+        redact_values: Sequence[str] = (),
     ) -> None:
         if context_window <= max_output_tokens:
             raise ValueError("context window must leave room for input")
@@ -115,6 +122,7 @@ class ContextBuilder:
         self._clock = clock
         self._read_digest = corpus_digest_reader
         self._load_fragments = fragment_loader
+        self._redact_values = tuple(value for value in redact_values if value)
 
     @staticmethod
     def _summary_message(summary: ConversationSummary | None) -> list[dict[str, str]]:
@@ -127,48 +135,56 @@ class ContextBuilder:
             }
         ]
 
-    def _tool_pair_fragments(
+    def _tool_group_fragments(
         self,
         assistant: StoredMessage,
-        tool: StoredMessage,
+        tools: Sequence[StoredMessage],
         current_digest: str,
     ) -> dict[str, CorpusFragment] | None:
         calls = assistant.api_message.get("tool_calls")
-        if not isinstance(calls, list) or len(calls) != 1:
-            return None
-        call = calls[0]
-        if not isinstance(call, dict):
-            return None
-        function = call.get("function")
-        call_id = call.get("id")
         if (
-            not isinstance(function, dict)
-            or function.get("name") != "search_corpus"
-            or not isinstance(call_id, str)
-            or tool.api_message.get("tool_call_id") != call_id
+            not isinstance(calls, list)
+            or not calls
+            or len(calls) != len(tools)
         ):
             return None
-        content = tool.api_message.get("content")
-        if not isinstance(content, str):
-            return None
-        try:
-            payload = json.loads(content)
-        except json.JSONDecodeError:
-            return None
-        if not isinstance(payload, dict):
-            return None
-        if tool.metadata.get("corpus_digest") != current_digest:
-            return None
-        fragment_values = payload.get("fragments")
-        if not isinstance(fragment_values, list):
-            return None
+        call_ids: set[str] = set()
         identifiers: list[str] = []
-        for value in fragment_values:
-            if not isinstance(value, dict) or not isinstance(
-                value.get("fragment_id"), str
+        for call, tool in zip(calls, tools, strict=True):
+            if not isinstance(call, dict):
+                return None
+            function = call.get("function")
+            call_id = call.get("id")
+            if (
+                not isinstance(function, dict)
+                or function.get("name") != "search_corpus"
+                or not isinstance(call_id, str)
+                or not call_id
+                or call_id in call_ids
+                or tool.api_message.get("tool_call_id") != call_id
             ):
                 return None
-            identifiers.append(value["fragment_id"])
+            call_ids.add(call_id)
+            content = tool.api_message.get("content")
+            if not isinstance(content, str):
+                return None
+            try:
+                payload = json.loads(content)
+            except json.JSONDecodeError:
+                return None
+            if not isinstance(payload, dict):
+                return None
+            if tool.metadata.get("corpus_digest") != current_digest:
+                return None
+            fragment_values = payload.get("fragments")
+            if not isinstance(fragment_values, list):
+                return None
+            for value in fragment_values:
+                if not isinstance(value, dict) or not isinstance(
+                    value.get("fragment_id"), str
+                ):
+                    return None
+                identifiers.append(value["fragment_id"])
         loaded = self._load_fragments(self._index_path, identifiers)
         if set(loaded) != set(identifiers):
             return None
@@ -185,24 +201,31 @@ class ContextBuilder:
         while index < len(history):
             message = history[index]
             if message.kind == "assistant_tool":
-                if index + 1 >= len(history) or history[index + 1].kind != "tool":
+                calls = message.api_message.get("tool_calls")
+                call_count = len(calls) if isinstance(calls, list) else 0
+                tools = list(history[index + 1 : index + 1 + call_count])
+                if (
+                    call_count < 1
+                    or len(tools) != call_count
+                    or any(tool.kind != "tool" for tool in tools)
+                ):
                     index += 1
                     continue
-                tool = history[index + 1]
                 if current_digest is None:
                     try:
                         current_digest = self._read_digest(self._index_path)
                     except RetrievalError:
                         current_digest = ""
                 fragments = (
-                    self._tool_pair_fragments(message, tool, current_digest)
+                    self._tool_group_fragments(message, tools, current_digest)
                     if current_digest
                     else None
                 )
                 if fragments is not None:
-                    valid.extend((message, tool))
+                    valid.append(message)
+                    valid.extend(tools)
                     visible.update(fragments)
-                index += 2
+                index += 1 + call_count
                 continue
             if message.kind == "tool":
                 index += 1
@@ -308,6 +331,7 @@ class ContextBuilder:
                 summary_request_payload,
                 type(error).__name__,
                 elapsed_ms,
+                provider_error_details(error, self._redact_values),
             ) from error
         new_summary_text = summary_result.content.strip()
         if not new_summary_text:

@@ -7,6 +7,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 import json
+import re
 from threading import Event
 from time import monotonic
 from typing import Any, Protocol
@@ -24,8 +25,9 @@ from persona_atlas.retrieval.search import CorpusFragment, SearchResponse
 SYSTEM_PROMPT = """你正在 Persona Atlas 中与用户对话，当前人物是卡尔·马克思。
 普通寒暄、澄清和产品用法可以直接回答。凡是陈述或解释人物事实、观点、作品、
 经历、引文，或用其思想框架分析问题，都必须使用当前上下文中 search_corpus 返回的
-内部材料。材料够就回答，不够就调用 search_corpus；一次响应最多调用一次。搜索关闭
-后只能基于已有材料有限回答、澄清或说明不足，不能把模型自身知识伪装成材料。
+内部材料。材料够就回答，不够就调用 search_corpus；一次响应可以按需要调用多次，
+程序会依次执行。没有找到材料时可以换搜索词继续查；仍不足时要如实说明，不能把
+模型自身知识伪装成材料。
 
 不调用工具时，content 必须是 json 对象，结构如下：
 {"answer":"给用户看的完整回答","evidence":[{"claim_text":"回答中逐字存在的判断",
@@ -74,6 +76,17 @@ class TraceKind(StrEnum):
     ERROR = "error"
 
 
+class AgentErrorCode(StrEnum):
+    """Stable error categories used by code and saved Trace events."""
+
+    PROVIDER_ERROR = "provider_error"
+    INVALID_MODEL_RESPONSE = "invalid_model_response"
+    REACT_ITERATION_LIMIT = "react_iteration_limit"
+    MATERIAL_ERROR = "material_error"
+    CONTEXT_ERROR = "context_error"
+    UNEXPECTED_ERROR = "unexpected_error"
+
+
 @dataclass(frozen=True, slots=True)
 class TraceEvent:
     sequence: int
@@ -105,9 +118,20 @@ TraceRecord = TraceEvent | LegacyTraceEvent
 class AgentRunError(RuntimeError):
     """Raised when a model response violates the approved Agent boundary."""
 
-    def __init__(self, message: str, trace: Sequence[TraceEvent] = ()) -> None:
+    def __init__(
+        self,
+        message: str,
+        trace: Sequence[TraceEvent] = (),
+        *,
+        code: AgentErrorCode = AgentErrorCode.UNEXPECTED_ERROR,
+        details: Mapping[str, Any] | None = None,
+        cancelled: bool = False,
+    ) -> None:
         super().__init__(message)
         self.trace = tuple(trace)
+        self.code = AgentErrorCode(code)
+        self.details = dict(details or {})
+        self.cancelled = cancelled
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,8 +181,68 @@ class _CompleteModelResponse:
     usage: TokenUsage | None
 
 
+_SENSITIVE_FIELD_NAMES = {
+    "api_key",
+    "apikey",
+    "authorization",
+    "proxy-authorization",
+}
+
+
+def _redact(value: Any, secrets: Sequence[str]) -> Any:
+    """Keep provider error structure while removing credentials."""
+
+    if isinstance(value, dict):
+        return {
+            str(key): (
+                "[REDACTED]"
+                if str(key).casefold() in _SENSITIVE_FIELD_NAMES
+                else _redact(item, secrets)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact(item, secrets) for item in value]
+    if isinstance(value, str):
+        result = re.sub(
+            r"(?i)(authorization\s*:\s*bearer\s+)[^\s,;]+",
+            r"\1[REDACTED]",
+            value,
+        )
+        for secret in secrets:
+            if secret:
+                result = result.replace(secret, "[REDACTED]")
+        return result
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return repr(value)
+
+
+def provider_error_details(
+    error: Exception,
+    secrets: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Return the provider's useful error fields without stored credentials."""
+
+    details: dict[str, Any] = {
+        "source": "provider_exception",
+        "error_type": type(error).__name__,
+        "message": str(error),
+    }
+    status_code = getattr(error, "status_code", None)
+    if isinstance(status_code, int):
+        details["status_code"] = status_code
+    request_id = getattr(error, "request_id", None)
+    if isinstance(request_id, str) and request_id:
+        details["request_id"] = request_id
+    body = getattr(error, "body", None)
+    if body is not None:
+        details["body"] = body
+    return _redact(details, secrets)
+
+
 class AgentRunner:
-    """Let the model choose between one search at a time and a final answer."""
+    """Run a bounded ReAct loop until the model returns a final answer."""
 
     def __init__(
         self,
@@ -171,7 +255,15 @@ class AgentRunner:
         is_cancelled: Callable[[], bool] | None = None,
         clock: Callable[[], float] = monotonic,
         max_run_seconds: float = 600.0,
+        max_iterations: int = 10,
+        redact_values: Sequence[str] = (),
     ) -> None:
+        if (
+            isinstance(max_iterations, bool)
+            or not isinstance(max_iterations, int)
+            or max_iterations < 1
+        ):
+            raise ValueError("max_iterations must be a positive integer")
         self._client = client
         self._search = search
         self._on_answer_delta = on_answer_delta or (lambda _value: None)
@@ -180,6 +272,8 @@ class AgentRunner:
         self._is_cancelled = is_cancelled or (lambda: False)
         self._clock = clock
         self._max_run_seconds = max_run_seconds
+        self._max_iterations = max_iterations
+        self._redact_values = tuple(value for value in redact_values if value)
         self._trace: list[TraceEvent] = []
         self._started = 0.0
         self._cancelled = Event()
@@ -207,30 +301,46 @@ class AgentRunner:
         message: str,
         *,
         stage: str,
-        error_type: str,
+        code: AgentErrorCode,
+        details: Mapping[str, Any] | None = None,
+        cancelled: bool = False,
     ) -> AgentRunError:
+        safe_details = _redact(dict(details or {}), self._redact_values)
         self._record(
             TraceKind.ERROR,
             {
                 "stage": stage,
-                "error_type": error_type,
+                "code": code.value,
                 "message": message,
+                "details": safe_details,
             },
         )
-        return AgentRunError(message, self._trace)
+        return AgentRunError(
+            message,
+            self._trace,
+            code=code,
+            details=safe_details,
+            cancelled=cancelled,
+        )
+
+    def _provider_details(self, error: Exception) -> dict[str, Any]:
+        return provider_error_details(error, self._redact_values)
 
     def _check_limits(self) -> None:
         if self._cancelled.is_set() or self._is_cancelled():
             raise self._fail(
                 "Agent run was cancelled",
                 stage="run_control",
-                error_type="CancelledError",
+                code=AgentErrorCode.UNEXPECTED_ERROR,
+                details={"error_type": "CancelledError"},
+                cancelled=True,
             )
         if self._clock() - self._started >= self._max_run_seconds:
             raise self._fail(
                 "Agent run exceeded the total time limit",
                 stage="run_control",
-                error_type="TimeoutError",
+                code=AgentErrorCode.UNEXPECTED_ERROR,
+                details={"error_type": "TimeoutError"},
             )
 
     def _read_response(
@@ -322,14 +432,19 @@ class AgentRunner:
                         raise self._fail(
                             str(error),
                             stage="model_response",
-                            error_type=type(error).__name__,
+                            code=AgentErrorCode.INVALID_MODEL_RESPONSE,
+                            details={"error_type": type(error).__name__},
                         ) from error
                 if delta.finish_reason is not None:
                     if finish_reason not in (None, delta.finish_reason):
                         raise self._fail(
                             "model returned conflicting finish reasons",
                             stage="model_response",
-                            error_type="ValueError",
+                            code=AgentErrorCode.PROVIDER_ERROR,
+                            details={
+                                "source": "model_response",
+                                "finish_reason": delta.finish_reason,
+                            },
                         )
                     finish_reason = delta.finish_reason
                 if delta.usage is not None:
@@ -338,8 +453,9 @@ class AgentRunner:
         except AgentRunError as error:
             error_payload = {
                 "stage": "model_response",
-                "error_type": type(error).__name__,
+                "code": error.code.value,
                 "message": str(error),
+                "details": error.details,
             }
             if self._trace and self._trace[-1].kind == TraceKind.ERROR:
                 error_payload = self._trace.pop().payload
@@ -347,10 +463,16 @@ class AgentRunner:
             record_response(
                 response,
                 completed=False,
-                error_type=str(error_payload["error_type"]),
+                error_type=error.code.value,
             )
             self._record(TraceKind.ERROR, error_payload)
-            raise AgentRunError(str(error), self._trace) from error
+            raise AgentRunError(
+                str(error),
+                self._trace,
+                code=error.code,
+                details=error.details,
+                cancelled=error.cancelled,
+            ) from error
         except Exception as error:
             response = complete_response()
             record_response(
@@ -362,13 +484,15 @@ class AgentRunner:
                 raise self._fail(
                     "Agent run was cancelled",
                     stage="model_request",
-                    error_type="CancelledError",
+                    code=AgentErrorCode.UNEXPECTED_ERROR,
+                    details={"error_type": "CancelledError"},
+                    cancelled=True,
                 ) from error
-            message = f"model request failed ({type(error).__name__})"
             raise self._fail(
-                message,
+                "model request failed",
                 stage="model_request",
-                error_type=type(error).__name__,
+                code=AgentErrorCode.PROVIDER_ERROR,
+                details=self._provider_details(error),
             ) from error
 
         response = complete_response()
@@ -418,7 +542,7 @@ class AgentRunner:
                         internal_identifiers.add(call_id)
         tools = [deepcopy(SEARCH_TOOL)]
 
-        for request_number in range(1, 5):
+        for request_number in range(1, self._max_iterations + 1):
             self._check_limits()
             request_messages = deepcopy(working_messages)
             request_tools = deepcopy(tools)
@@ -445,66 +569,75 @@ class AgentRunner:
             )
             if response.tool_calls:
                 self._on_answer_reset()
-                if response.finish_reason != "tool_calls":
+                if response.finish_reason not in {"tool_calls", "stop"}:
                     raise self._fail(
                         "tool call has an invalid finish reason",
                         stage="tool_call_validation",
-                        error_type="ValueError",
+                        code=AgentErrorCode.PROVIDER_ERROR,
+                        details={
+                            "source": "model_response",
+                            "finish_reason": response.finish_reason,
+                        },
                     )
-                if len(response.tool_calls) != 1:
-                    raise self._fail(
-                        "each response may contain only one tool call",
-                        stage="tool_call_validation",
-                        error_type="ValueError",
-                    )
-                if request_number == 4:
-                    raise self._fail(
-                        "search limit reached before this tool call",
-                        stage="tool_call_validation",
-                        error_type="SearchLimitError",
-                    )
-                call = response.tool_calls[0]
+                queries: list[tuple[_ToolCallBuilder, str]] = []
+                call_ids: set[str] = set()
                 try:
-                    query = self._query(call)
+                    for call in response.tool_calls:
+                        query = self._query(call)
+                        if call.id in call_ids:
+                            raise ValueError("tool call identifiers must be unique")
+                        call_ids.add(str(call.id))
+                        queries.append((call, query))
                 except ValueError as error:
                     raise self._fail(
                         str(error),
                         stage="tool_call_validation",
-                        error_type=type(error).__name__,
+                        code=AgentErrorCode.INVALID_MODEL_RESPONSE,
+                        details={"error_type": type(error).__name__},
                     ) from error
-                self._on_status("正在查找材料")
-                try:
-                    search_result = self._search.search(query)
-                except Exception as error:
+                if request_number == self._max_iterations:
                     raise self._fail(
-                        "corpus search failed",
-                        stage="tool_execution",
-                        error_type=type(error).__name__,
-                    ) from error
-                for fragment in search_result.fragments:
-                    available[fragment.fragment_id] = fragment
-                tool_payload = search_result.to_tool_dict()
-                if call.id:
-                    internal_identifiers.add(call.id)
-                self._record(
-                    TraceKind.TOOL_RESULT,
-                    {
-                        "tool_call_id": call.id,
-                        "name": "search_corpus",
-                        "arguments": {"query": query},
-                        "result": tool_payload,
-                    },
-                )
+                        f"已达到最大迭代次数（{self._max_iterations} 次），本次回答未能完成。",
+                        stage="run_control",
+                        code=AgentErrorCode.REACT_ITERATION_LIMIT,
+                        details={"max_iterations": self._max_iterations},
+                    )
+                self._on_status("正在查找材料")
                 assistant_message: dict[str, Any] = {
                     "role": "assistant",
                     "content": response.content or "",
-                    "tool_calls": [call.to_api_dict()],
+                    "tool_calls": [
+                        call.to_api_dict() for call in response.tool_calls
+                    ],
                 }
                 if response.reasoning_content:
                     assistant_message["reasoning_content"] = response.reasoning_content
-                working_messages.extend(
-                    [
-                        assistant_message,
+                working_messages.append(assistant_message)
+                message_metadata.append({})
+                for call, query in queries:
+                    try:
+                        search_result = self._search.search(query)
+                    except Exception as error:
+                        raise self._fail(
+                            "corpus search failed",
+                            stage="tool_execution",
+                            code=AgentErrorCode.MATERIAL_ERROR,
+                            details={"error_type": type(error).__name__},
+                        ) from error
+                    for fragment in search_result.fragments:
+                        available[fragment.fragment_id] = fragment
+                    tool_payload = search_result.to_tool_dict()
+                    internal_identifiers.add(str(call.id))
+                    self._record(
+                        TraceKind.TOOL_RESULT,
+                        {
+                            "tool_call_id": call.id,
+                            "name": "search_corpus",
+                            "arguments": {"query": query},
+                            "result": tool_payload,
+                        },
+                    )
+                    working_messages.append(
                         {
                             "role": "tool",
                             "tool_call_id": call.id,
@@ -513,34 +646,35 @@ class AgentRunner:
                                 ensure_ascii=False,
                                 separators=(",", ":"),
                             ),
-                        },
-                    ]
-                )
-                message_metadata.extend(
-                    [
-                        {},
-                        {"corpus_digest": search_result.corpus_digest},
-                    ]
-                )
+                        }
+                    )
+                    message_metadata.append(
+                        {"corpus_digest": search_result.corpus_digest}
+                    )
                 continue
 
             if response.finish_reason != "stop":
                 raise self._fail(
                     "final response has an invalid finish reason",
                     stage="final_response_validation",
-                    error_type="ValueError",
+                    code=AgentErrorCode.PROVIDER_ERROR,
+                    details={
+                        "source": "model_response",
+                        "finish_reason": response.finish_reason,
+                    },
                 )
             if not response.content:
                 raise self._fail(
                     "final response content is empty",
                     stage="final_response_validation",
-                    error_type="ValueError",
+                    code=AgentErrorCode.INVALID_MODEL_RESPONSE,
                 )
             if stream_error is not None:
                 raise self._fail(
                     str(stream_error),
                     stage="final_response_validation",
-                    error_type=type(stream_error).__name__,
+                    code=AgentErrorCode.INVALID_MODEL_RESPONSE,
+                    details={"error_type": type(stream_error).__name__},
                 ) from stream_error
             try:
                 tail = decoder.finish()
@@ -556,7 +690,8 @@ class AgentRunner:
                 raise self._fail(
                     str(error),
                     stage="final_response_validation",
-                    error_type=type(error).__name__,
+                    code=AgentErrorCode.INVALID_MODEL_RESPONSE,
+                    details={"error_type": type(error).__name__},
                 ) from error
             final_message: dict[str, Any] = {
                 "role": "assistant",
@@ -575,9 +710,10 @@ class AgentRunner:
             )
 
         raise self._fail(
-            "model request limit reached",
+            f"已达到最大迭代次数（{self._max_iterations} 次），本次回答未能完成。",
             stage="run_control",
-            error_type="SearchLimitError",
+            code=AgentErrorCode.REACT_ITERATION_LIMIT,
+            details={"max_iterations": self._max_iterations},
         )
 
     def run(

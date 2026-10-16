@@ -40,6 +40,7 @@ class ModelSettings:
     base_url: str = "https://api.deepseek.com"
     model: str = "deepseek-flash"
     reasoning_effort: str = "high"
+    max_agent_iterations: int = 10
     enabled: bool = False
 
     def __post_init__(self) -> None:
@@ -49,6 +50,12 @@ class ModelSettings:
             raise SettingsError("model is not supported")
         if self.reasoning_effort not in {"none", "low", "high", "max"}:
             raise SettingsError("reasoning effort is not supported")
+        if (
+            isinstance(self.max_agent_iterations, bool)
+            or not isinstance(self.max_agent_iterations, int)
+            or self.max_agent_iterations < 1
+        ):
+            raise SettingsError("max agent iterations must be a positive integer")
         object.__setattr__(self, "base_url", _normalize_base_url(self.base_url))
 
     @property

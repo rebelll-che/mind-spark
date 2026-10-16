@@ -10,6 +10,7 @@ def test_default_settings_match_the_approved_deepseek_connection() -> None:
     assert settings.base_url == "https://api.deepseek.com"
     assert settings.model == "deepseek-flash"
     assert settings.reasoning_effort == "high"
+    assert settings.max_agent_iterations == 10
     assert not settings.enabled
     assert settings.context_window == 1_000_000
     assert settings.max_output_tokens == 8192
@@ -31,12 +32,18 @@ def test_settings_normalize_https_url_and_reject_unsupported_values() -> None:
         ModelSettings(reasoning_effort="medium")
     with pytest.raises(SettingsError, match="credentials"):
         ModelSettings(base_url="https://user:secret@api.deepseek.com")
+    with pytest.raises(SettingsError, match="iterations"):
+        ModelSettings(max_agent_iterations=0)
+    with pytest.raises(SettingsError, match="iterations"):
+        ModelSettings(max_agent_iterations=True)
 
 
 def test_connection_signature_changes_with_connection_or_key_revision() -> None:
     original = ModelSettings()
     changed_path = ModelSettings(base_url="https://api.deepseek.com/v1")
+    changed_iterations = ModelSettings(max_agent_iterations=20)
 
     assert original.connection_signature(1) == original.connection_signature(1)
     assert original.connection_signature(1) != original.connection_signature(2)
     assert original.connection_signature(1) != changed_path.connection_signature(1)
+    assert original.connection_signature(1) == changed_iterations.connection_signature(1)

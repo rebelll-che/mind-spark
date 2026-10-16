@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -141,6 +142,12 @@ class SettingsDialog(QDialog):
         self.reasoning_combo.addItems(["none", "low", "high", "max"])
         self.reasoning_combo.setCurrentText(self._loaded.settings.reasoning_effort)
         form.addRow("推理强度", self.reasoning_combo)
+        self.max_iterations_spin = QSpinBox(self)
+        self.max_iterations_spin.setRange(1, 2_147_483_647)
+        self.max_iterations_spin.setValue(
+            self._loaded.settings.max_agent_iterations
+        )
+        form.addRow("最大 Agent 迭代次数", self.max_iterations_spin)
         self.enabled_checkbox = QCheckBox("启用在线模型连接", self)
         self.enabled_checkbox.setObjectName("enabledCheckbox")
         self.enabled_checkbox.setChecked(self._loaded.settings.enabled)
@@ -181,6 +188,7 @@ class SettingsDialog(QDialog):
         return ModelSettings(
             base_url=self.base_url_edit.text(),
             reasoning_effort=self.reasoning_combo.currentText(),
+            max_agent_iterations=self.max_iterations_spin.value(),
             enabled=self.enabled_checkbox.isChecked(),
         )
 
@@ -203,6 +211,7 @@ class SettingsDialog(QDialog):
             self.base_url_edit,
             self.api_key_edit,
             self.reasoning_combo,
+            self.max_iterations_spin,
             self.enabled_checkbox,
             self.save_button,
             self.delete_key_button,

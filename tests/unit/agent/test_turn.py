@@ -5,6 +5,7 @@ from persona_atlas.agent.context import (
 )
 from persona_atlas.agent.final_response import FinalResponse
 from persona_atlas.agent.runner import (
+    AgentErrorCode,
     AgentRunError,
     AgentRunResult,
     TraceEvent,
@@ -51,6 +52,8 @@ class FakeRunner:
             raise AgentRunError(
                 "generation failed",
                 (TraceEvent(0, "error", 4, {"message": "generation failed"}),),
+                code=AgentErrorCode.MATERIAL_ERROR,
+                details={"error_type": "RetrievalError"},
             )
         return self.result
 
@@ -142,6 +145,8 @@ def test_turn_error_keeps_summary_update_and_combined_trace() -> None:
     try:
         turn.execute([], {"role": "user", "content": "当前问题"})
     except AgentTurnError as error:
+        assert error.code == AgentErrorCode.MATERIAL_ERROR
+        assert error.details == {"error_type": "RetrievalError"}
         assert error.summary_update == plan.summary_update
         assert [event.kind for event in error.trace] == [
             TraceKind.MODEL_REQUEST,
@@ -159,6 +164,7 @@ def test_summary_failure_keeps_request_and_safe_error_in_trace() -> None:
     try:
         turn.execute([], {"role": "user", "content": "当前问题"})
     except AgentTurnError as error:
+        assert error.code == AgentErrorCode.PROVIDER_ERROR
         assert [event.kind for event in error.trace] == [
             TraceKind.MODEL_REQUEST,
             TraceKind.ERROR,
@@ -166,7 +172,9 @@ def test_summary_failure_keeps_request_and_safe_error_in_trace() -> None:
         assert error.trace[0].payload["request"]["messages"][-1]["content"] == "旧问题"
         assert error.trace[1].payload == {
             "stage": "context_compression",
-            "error_type": "RuntimeError",
+            "code": "provider_error",
+            "message": "conversation summary failed (RuntimeError)",
+            "details": {"error_type": "RuntimeError"},
         }
         assert error.trace[1].elapsed_ms == 27
     else:

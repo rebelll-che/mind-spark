@@ -6,7 +6,6 @@ import pytest
 from persona_atlas.corpus.indexing import build_index
 from persona_atlas.retrieval.search import (
     RetrievalError,
-    SearchClosedError,
     SearchSession,
     load_fragments,
     read_corpus_digest,
@@ -131,32 +130,27 @@ def test_search_quotes_fts_control_characters(tmp_path: Path) -> None:
     assert all(result.fragment_id.startswith("frag_") for result in results)
 
 
-def test_search_session_closes_after_no_new_fragment(tmp_path: Path) -> None:
+def test_search_session_can_continue_after_no_new_fragment(tmp_path: Path) -> None:
     index_path = build_small_index(tmp_path)
     session = SearchSession(index_path)
 
     first = session.search("异化")
     second = session.search("异化")
     digest = read_corpus_digest(index_path)
-    index_path.unlink()
-
     assert first.fragments
     assert first.corpus_digest == digest
     assert "corpus_digest" not in first.to_tool_dict()
-    assert first.corpus_digest == digest
-    assert first.searches_remaining == 2
-    assert not first.search_closed
+    assert "searches_remaining" not in first.to_tool_dict()
+    assert "search_closed" not in first.to_tool_dict()
     assert second.fragments == ()
-    assert second.search_closed
-    assert second.searches_remaining == 1
-    with pytest.raises(SearchClosedError, match="closed"):
-        session.search("劳动")
+    third = session.search("劳动")
+    assert third.query == "劳动"
 
 
-def test_search_session_limits_each_search_total_fragments_and_calls(
+def test_search_session_limits_each_call_but_not_total_fragments_or_calls(
     tmp_path: Path,
 ) -> None:
-    for group in ("alpha", "beta", "gamma"):
+    for group in ("alpha", "beta", "gamma", "delta"):
         for number in range(7):
             create_work(
                 tmp_path,
@@ -168,20 +162,19 @@ def test_search_session_limits_each_search_total_fragments_and_calls(
     build_index(tmp_path / "works", index_path, tmp_path)
     session = SearchSession(index_path)
 
-    responses = [session.search(group) for group in ("alpha", "beta", "gamma")]
+    responses = [
+        session.search(group)
+        for group in ("alpha", "beta", "gamma", "delta")
+    ]
 
-    assert [len(response.fragments) for response in responses] == [6, 6, 6]
+    assert [len(response.fragments) for response in responses] == [6, 6, 6, 6]
     all_ids = [
         fragment.fragment_id
         for response in responses
         for fragment in response.fragments
     ]
-    assert len(all_ids) == 18
-    assert len(set(all_ids)) == 18
-    assert responses[-1].search_closed
-    assert responses[-1].searches_remaining == 0
-    with pytest.raises(SearchClosedError, match="closed"):
-        session.search("delta")
+    assert len(all_ids) == 24
+    assert len(set(all_ids)) == 24
 
 
 def test_search_session_opens_lazily_when_no_corpus_is_prepared(tmp_path: Path) -> None:

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from persona_atlas.agent.final_response import FinalResponse
+from persona_atlas.agent.runner import AgentErrorCode, TraceEvent
 from persona_atlas.agent.turn import AgentTurnError, AgentTurnResult
 from persona_atlas.llm.settings import ModelSettings
 from persona_atlas.paths import resolve_app_paths
@@ -20,7 +21,33 @@ class SuccessfulTurn:
 
 class FailedTurn:
     def execute(self, history, current_user_message, summary):
-        raise AgentTurnError("network failed", (), None)
+        raise AgentTurnError(
+            "provider failed",
+            (
+                TraceEvent(
+                    0,
+                    "error",
+                    0,
+                    {
+                        "stage": "model_request",
+                        "code": "provider_error",
+                        "message": "model request failed",
+                        "details": {
+                            "source": "provider_exception",
+                            "status_code": 401,
+                            "message": "invalid key",
+                        },
+                    },
+                ),
+            ),
+            None,
+            code=AgentErrorCode.PROVIDER_ERROR,
+            details={
+                "source": "provider_exception",
+                "status_code": 401,
+                "message": "invalid key",
+            },
+        )
 
 
 def test_worker_emits_success_without_touching_ui_database(tmp_path: Path, qtbot) -> None:
@@ -56,8 +83,8 @@ def test_worker_returns_safe_failure_and_trace(tmp_path: Path, qtbot) -> None:
 
     worker.run()
 
-    assert failures[0][0] == "无法连接在线模型，请检查网络或 API 地址。"
-    assert failures[0][1] == ()
+    assert failures[0][0] == "模型服务请求失败（HTTP 401）：invalid key"
+    assert failures[0][1][0].payload["code"] == "provider_error"
 
 
 def test_worker_initialization_failure_has_a_safe_trace_event(tmp_path: Path, qtbot) -> None:
@@ -83,21 +110,49 @@ def test_worker_initialization_failure_has_a_safe_trace_event(tmp_path: Path, qt
     assert trace[0].kind == "error"
     assert trace[0].payload == {
         "stage": "initialization",
-        "error_type": "RuntimeError",
+        "code": "unexpected_error",
+        "message": "回答没有完整生成，可以重试。",
+        "details": {"error_type": "RuntimeError"},
     }
     assert "secret setup detail" not in str(trace[0].payload)
 
 
 def test_model_failures_explain_whether_settings_can_help() -> None:
-    authentication = _safe_failure("model request failed (AuthenticationError)")
-    configuration = _safe_failure("model request failed (BadRequestError)")
-    network = _safe_failure("model request failed (APIConnectionError)")
-    materials = _safe_failure("material index unavailable")
+    authentication = {
+        "source": "provider_exception",
+        "status_code": 401,
+        "message": "invalid key",
+    }
+    limited = {
+        "source": "provider_exception",
+        "status_code": 429,
+        "message": "rate limited",
+    }
+    authentication_trace = (
+        TraceEvent(
+            0,
+            "error",
+            0,
+            {
+                "code": "provider_error",
+                "details": authentication,
+            },
+        ),
+    )
+    limited_trace = (
+        TraceEvent(
+            0,
+            "error",
+            0,
+            {"code": "provider_error", "details": limited},
+        ),
+    )
 
-    assert authentication == "API Key 无效或没有访问权限，请检查模型设置。"
-    assert configuration == "API 地址或模型配置不可用，请检查模型设置。"
-    assert network == "无法连接在线模型，请检查网络或 API 地址。"
-    assert failure_needs_settings(authentication)
-    assert failure_needs_settings(configuration)
-    assert failure_needs_settings(network)
-    assert not failure_needs_settings(materials)
+    assert _safe_failure(AgentErrorCode.PROVIDER_ERROR, authentication) == (
+        "模型服务请求失败（HTTP 401）：invalid key"
+    )
+    assert _safe_failure(AgentErrorCode.MATERIAL_ERROR, {}) == (
+        "本地材料库暂时不可用，请检查材料库后重试。"
+    )
+    assert failure_needs_settings("provider_error", authentication)
+    assert not failure_needs_settings("provider_error", limited)
