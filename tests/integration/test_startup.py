@@ -58,3 +58,47 @@ def test_database_upgrade_failure_stops_before_window_creation(
         app_main.create_main_window(paths)
 
     assert not window_was_created
+
+
+def test_main_shows_a_log_independent_error_when_data_directory_is_unwritable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    paths = resolve_app_paths(tmp_path)
+    messages: list[tuple[str, str]] = []
+    window_was_created = False
+
+    class FakeApplication:
+        def __init__(self, _arguments) -> None:
+            pass
+
+    def fail_logging(_paths) -> None:
+        raise PermissionError("access denied")
+
+    def record_window_creation(_paths=None):
+        nonlocal window_was_created
+        window_was_created = True
+
+    monkeypatch.setattr(app_main, "QApplication", FakeApplication)
+    monkeypatch.setattr(app_main, "configure_application_appearance", lambda _app: None)
+    monkeypatch.setattr(app_main, "resolve_app_paths", lambda: paths)
+    monkeypatch.setattr(app_main, "configure_application_logging", fail_logging)
+    monkeypatch.setattr(app_main, "create_main_window", record_window_creation)
+    monkeypatch.setattr(
+        app_main.QMessageBox,
+        "critical",
+        lambda _parent, title, message: messages.append((title, message)),
+    )
+
+    assert app_main.main() == 1
+    assert not window_was_created
+    assert messages == [
+        (
+            "Persona Atlas 无法启动",
+            "当前启动方式无法访问统一数据目录：\n"
+            f"{paths.root}\n\n"
+            "程序没有创建另一套数据。请从文件资源管理器运行应用，"
+            "或让 Codex 使用 Windows 桌面启动方式。",
+        )
+    ]
+    assert not paths.user_db.exists()

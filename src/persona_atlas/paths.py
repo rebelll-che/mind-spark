@@ -2,9 +2,38 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
+import sys
+from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
+
+
+class DataDirectoryUnavailableError(OSError):
+    """Raised when the process cannot safely use the shared data directory."""
+
+
+class _Guid(ctypes.Structure):
+    """Windows GUID structure used by the Known Folder API."""
+
+    _fields_ = (
+        ("data1", wintypes.DWORD),
+        ("data2", wintypes.WORD),
+        ("data3", wintypes.WORD),
+        ("data4", ctypes.c_ubyte * 8),
+    )
+
+
+_FOLDERID_LOCAL_APP_DATA = _Guid(
+    0xF1B32785,
+    0x6FBA,
+    0x4FCF,
+    (ctypes.c_ubyte * 8)(0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91),
+)
+_KF_FLAG_NO_PACKAGE_REDIRECTION = 0x00010000
+_APPMODEL_ERROR_NO_PACKAGE = 15700
+_ERROR_INSUFFICIENT_BUFFER = 122
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,14 +50,90 @@ class AppPaths:
     logs: Path
 
 
+def _windows_process_has_package_identity() -> bool:
+    """Return whether Windows treats the current process as a packaged app."""
+
+    try:
+        get_package_name = ctypes.windll.kernel32.GetCurrentPackageFullName
+    except (AttributeError, OSError) as error:
+        raise DataDirectoryUnavailableError(
+            "无法检查当前 Windows 进程的软件包身份。"
+        ) from error
+
+    get_package_name.argtypes = (
+        ctypes.POINTER(wintypes.UINT),
+        wintypes.LPWSTR,
+    )
+    get_package_name.restype = wintypes.LONG
+    package_name_length = wintypes.UINT(0)
+    result = get_package_name(ctypes.byref(package_name_length), None)
+    if result == _APPMODEL_ERROR_NO_PACKAGE:
+        return False
+    if result in (0, _ERROR_INSUFFICIENT_BUFFER):
+        return True
+    raise DataDirectoryUnavailableError(
+        f"无法判断当前 Windows 进程的软件包身份（错误代码 {result}）。"
+    )
+
+
+def _windows_local_app_data_known_folder() -> Path:
+    """Resolve the physical per-user LocalAppData folder through Windows."""
+
+    path_pointer = ctypes.c_wchar_p()
+    try:
+        get_known_folder_path = ctypes.windll.shell32.SHGetKnownFolderPath
+        get_known_folder_path.argtypes = (
+            ctypes.POINTER(_Guid),
+            wintypes.DWORD,
+            wintypes.HANDLE,
+            ctypes.POINTER(ctypes.c_wchar_p),
+        )
+        get_known_folder_path.restype = ctypes.c_long
+        result = get_known_folder_path(
+            ctypes.byref(_FOLDERID_LOCAL_APP_DATA),
+            _KF_FLAG_NO_PACKAGE_REDIRECTION,
+            None,
+            ctypes.byref(path_pointer),
+        )
+    except (AttributeError, OSError) as error:
+        raise DataDirectoryUnavailableError(
+            "无法读取 Windows 当前用户的本地应用数据目录。"
+        ) from error
+
+    try:
+        if result != 0:
+            raise DataDirectoryUnavailableError(
+                f"无法读取 Windows 当前用户的本地应用数据目录（错误代码 {result}）。"
+            )
+        if not path_pointer.value:
+            raise DataDirectoryUnavailableError(
+                "Windows 返回的本地应用数据目录为空。"
+            )
+        return Path(path_pointer.value)
+    finally:
+        if path_pointer:
+            ctypes.windll.ole32.CoTaskMemFree(
+                ctypes.cast(path_pointer, ctypes.c_void_p)
+            )
+
+
 def resolve_app_paths(local_app_data: Path | None = None) -> AppPaths:
     """Resolve application paths below the Windows local application directory."""
 
     if local_app_data is None:
-        configured_path = os.environ.get("LOCALAPPDATA", "").strip()
-        if not configured_path:
-            raise RuntimeError("LOCALAPPDATA is not configured")
-        local_app_data = Path(configured_path)
+        if sys.platform == "win32":
+            if _windows_process_has_package_identity():
+                raise DataDirectoryUnavailableError(
+                    "当前启动方式具有 Windows 软件包身份，可能重定向应用数据。"
+                )
+            local_app_data = _windows_local_app_data_known_folder()
+        else:
+            configured_path = os.environ.get("LOCALAPPDATA", "").strip()
+            if not configured_path:
+                raise DataDirectoryUnavailableError(
+                    "LOCALAPPDATA is not configured"
+                )
+            local_app_data = Path(configured_path)
 
     root = local_app_data / "PersonaAtlas"
     corpus = root / "corpus"

@@ -47,21 +47,38 @@ def main() -> int:
 
     application = QApplication(sys.argv)
     configure_application_appearance(application)
-    paths = resolve_app_paths()
-    logger = configure_application_logging(paths)
-    logger.info("application starting")
+    paths: AppPaths | None = None
+    logger: logging.Logger | None = None
     try:
+        paths = resolve_app_paths()
+        logger = configure_application_logging(paths)
+        logger.info("application starting; data_root=%s", paths.root)
         window = create_main_window(paths)
     except Exception:
-        logger.exception("application startup failed")
+        if logger is None:
+            data_root = (
+                str(paths.root)
+                if paths is not None
+                else "Windows 当前用户的 LocalAppData 已知目录下的 PersonaAtlas"
+            )
+            message = (
+                "当前启动方式无法访问统一数据目录：\n"
+                f"{data_root}\n\n"
+                "程序没有创建另一套数据。请从文件资源管理器运行应用，"
+                "或让 Codex 使用 Windows 桌面启动方式。"
+            )
+        else:
+            logger.exception("application startup failed")
+            message = "本地数据初始化失败。请查看统一数据目录中的 logs/app.log。"
         QMessageBox.critical(
             None,
             "Persona Atlas 无法启动",
-            "本地数据初始化失败。请查看应用数据目录中的 logs/app.log。",
+            message,
         )
         return 1
 
     def log_unhandled_exception(error_type, error, traceback) -> None:
+        assert logger is not None
         logger.error(
             "unhandled application error",
             exc_info=(error_type, error, traceback),
