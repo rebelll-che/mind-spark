@@ -160,6 +160,8 @@ def test_default_system_prompt_states_evidence_output_boundaries(
     assert "先写完 answer，再从 answer 中逐字复制 claim_text" in prompt
     assert "evidence 为空时" in prompt
     assert "不得包含人物事实、经历、观点、作品内容、引文或思想框架分析" in prompt
+    assert "普通交流只能回应用户当下的话" in prompt
+    assert "不得以第一人称添加人物传记、回忆、写作经历、健康情况或其他人物信息" in prompt
 
 
 def test_context_keeps_valid_tool_pair_and_loads_visible_material(
