@@ -33,9 +33,9 @@
 
 ## 当前文档
 
-- [`design.md`](design.md)：产品行为和交互设计；本轮局部返工状态为 `In review`，批准基线仍保留在页头。
-- [`implementation.md`](implementation.md)：技术方案；本轮局部返工状态为 `In review`，空依据普通聊天的处理方式尚未确定。
-- [`acceptance.md`](acceptance.md)：当前版本的完整验收标准和实际结果，状态为 `In review`。
+- [`design.md`](design.md)：当前批准的产品行为和交互设计，状态为 `Approved`。
+- [`implementation.md`](implementation.md)：当前批准的技术方案，状态为 `Approved`；正在实现空依据普通聊天的最后一次提示词验证方案。
+- [`acceptance.md`](acceptance.md)：当前批准的完整验收标准和实际结果，状态为 `Approved`。
 - [`development-log.md`](development-log.md)：本版本重要的产品与开发变化、审查结果和人工批准证据。
 
 旧技术方案曾完成多轮独立审查，但用户在人工审查中持续发现过度设计和 Agent 运行方式偏离。第 16 至 21 轮通过独立复核的候选仍裁掉历史工具消息，再用本地文字规则选择旧材料，并在最终回答后增加一次依据匹配模型调用。用户没有批准该候选。commit `944d503` 记录的下一版候选也因 Agent 响应判断、搜索调用和材料片段编号仍不够清楚而被退回。当前批准方案只保留一个搜索工具、真实会话消息、一个贯穿全部材料关系的 `fragment_id`，以及一次同时包含正文与依据关系的最终响应；模型可以在同一响应提出多个搜索调用，程序按顺序执行，整个循环只受可配置的 ReAct 迭代上限约束。该调整由 `PD-006` 和 `CHG-0.1.0-005` 记录。

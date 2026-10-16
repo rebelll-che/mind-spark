@@ -1,10 +1,12 @@
 # Persona Atlas v0.1.0 验收标准
 
-> 状态：In review
+> 状态：Approved
 >
 > 本轮返工基于批准修订：`d056d39`（用户于 2026-10-16 批准）
 >
-> 对应技术方案：`implementation.md` In review（`CHG-0.1.0-005` 最终依据关系容错与空依据普通聊天边界）
+> 对应技术方案：`implementation.md` Approved（`CHG-0.1.0-005` 最终依据关系容错与空依据普通聊天边界）
+>
+> 用户于 2026-10-16 批准 commit `a83c99a` 中的验收标准并要求重新运行真实案例。
 
 ## 1. 验收目的
 
