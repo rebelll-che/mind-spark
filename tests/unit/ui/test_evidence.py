@@ -1,7 +1,11 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QWidget
 
-from persona_atlas.ui.evidence import EvidencePanel, format_location
+from persona_atlas.ui.evidence import (
+    EvidencePanel,
+    _CachedWordWrapLabel,
+    format_location,
+)
 
 
 def evidence() -> tuple[dict[str, object], ...]:
@@ -29,6 +33,30 @@ def evidence() -> tuple[dict[str, object], ...]:
             ),
         },
     )
+
+
+def test_wrapped_evidence_text_reuses_measurement_at_the_same_width(qtbot) -> None:
+    label = _CachedWordWrapLabel("一段需要自动换行的材料文字。")
+    qtbot.addWidget(label)
+    measured_widths: list[int] = []
+    original_measure = label._measure_height_for_width
+
+    def measure(width: int) -> int:
+        measured_widths.append(width)
+        return original_measure(width)
+
+    label._measure_height_for_width = measure
+
+    first_height = label.heightForWidth(320)
+    second_height = label.heightForWidth(320)
+    label.heightForWidth(480)
+
+    assert second_height == first_height
+    assert measured_widths == [320, 480]
+
+    label.setText("文字改变后需要重新计算。")
+    label.heightForWidth(320)
+    assert measured_widths == [320, 480, 320]
 
 
 def test_evidence_expands_below_answer_without_showing_internal_id(qtbot) -> None:
@@ -97,6 +125,7 @@ def test_evidence_card_separates_answer_statement_from_material(qtbot) -> None:
     ):
         label = panel.findChild(QLabel, object_name)
         assert label is not None
+        assert isinstance(label, _CachedWordWrapLabel)
         assert label.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse
 
 

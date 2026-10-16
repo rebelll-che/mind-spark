@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (
     QFrame,
     QLabel,
@@ -21,6 +21,43 @@ _DATE_LABELS = {
     "published": "发表",
     "revised": "修订",
 }
+
+
+class _CachedWordWrapLabel(QLabel):
+    """Reuse Qt's wrapped-text height while the text and width are unchanged."""
+
+    def __init__(
+        self,
+        text: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
+        self._height_for_width_cache: dict[int, int] = {}
+        super().__init__(text, parent)
+
+    def _clear_height_cache(self) -> None:
+        self._height_for_width_cache.clear()
+
+    def _measure_height_for_width(self, width: int) -> int:
+        return super().heightForWidth(width)
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt API name
+        if width not in self._height_for_width_cache:
+            self._height_for_width_cache[width] = self._measure_height_for_width(width)
+        return self._height_for_width_cache[width]
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt API name
+        self._clear_height_cache()
+        super().setText(text)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API name
+        if event.type() in {
+            QEvent.Type.FontChange,
+            QEvent.Type.ApplicationFontChange,
+            QEvent.Type.StyleChange,
+            QEvent.Type.ContentsRectChange,
+        }:
+            self._clear_height_cache()
+        super().changeEvent(event)
 
 
 def format_location(fragment: Mapping[str, Any]) -> str:
@@ -128,7 +165,7 @@ class EvidencePanel(QWidget):
                 card.setObjectName("evidenceCard")
                 card_layout = QVBoxLayout(card)
                 card_layout.setSpacing(4)
-                heading = QLabel(
+                heading = _CachedWordWrapLabel(
                     f"{card_number}. {fragment.get('title', '未命名材料')}",
                     card,
                 )
@@ -142,7 +179,7 @@ class EvidencePanel(QWidget):
 
                 edition = str(fragment.get("edition") or "")
                 if edition:
-                    edition_label = QLabel(f"版本：{edition}", card)
+                    edition_label = _CachedWordWrapLabel(f"版本：{edition}", card)
                     edition_label.setTextFormat(Qt.TextFormat.PlainText)
                     edition_label.setObjectName("evidenceEdition")
                     edition_label.setWordWrap(True)
@@ -153,7 +190,7 @@ class EvidencePanel(QWidget):
 
                 location = format_location(fragment)
                 if location:
-                    location_label = QLabel(f"位置：{location}", card)
+                    location_label = _CachedWordWrapLabel(f"位置：{location}", card)
                     location_label.setTextFormat(Qt.TextFormat.PlainText)
                     location_label.setObjectName("evidenceLocation")
                     location_label.setWordWrap(True)
@@ -175,7 +212,7 @@ class EvidencePanel(QWidget):
                         Qt.TextInteractionFlag.TextSelectableByMouse
                     )
                     claim_layout.addWidget(claim_heading)
-                    claim_label = QLabel(claim_text, claim_block)
+                    claim_label = _CachedWordWrapLabel(claim_text, claim_block)
                     claim_label.setTextFormat(Qt.TextFormat.PlainText)
                     claim_label.setObjectName("evidenceClaim")
                     claim_label.setWordWrap(True)
@@ -197,7 +234,9 @@ class EvidencePanel(QWidget):
                     Qt.TextInteractionFlag.TextSelectableByMouse
                 )
                 source_layout.addWidget(source_heading)
-                excerpt = QLabel(str(fragment.get("text") or ""), source_block)
+                excerpt = _CachedWordWrapLabel(
+                    str(fragment.get("text") or ""), source_block
+                )
                 excerpt.setTextFormat(Qt.TextFormat.PlainText)
                 excerpt.setObjectName("evidenceExcerpt")
                 excerpt.setWordWrap(True)
