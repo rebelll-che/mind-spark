@@ -157,11 +157,14 @@ def test_default_system_prompt_states_evidence_output_boundaries(
     )
 
     prompt = str(plan.messages[0]["content"]).replace("\n", "")
+    assert "基于内部材料构建的卡尔·马克思思想模型" in prompt
+    assert "不是真实的马克思" in prompt
+    assert "当前人物是卡尔·马克思" not in prompt
     assert "先写完 answer，再从 answer 中逐字复制 claim_text" in prompt
-    assert "evidence 为空时" in prompt
-    assert "不得包含人物事实、经历、观点、作品内容、引文或思想框架分析" in prompt
-    assert "普通交流只能回应用户当下的话" in prompt
-    assert "不得以第一人称添加人物传记、回忆、写作经历、健康情况或其他人物信息" in prompt
+    assert "在开始输出最终 JSON 前，先决定本次 evidence 是否为空" in prompt
+    assert "evidence 为空时，answer 只能回应当前对话" in prompt
+    assert "可以使用只描述当前对话的第一人称" in prompt
+    assert "不能声称自己经历过真实历史事件" in prompt
 
 
 def test_context_keeps_valid_tool_pair_and_loads_visible_material(
