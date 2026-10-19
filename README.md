@@ -8,6 +8,7 @@ Persona Atlas 基于人物公开或已授权的书籍、文章、访谈等资料
 
 - [产品定位与演进](docs/product.md)：保存当前有效的产品定位、问题定义、产品原则、长期路线和跨版本成功标准。
 - [当前技术结构](docs/architecture.md)：说明系统目前怎样组织 Agent、上下文、工具、会话恢复、Trace、语料搜索和证据。
+- [项目讲解与面试准备](docs/interview-guide.md)：从产品愿景、AI Coding 方法、工程实现、关键问题和验证结果五个角度讲解项目，并链接到各项事实的标准来源。
 - [当前版本](docs/versions/current/README.md)：`v0.1.0` 的目标、状态和版本文档入口。
 - [项目协作与管理规则](AGENTS.md)：任务分级、设计、实现、验收、复盘、文档和版本管理规则。
 - [项目管理方法变更记录](docs/management-log.md)：说明重要管理方法为什么调整、想解决什么、实际改了什么以及结果怎样。
@@ -58,6 +59,7 @@ persona-atlas/
 └─ docs/
    ├─ product.md           # 产品定位、原则和跨版本演进路线
    ├─ architecture.md      # 当前实际系统的跨版本技术结构
+   ├─ interview-guide.md   # 项目讲解、面试问答和原始证据索引
    ├─ project-decisions.md # 跨版本的重要产品决定
    ├─ management-log.md    # 项目管理方法的重要变更
    └─ versions/

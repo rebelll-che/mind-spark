@@ -4,7 +4,7 @@
 >
 > 本轮返工基于批准修订：`d056d39`（用户于 2026-10-16 批准）
 >
-> 本轮待审调整：`CHG-0.1.0-005` 删除 `claim_text` 与正文的字符串包含检查；针对空依据普通聊天的真实失败，重写人物身份提示，并要求模型在开始最终 JSON 前先决定是否需要材料，不增加模型调用、分类器、关键词拦截或固定路由。非法 JSON 仍按原规则拒绝，本轮不增加自动修复。
+> 本轮批准并已实现调整：`CHG-0.1.0-005` 删除 `claim_text` 与正文的字符串包含检查；针对空依据普通聊天的真实失败，重写人物身份提示，并要求模型在开始最终 JSON 前先决定是否需要材料，不增加模型调用、分类器、关键词拦截或固定路由。非法 JSON 仍按原规则拒绝，本轮不增加自动修复。
 >
 > 用户于 2026-10-16 批准 commit `a83c99a` 中的技术方案并要求重新运行真实案例。
 >
@@ -37,7 +37,7 @@
 | jieba | 把中文正文和问题拆成可搜索的词 | FTS5 默认不能很好识别中文词语边界 |
 | OpenAI Python SDK | 按 OpenAI 兼容格式调用 DeepSeek Chat Completions | 复用成熟客户端；模型供应商仍是 DeepSeek |
 | keyring | 把 API Key 保存到 Windows 凭据管理器 | 避免密钥明文进入配置、数据库和日志 |
-| PyMuPDF、python-docx、EbookLib、Beautiful Soup、defusedxml | 转换批准范围内的 PDF、DOCX、EPUB、HTML 和 FB2 | 每个库只处理一种首版确实需要的来源格式 |
+| pypdf、python-docx、EbookLib、Beautiful Soup、Python 标准 XML 解析 | 转换批准范围内的 PDF、DOCX、EPUB、HTML 和 FB2 | 每个工具只处理一种首版确实需要的来源格式，不为格式转换另建服务 |
 | PyYAML | 读取 Markdown 文件开头的少量材料信息 | 不自行编写 YAML 解析器 |
 | pytest、pytest-qt | 自动验证程序逻辑和主要桌面交互 | 大部分错误可以在不消耗真实 API 的情况下复现 |
 | PyInstaller | 生成 Windows 可运行目录 | 用户无需另外安装 Python |
