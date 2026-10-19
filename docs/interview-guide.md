@@ -1,6 +1,6 @@
 # Persona Atlas 项目讲解与面试准备
 
-> 状态：In review
+> 状态：Approved
 >
 > 最近核对代码：`316f0e5`
 >
