@@ -106,7 +106,7 @@ persona-atlas/
 - `docs/management-log.md`：项目管理方法的重要变更记录，说明为什么修改管理方法、想解决什么、实际改了什么以及结果怎样。
 - `docs/product.md`：产品定位、问题定义、产品原则、长期路线和跨版本成功标准。
 - `docs/architecture.md`：保存当前实际系统的跨版本技术结构、主要数据流、能力协作方式和关键技术取舍；面向项目介绍、技术交流和维护者理解。它描述当前系统，不记录变更历史，也不替代版本实现方案或工程规范。
-- `docs/interview-guide.md`：面向项目介绍、面试和技术交流的讲解入口；只组织并链接 `product.md`、`architecture.md`、`AGENTS.md`、当前版本文档、决定和复盘中的已核实事实，不成为产品、技术或流程标准源。标准来源变化后同步更新；发现冲突时以标准来源为准。
+- `docs/interview-guide.md`：面向项目介绍、面试和技术交流的讲解入口；只组织并链接 `product.md`、`architecture.md`、`AGENTS.md`、当前版本文档、决定和复盘中的已核实事实，不成为产品、技术或流程标准源。首次需要跨文档形成完整的项目讲解或面试材料时创建；本文引用的事实发生变化时同步更新；发现冲突时以标准来源为准。
 - `docs/engineering.md`：当前生效的项目级技术与开发规范；首次有成熟技术规则需要长期保存时创建。
 - `docs/lessons.md`：已经事实验证、可跨场景复用但尚不一定构成强制规范的经验；首次形成有效经验时创建。
 - `docs/project-decisions.md`：`product.md`、`architecture.md`、`engineering.md`、`lessons.md` 跨版本重要决定的唯一记录文件；首次发生此类决定时创建。
