@@ -40,6 +40,6 @@ where = ["src"]
 persona_atlas = ["assets/*.png", "assets/*.ico"]
 
 [tool.pytest.ini_options]
-addopts = "-ra --basetemp=.tmp/pytest"
+addopts = "-ra --basetemp=.pytest-tmp"
 testpaths = ["tests"]
 pythonpath = ["src"]

@@ -36,6 +36,7 @@
 - 正式私有语料包已从 `.tmp/corpus-package/` 移到 Git 忽略的 `corpus-package/`，保留 9 部规范化 Markdown 和 15 份原始文件；当前发布包、`.venv/` 和 Windows 用户数据没有改动。
 - 已删除 `.tmp/`、`build/`、四套旧 `dist/PersonaAtlas-CHG005*`、Python 与 pytest 缓存，共释放 `4,290,877,444` 字节；`dist/` 只保留当前 `PersonaAtlas/`。
 - 已删除两个无引用成员，并在 `pyproject.toml` 中直接声明代码实际导入的 `httpx`；没有改变对外接口或运行流程。
+- 清理后首次完整回归暴露出 pytest 的 `--basetemp=.tmp/pytest` 依赖预先存在的 `.tmp/` 父目录：缺少父目录时有 127 项在测试准备阶段报 `FileNotFoundError`，补回空父目录后单项对照测试立即通过。直接使用系统临时目录又会受 Codex 沙箱路径限制；最终改用仓库根目录下的单层 `.pytest-tmp/`，pytest 可以自行创建它，运行后可直接删除，不需要保留空父目录或新增启动脚本。
 - 状态文档已删除过期待办、重复阶段说明和固定旧测试数；`FND-016` 明确标注早期处理已被 `PD-006 / CHG-0.1.0-005` 替代。治理规则 `GOV-007` 的三个已审提交已按原顺序同步到当前分支。
 - 完整自动测试为 `253 passed`，Python 编译与依赖完整性检查通过。独立复核和人工验收尚未完成，因此本变更还不能关闭。
 
