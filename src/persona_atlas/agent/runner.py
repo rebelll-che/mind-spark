@@ -642,7 +642,6 @@ class AgentRunner:
                 original_user_content,
                 candidate_answer,
             )
-            self._check_limits()
         except AgentRunError:
             raise
         except Exception as error:
@@ -679,10 +678,20 @@ class AgentRunner:
             },
             duration_seconds=response.elapsed_ms / 1000,
         )
+        self._check_limits()
+
+        if response.finish_reason != "stop":
+            raise self._fail(
+                "checker response did not finish normally",
+                stage="empty_evidence_checker",
+                code=AgentErrorCode.PROVIDER_ERROR,
+                details={
+                    "source": "model_response",
+                    "finish_reason": response.finish_reason,
+                },
+            )
 
         try:
-            if response.finish_reason != "stop":
-                raise ValueError("checker response did not finish normally")
             if response.tool_calls:
                 raise ValueError("checker must not call tools")
             return self._parse_checker_decision(response.content)

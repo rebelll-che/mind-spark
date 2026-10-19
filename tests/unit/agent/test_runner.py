@@ -95,7 +95,10 @@ class FakeClient:
 
     def check_empty_evidence(self, original_user_content, candidate_answer):
         self.checker_calls.append((original_user_content, candidate_answer))
-        return self.checker_responses.pop(0)
+        response = self.checker_responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
 
 
 class FakeSearch:
@@ -153,6 +156,12 @@ def checker_response(
         reasoning_content=None,
         tool_calls=tool_calls,
     )
+
+
+def raw_checker_response(content: object) -> object:
+    response = checker_response("pass")
+    response.content = content
+    return response
 
 
 def tool_response(
@@ -352,6 +361,14 @@ def test_checker_retry_can_return_to_agent_and_search_material() -> None:
         checker_response("pass", tool_calls=({"id": "unexpected"},)),
         checker_response("unknown"),
         checker_response("retry", ""),
+        checker_response("pass", "不应携带反馈"),
+        checker_response("pass", content='{"decision":"pass"}'),
+        checker_response(
+            "pass",
+            content='{"decision":"pass","feedback":"","extra":true}',
+        ),
+        raw_checker_response(None),
+        raw_checker_response("   "),
     ],
 )
 def test_invalid_checker_response_fails_without_saving_candidate(response) -> None:
@@ -369,6 +386,97 @@ def test_invalid_checker_response_fails_without_saving_candidate(response) -> No
     assert caught.value.code == AgentErrorCode.INVALID_MODEL_RESPONSE
     assert caught.value.trace[-1].payload["stage"] == "empty_evidence_checker"
     assert resets == [True]
+
+
+def test_checker_abnormal_finish_reason_is_a_provider_error() -> None:
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(
+            FakeClient(
+                [[final_delta("候选回答", [])]],
+                [checker_response("pass", finish_reason="length")],
+            ),
+            FakeSearch([]),
+        ).run([{"role": "user", "content": "问题"}])
+
+    assert caught.value.code == AgentErrorCode.PROVIDER_ERROR
+    assert caught.value.details == {
+        "source": "model_response",
+        "finish_reason": "length",
+    }
+    assert caught.value.trace[-1].payload["stage"] == "empty_evidence_checker"
+
+
+def test_checker_provider_failure_keeps_provider_error_category() -> None:
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(
+            FakeClient(
+                [[final_delta("候选回答", [])]],
+                [RuntimeError("checker unavailable")],
+            ),
+            FakeSearch([]),
+        ).run([{"role": "user", "content": "问题"}])
+
+    assert caught.value.code == AgentErrorCode.PROVIDER_ERROR
+    assert caught.value.trace[-1].payload["stage"] == "empty_evidence_checker"
+    assert caught.value.trace[-1].payload["details"]["message"] == (
+        "checker unavailable"
+    )
+
+
+def test_checker_cancellation_is_not_misreported_as_provider_failure() -> None:
+    cancelled = Event()
+
+    class CancellingCheckerClient(FakeClient):
+        def check_empty_evidence(self, original_user_content, candidate_answer):
+            self.checker_calls.append((original_user_content, candidate_answer))
+            cancelled.set()
+            raise RuntimeError("request closed")
+
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(
+            CancellingCheckerClient([[final_delta("候选回答", [])]]),
+            FakeSearch([]),
+            is_cancelled=cancelled.is_set,
+        ).run([{"role": "user", "content": "问题"}])
+
+    assert caught.value.cancelled is True
+    assert caught.value.code == AgentErrorCode.UNEXPECTED_ERROR
+    assert caught.value.trace[-1].payload["stage"] == "empty_evidence_checker"
+
+
+def test_checker_response_is_traced_before_total_time_limit_error() -> None:
+    clock = ManualClock()
+
+    class SlowCheckerClient(FakeClient):
+        def check_empty_evidence(self, original_user_content, candidate_answer):
+            response = super().check_empty_evidence(
+                original_user_content,
+                candidate_answer,
+            )
+            clock.value = 10.0
+            return response
+
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(
+            SlowCheckerClient([[final_delta("候选回答", [])]]),
+            FakeSearch([]),
+            clock=clock,
+            max_run_seconds=10.0,
+        ).run([{"role": "user", "content": "问题"}])
+
+    assert caught.value.code == AgentErrorCode.UNEXPECTED_ERROR
+    assert [event.kind for event in caught.value.trace[-3:]] == [
+        TraceKind.MODEL_REQUEST,
+        TraceKind.MODEL_RESPONSE,
+        TraceKind.ERROR,
+    ]
+    response_event = caught.value.trace[-2]
+    assert response_event.payload["purpose"] == "empty_evidence_checker"
+    assert response_event.payload["content"] == (
+        '{"decision": "pass", "feedback": ""}'
+    )
+    assert response_event.duration_seconds == pytest.approx(0.025)
+    assert caught.value.trace[-1].duration_seconds is None
 
 
 def test_checker_retry_on_last_iteration_hits_existing_iteration_limit() -> None:

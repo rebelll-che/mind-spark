@@ -1,3 +1,7 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
 from persona_atlas.agent.context import (
@@ -11,12 +15,16 @@ from persona_atlas.agent.runner import (
     AgentErrorCode,
     AgentRunError,
     AgentRunResult,
+    AgentRunner,
     TraceEvent,
     TraceKind,
 )
 from persona_atlas.agent.turn import AgentTurn, AgentTurnError
-from persona_atlas.llm.client import SummaryResult
-from persona_atlas.retrieval.search import RetrievalError
+from persona_atlas.llm.client import ModelDelta, SummaryResult
+from persona_atlas.paths import resolve_app_paths
+from persona_atlas.retrieval.search import RetrievalError, SearchResponse
+from persona_atlas.storage.conversations import ConversationStore
+from persona_atlas.storage.database import initialize_user_database
 
 
 class FakeContextBuilder:
@@ -178,6 +186,137 @@ def test_turn_returns_only_new_api_messages_and_one_complete_trace() -> None:
     assert result.trace[1].duration_seconds == pytest.approx(0.018)
     assert result.trace[0].duration_seconds is None
     assert result.trace[2].duration_seconds is None
+
+
+def test_checker_retry_is_traced_but_not_restored_as_conversation_history(
+    tmp_path: Path,
+) -> None:
+    rejected = "我年轻时也经常这样。"
+    accepted = "听起来你现在很累，可以先休息一下。"
+
+    class CheckerClient:
+        def __init__(self) -> None:
+            self.responses = [
+                ModelDelta(
+                    response_id="candidate-1",
+                    model="deepseek-flash",
+                    content=json.dumps(
+                        {"answer": rejected, "evidence": []},
+                        ensure_ascii=False,
+                    ),
+                    finish_reason="stop",
+                ),
+                ModelDelta(
+                    response_id="candidate-2",
+                    model="deepseek-flash",
+                    content=json.dumps(
+                        {"answer": accepted, "evidence": []},
+                        ensure_ascii=False,
+                    ),
+                    finish_reason="stop",
+                ),
+            ]
+            self.checks = [
+                SimpleNamespace(
+                    content=json.dumps(
+                        {
+                            "decision": "retry",
+                            "feedback": "人物经历需要材料。",
+                        },
+                        ensure_ascii=False,
+                    ),
+                    response_id="checker-1",
+                    model="deepseek-flash",
+                    usage=None,
+                    elapsed_ms=10,
+                    finish_reason="stop",
+                    reasoning_content=None,
+                    tool_calls=(),
+                ),
+                SimpleNamespace(
+                    content='{"decision":"pass","feedback":""}',
+                    response_id="checker-2",
+                    model="deepseek-flash",
+                    usage=None,
+                    elapsed_ms=10,
+                    finish_reason="stop",
+                    reasoning_content=None,
+                    tool_calls=(),
+                ),
+            ]
+
+        def stream(self, messages, tools):
+            return [self.responses.pop(0)]
+
+        def build_checker_request(self, original_user_content, candidate_answer):
+            return {
+                "messages": [
+                    {"role": "user", "content": original_user_content},
+                    {"role": "assistant", "content": candidate_answer},
+                ]
+            }
+
+        def check_empty_evidence(self, original_user_content, candidate_answer):
+            return self.checks.pop(0)
+
+    class EmptySearch:
+        def search(self, query):
+            return SearchResponse(query, ())
+
+    current_user = {"role": "user", "content": "我最近总是熬夜，很累"}
+    plan = ContextPlan(
+        messages=(
+            {"role": "system", "content": "规则"},
+            current_user,
+        ),
+        visible_fragments={},
+        summary_update=None,
+        estimated_bytes=100,
+    )
+    turn = AgentTurn(
+        FakeContextBuilder(plan),
+        AgentRunner(CheckerClient(), EmptySearch()),
+    )
+    result = turn.execute([], current_user)
+
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    conversation = store.create_conversation()
+    started = store.start_run(conversation.id, current_user["content"])
+    store.complete_run(
+        started.run_id,
+        result.api_messages,
+        result.response,
+        result.trace,
+        message_metadata=result.message_metadata,
+    )
+    trace_text = json.dumps(
+        [event.payload for event in store.load_trace(started.run_id)],
+        ensure_ascii=False,
+    )
+    store.close()
+
+    reopened = ConversationStore(paths.user_db)
+    restored = reopened.load_messages(conversation.id)
+    reopened.close()
+
+    assert [message.api_message["role"] for message in restored] == [
+        "user",
+        "assistant",
+    ]
+    assert restored[0].api_message["content"] == current_user["content"]
+    assert restored[1].display_text == accepted
+    assert rejected not in json.dumps(
+        [message.api_message for message in restored],
+        ensure_ascii=False,
+    )
+    assert "程序边界检查反馈" not in json.dumps(
+        [message.api_message for message in restored],
+        ensure_ascii=False,
+    )
+    assert rejected in trace_text
+    assert "程序边界检查反馈" in trace_text
 
 
 def test_turn_error_keeps_summary_update_and_combined_trace() -> None:
