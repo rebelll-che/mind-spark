@@ -326,10 +326,6 @@ class SearchSession:
         self._corpus_digest: str | None = None
         self._seen_fragment_ids: set[str] = set()
 
-    @property
-    def visible_fragment_ids(self) -> frozenset[str]:
-        return frozenset(self._seen_fragment_ids)
-
     def search(self, query: str) -> SearchResponse:
         if self._corpus_digest is None:
             self._corpus_digest = read_corpus_digest(self._index_path)

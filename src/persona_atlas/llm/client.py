@@ -156,15 +156,6 @@ class DeepSeekClient:
             max_retries=0,
         )
 
-    def _usable_client(self) -> Any:
-        with self._stream_lock:
-            if self._client_needs_rebuild:
-                if not self._owns_client:
-                    raise RuntimeError("cancelled injected model client cannot be reused")
-                self._client = self._new_client()
-                self._client_needs_rebuild = False
-            return self._client
-
     def build_stream_request(
         self,
         messages: Sequence[dict[str, Any]],
