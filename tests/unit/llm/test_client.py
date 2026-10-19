@@ -178,6 +178,74 @@ def test_summary_call_has_no_tools_or_thinking() -> None:
     assert "response_format" not in request
 
 
+def test_empty_evidence_checker_uses_small_json_request_without_tools_or_thinking() -> None:
+    message = SimpleNamespace(
+        content='{"decision":"retry","feedback":"人物经历需要材料。"}',
+        reasoning_content=None,
+        tool_calls=[],
+    )
+    response = SimpleNamespace(
+        id="checker-1",
+        model="deepseek-flash",
+        usage=None,
+        choices=[SimpleNamespace(message=message, finish_reason="stop")],
+    )
+    completions = FakeCompletions([response])
+    client = DeepSeekClient(
+        ModelSettings(reasoning_effort="high"),
+        "secret",
+        client=FakeOpenAI(completions),
+    )
+
+    result = client.check_empty_evidence(
+        "我最近总是熬夜，很累",
+        "我年轻时也经常熬夜写作。",
+    )
+
+    request = completions.calls[0]
+    assert request == client.build_checker_request(
+        "我最近总是熬夜，很累",
+        "我年轻时也经常熬夜写作。",
+    )
+    assert request["stream"] is False
+    assert request["response_format"] == {"type": "json_object"}
+    assert request["max_tokens"] == 512
+    assert request["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert "tools" not in request
+    assert "reasoning_effort" not in request
+    assert "我最近总是熬夜，很累" in request["messages"][-1]["content"]
+    assert "我年轻时也经常熬夜写作。" in request["messages"][-1]["content"]
+    assert result.content == message.content
+    assert result.finish_reason == "stop"
+
+
+def test_empty_checker_content_is_returned_for_runner_validation() -> None:
+    response = SimpleNamespace(
+        id="checker-empty",
+        model="deepseek-flash",
+        usage=None,
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content=None,
+                    reasoning_content=None,
+                    tool_calls=[],
+                ),
+                finish_reason="stop",
+            )
+        ],
+    )
+    client = DeepSeekClient(
+        ModelSettings(),
+        "secret",
+        client=FakeOpenAI(FakeCompletions([response])),
+    )
+
+    result = client.check_empty_evidence("问题", "候选回答")
+
+    assert result.content is None
+
+
 def test_sdk_client_disables_automatic_paid_retries(monkeypatch) -> None:
     captured: dict[str, object] = {}
 

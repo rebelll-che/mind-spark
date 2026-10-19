@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 from threading import Event, Thread
+from types import SimpleNamespace
 
 import pytest
 
@@ -43,9 +44,15 @@ def fragment(identifier: str = "frag_1234567890abcdef") -> CorpusFragment:
 
 
 class FakeClient:
-    def __init__(self, responses: list[list[ModelDelta]]) -> None:
+    def __init__(
+        self,
+        responses: list[list[ModelDelta]],
+        checker_responses: list[object] | None = None,
+    ) -> None:
         self.responses = responses
+        self.checker_responses = list(checker_responses or [checker_response("pass")])
         self.calls: list[tuple[list[dict[str, object]], list[dict[str, object]]]] = []
+        self.checker_calls: list[tuple[str, str]] = []
 
     def stream(
         self,
@@ -66,6 +73,29 @@ class FakeClient:
             "max_tokens": 8192,
             "extra_body": {"thinking": {"type": "disabled"}},
         }
+
+    def build_checker_request(self, original_user_content, candidate_answer):
+        return {
+            "model": "deepseek-flash",
+            "messages": [
+                {"role": "system", "content": "检查空依据回答"},
+                {
+                    "role": "user",
+                    "content": (
+                        f"原始用户消息：\n{original_user_content}\n\n"
+                        f"候选回答：\n{candidate_answer}"
+                    ),
+                },
+            ],
+            "stream": False,
+            "response_format": {"type": "json_object"},
+            "max_tokens": 512,
+            "extra_body": {"thinking": {"type": "disabled"}},
+        }
+
+    def check_empty_evidence(self, original_user_content, candidate_answer):
+        self.checker_calls.append((original_user_content, candidate_answer))
+        return self.checker_responses.pop(0)
 
 
 class FakeSearch:
@@ -95,6 +125,33 @@ def final_delta(answer: str, evidence: list[dict[str, object]]) -> ModelDelta:
         model="deepseek-flash",
         content=content,
         finish_reason="stop",
+    )
+
+
+def checker_response(
+    decision: str,
+    feedback: str = "",
+    *,
+    content: str | None = None,
+    finish_reason: str = "stop",
+    tool_calls: tuple[dict[str, object], ...] = (),
+) -> object:
+    return SimpleNamespace(
+        content=(
+            content
+            if content is not None
+            else json.dumps(
+                {"decision": decision, "feedback": feedback},
+                ensure_ascii=False,
+            )
+        ),
+        response_id="checker-response",
+        model="deepseek-flash",
+        usage=None,
+        elapsed_ms=25,
+        finish_reason=finish_reason,
+        reasoning_content=None,
+        tool_calls=tool_calls,
     )
 
 
@@ -148,9 +205,12 @@ def test_ordinary_conversation_finishes_without_search() -> None:
     assert result.response.evidence == ()
     assert search.queries == []
     assert len(client.calls) == 1
+    assert client.checker_calls == [("你好", "你好，很高兴和你聊聊。")]
     assert "".join(visible) == result.response.answer
     assert result.messages[-1]["role"] == "assistant"
     assert [event.kind for event in result.trace] == [
+        TraceKind.MODEL_REQUEST,
+        TraceKind.MODEL_RESPONSE,
         TraceKind.MODEL_REQUEST,
         TraceKind.MODEL_RESPONSE,
     ]
@@ -174,6 +234,157 @@ def test_ordinary_conversation_finishes_without_search() -> None:
     assert result.trace[1].payload["tool_calls"] == []
     assert result.trace[1].payload["finish_reason"] == "stop"
     assert result.trace[1].payload["usage"] is None
+    assert result.trace[2].payload["purpose"] == "empty_evidence_checker"
+    assert result.trace[3].payload["purpose"] == "empty_evidence_checker"
+
+
+def test_non_empty_evidence_skips_empty_evidence_checker() -> None:
+    material = fragment()
+    client = FakeClient(
+        [[final_delta(
+            "劳动的对象是人的类生活的对象化。",
+            [{
+                "claim_text": "劳动的对象是人的类生活的对象化",
+                "type": "direct",
+                "fragment_ids": [material.fragment_id],
+            }],
+        )]]
+    )
+
+    result = AgentRunner(client, FakeSearch([])).run(
+        [{"role": "user", "content": "解释异化劳动"}],
+        visible_fragments={material.fragment_id: material},
+    )
+
+    assert result.response.evidence
+    assert client.checker_calls == []
+    assert all(
+        event.payload.get("purpose") != "empty_evidence_checker"
+        for event in result.trace
+    )
+
+
+def test_checker_retries_stay_in_current_run_but_not_returned_history() -> None:
+    first = "我年轻时也经常熬夜写作。"
+    second = "写《资本论》时，我也经历过这样的疲惫。"
+    final = "听起来你现在很疲惫，先休息一下也可以。"
+    client = FakeClient(
+        [
+            [final_delta(first, [])],
+            [final_delta(second, [])],
+            [final_delta(final, [])],
+        ],
+        [
+            checker_response("retry", "第一句虚构了人物过去的行为。"),
+            checker_response("retry", "这句话虚构了人物写作经历。"),
+            checker_response("pass"),
+        ],
+    )
+    resets: list[bool] = []
+
+    result = AgentRunner(
+        client,
+        FakeSearch([]),
+        on_answer_reset=lambda: resets.append(True),
+    ).run([{"role": "user", "content": "我最近总是熬夜，很累"}])
+
+    assert result.response.answer == final
+    assert client.checker_calls == [
+        ("我最近总是熬夜，很累", first),
+        ("我最近总是熬夜，很累", second),
+        ("我最近总是熬夜，很累", final),
+    ]
+    third_request = client.calls[2][0]
+    assert [message["role"] for message in third_request[-4:]] == [
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert third_request[-4]["content"] == first
+    assert "第一句虚构" in third_request[-3]["content"]
+    assert third_request[-2]["content"] == second
+    assert "写作经历" in third_request[-1]["content"]
+    assert result.messages == (
+        {"role": "user", "content": "我最近总是熬夜，很累"},
+        {
+            "role": "assistant",
+            "content": json.dumps(
+                {"answer": final, "evidence": []}, ensure_ascii=False
+            ),
+        },
+    )
+    assert resets == [True, True]
+
+
+def test_checker_retry_can_return_to_agent_and_search_material() -> None:
+    material = fragment()
+    rejected = "我年轻时也经常熬夜写作。"
+    evidence = [{
+        "claim_text": "劳动的对象是人的类生活的对象化",
+        "type": "direct",
+        "fragment_ids": [material.fragment_id],
+    }]
+    client = FakeClient(
+        [
+            [final_delta(rejected, [])],
+            tool_response(),
+            [final_delta("劳动的对象是人的类生活的对象化。", evidence)],
+        ],
+        [checker_response("retry", "人物经历需要材料。")],
+    )
+
+    result = AgentRunner(
+        client,
+        FakeSearch([SearchResponse("异化劳动", (material,))]),
+    ).run([{"role": "user", "content": "你年轻时也经常熬夜吗？"}])
+
+    assert result.response.evidence
+    assert len(client.checker_calls) == 1
+    assert any(message.get("role") == "tool" for message in result.messages)
+    assert all(message.get("content") != rejected for message in result.messages)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        checker_response("pass", content="not json"),
+        checker_response("pass", tool_calls=({"id": "unexpected"},)),
+        checker_response("unknown"),
+        checker_response("retry", ""),
+    ],
+)
+def test_invalid_checker_response_fails_without_saving_candidate(response) -> None:
+    resets: list[bool] = []
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(
+            FakeClient(
+                [[final_delta("候选回答", [])]],
+                [response],
+            ),
+            FakeSearch([]),
+            on_answer_reset=lambda: resets.append(True),
+        ).run([{"role": "user", "content": "问题"}])
+
+    assert caught.value.code == AgentErrorCode.INVALID_MODEL_RESPONSE
+    assert caught.value.trace[-1].payload["stage"] == "empty_evidence_checker"
+    assert resets == [True]
+
+
+def test_checker_retry_on_last_iteration_hits_existing_iteration_limit() -> None:
+    client = FakeClient(
+        [[final_delta("我年轻时也这样。", [])]],
+        [checker_response("retry", "人物经历需要材料。")],
+    )
+
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(client, FakeSearch([]), max_iterations=1).run(
+            [{"role": "user", "content": "我很累"}]
+        )
+
+    assert caught.value.code == AgentErrorCode.REACT_ITERATION_LIMIT
+    assert len(client.calls) == 1
+    assert len(client.checker_calls) == 1
 
 
 def test_trace_event_rejects_unknown_new_kind() -> None:
@@ -374,7 +585,10 @@ def test_trace_records_each_model_and_tool_duration_instead_of_cumulative_time()
     ).run([{"role": "user", "content": "问题"}])
 
     responses = [
-        event for event in result.trace if event.kind == TraceKind.MODEL_RESPONSE
+        event
+        for event in result.trace
+        if event.kind == TraceKind.MODEL_RESPONSE
+        and event.payload["purpose"] == "agent"
     ]
     tool = next(
         event for event in result.trace if event.kind == TraceKind.TOOL_RESULT

@@ -77,6 +77,18 @@ class ModelClient(Protocol):
         tools: Sequence[dict[str, Any]],
     ) -> Iterable[ModelDelta]: ...
 
+    def build_checker_request(
+        self,
+        original_user_content: str,
+        candidate_answer: str,
+    ) -> dict[str, Any]: ...
+
+    def check_empty_evidence(
+        self,
+        original_user_content: str,
+        candidate_answer: str,
+    ) -> Any: ...
+
 
 class CorpusSearch(Protocol):
     def search(self, query: str) -> SearchResponse: ...
@@ -160,6 +172,15 @@ class AgentRunResult:
 
 
 @dataclass(slots=True)
+class _RunMessage:
+    """One Agent message plus whether it belongs in future turns."""
+
+    api_message: dict[str, Any]
+    metadata: dict[str, Any]
+    keep_for_next_turn: bool = True
+
+
+@dataclass(slots=True)
 class _ToolCallBuilder:
     index: int
     id: str | None = None
@@ -195,6 +216,12 @@ class _CompleteModelResponse:
     tool_calls: tuple[_ToolCallBuilder, ...]
     finish_reason: str | None
     usage: TokenUsage | None
+
+
+@dataclass(frozen=True, slots=True)
+class _CheckerDecision:
+    decision: str
+    feedback: str
 
 
 _SENSITIVE_FIELD_NAMES = {
@@ -561,6 +588,121 @@ class AgentRunner:
             raise ValueError("search query must be non-empty text")
         return query.strip()
 
+    @staticmethod
+    def _original_user_content(messages: Sequence[dict[str, Any]]) -> str:
+        for message in reversed(messages):
+            if message.get("role") != "user":
+                continue
+            content = message.get("content")
+            if isinstance(content, str) and content.strip():
+                return content
+        raise ValueError("Agent run requires a non-empty user message")
+
+    @staticmethod
+    def _parse_checker_decision(content: Any) -> _CheckerDecision:
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("checker response content is empty")
+        try:
+            value = json.loads(content)
+        except json.JSONDecodeError as error:
+            raise ValueError("checker response is not valid JSON") from error
+        if not isinstance(value, dict) or set(value) != {"decision", "feedback"}:
+            raise ValueError("checker response fields are invalid")
+        decision = value["decision"]
+        feedback = value["feedback"]
+        if decision not in {"pass", "retry"} or not isinstance(feedback, str):
+            raise ValueError("checker response values are invalid")
+        if decision == "pass" and feedback:
+            raise ValueError("checker pass feedback must be empty")
+        if decision == "retry" and not feedback.strip():
+            raise ValueError("checker retry feedback must be non-empty")
+        return _CheckerDecision(decision, feedback.strip())
+
+    def _check_empty_evidence(
+        self,
+        original_user_content: str,
+        candidate_answer: str,
+    ) -> _CheckerDecision:
+        self._check_limits()
+        self._on_status("正在检查回答")
+        request = self._client.build_checker_request(
+            original_user_content,
+            candidate_answer,
+        )
+        self._record(
+            TraceKind.MODEL_REQUEST,
+            {
+                "purpose": "empty_evidence_checker",
+                "request": request,
+            },
+        )
+        started = self._clock()
+        try:
+            response = self._client.check_empty_evidence(
+                original_user_content,
+                candidate_answer,
+            )
+            self._check_limits()
+        except AgentRunError:
+            raise
+        except Exception as error:
+            if self._cancelled.is_set() or self._is_cancelled():
+                raise self._fail(
+                    "Agent run was cancelled",
+                    stage="empty_evidence_checker",
+                    code=AgentErrorCode.UNEXPECTED_ERROR,
+                    details={"error_type": "CancelledError"},
+                    cancelled=True,
+                    duration_seconds=self._clock() - started,
+                ) from error
+            raise self._fail(
+                "checker request failed",
+                stage="empty_evidence_checker",
+                code=AgentErrorCode.PROVIDER_ERROR,
+                details=self._provider_details(error),
+                duration_seconds=self._clock() - started,
+            ) from error
+
+        self._record(
+            TraceKind.MODEL_RESPONSE,
+            {
+                "purpose": "empty_evidence_checker",
+                "response_id": response.response_id,
+                "model": response.model,
+                "content": response.content,
+                "reasoning_content": response.reasoning_content,
+                "tool_calls": list(response.tool_calls),
+                "finish_reason": response.finish_reason,
+                "usage": asdict(response.usage) if response.usage else None,
+                "completed": True,
+                "error_type": None,
+            },
+            duration_seconds=response.elapsed_ms / 1000,
+        )
+
+        try:
+            if response.finish_reason != "stop":
+                raise ValueError("checker response did not finish normally")
+            if response.tool_calls:
+                raise ValueError("checker must not call tools")
+            return self._parse_checker_decision(response.content)
+        except ValueError as error:
+            raise self._fail(
+                str(error),
+                stage="empty_evidence_checker",
+                code=AgentErrorCode.INVALID_MODEL_RESPONSE,
+                details={"error_type": type(error).__name__},
+            ) from error
+
+    @staticmethod
+    def _checker_feedback(feedback: str) -> str:
+        return (
+            "程序边界检查反馈：上一版回答不能作为最终回答。\n"
+            f"具体问题：{feedback}\n"
+            "请重新处理原始问题；需要人物材料就调用 search_corpus，"
+            "不需要人物材料就改写回答。"
+        )
+
     def _run(
         self,
         messages: Sequence[dict[str, Any]],
@@ -569,13 +711,22 @@ class AgentRunner:
     ) -> AgentRunResult:
         self._trace = []
         self._started = self._clock()
-        working_messages = [deepcopy(message) for message in messages]
-        message_metadata: list[dict[str, Any]] = [
-            {} for _message in working_messages
+        try:
+            original_user_content = self._original_user_content(messages)
+        except ValueError as error:
+            raise self._fail(
+                str(error),
+                stage="context_preparation",
+                code=AgentErrorCode.CONTEXT_ERROR,
+                details={"error_type": type(error).__name__},
+            ) from error
+        working_messages = [
+            _RunMessage(deepcopy(message), {}) for message in messages
         ]
         available = dict(visible_fragments or {})
         internal_identifiers: set[str] = set()
-        for message in working_messages:
+        for item in working_messages:
+            message = item.api_message
             tool_call_id = message.get("tool_call_id")
             if isinstance(tool_call_id, str) and tool_call_id:
                 internal_identifiers.add(tool_call_id)
@@ -591,7 +742,9 @@ class AgentRunner:
 
         for request_number in range(1, self._max_iterations + 1):
             self._check_limits()
-            request_messages = deepcopy(working_messages)
+            request_messages = [
+                deepcopy(item.api_message) for item in working_messages
+            ]
             request_tools = deepcopy(tools)
             request_builder = getattr(self._client, "build_stream_request", None)
             if callable(request_builder):
@@ -659,8 +812,7 @@ class AgentRunner:
                 }
                 if response.reasoning_content:
                     assistant_message["reasoning_content"] = response.reasoning_content
-                working_messages.append(assistant_message)
-                message_metadata.append({})
+                working_messages.append(_RunMessage(assistant_message, {}))
                 for call, query in queries:
                     tool_started = self._clock()
                     try:
@@ -713,7 +865,7 @@ class AgentRunner:
                         duration_seconds=self._clock() - tool_started,
                     )
                     working_messages.append(
-                        {
+                        _RunMessage({
                             "role": "tool",
                             "tool_call_id": call.id,
                             "content": json.dumps(
@@ -721,10 +873,7 @@ class AgentRunner:
                                 ensure_ascii=False,
                                 separators=(",", ":"),
                             ),
-                        }
-                    )
-                    message_metadata.append(
-                        {"corpus_digest": search_result.corpus_digest}
+                        }, {"corpus_digest": search_result.corpus_digest})
                     )
                 continue
 
@@ -768,18 +917,59 @@ class AgentRunner:
                     code=AgentErrorCode.INVALID_MODEL_RESPONSE,
                     details={"error_type": type(error).__name__},
                 ) from error
+
+            if not final_response.evidence:
+                decision = self._check_empty_evidence(
+                    original_user_content,
+                    final_response.answer,
+                )
+                if decision.decision == "retry":
+                    if request_number == self._max_iterations:
+                        raise self._fail(
+                            f"已达到最大迭代次数（{self._max_iterations} 次），本次回答未能完成。",
+                            stage="run_control",
+                            code=AgentErrorCode.REACT_ITERATION_LIMIT,
+                            details={"max_iterations": self._max_iterations},
+                        )
+                    self._on_answer_reset()
+                    working_messages.extend(
+                        (
+                            _RunMessage(
+                                {
+                                    "role": "assistant",
+                                    "content": final_response.answer,
+                                },
+                                {},
+                                keep_for_next_turn=False,
+                            ),
+                            _RunMessage(
+                                {
+                                    "role": "user",
+                                    "content": self._checker_feedback(
+                                        decision.feedback
+                                    ),
+                                },
+                                {},
+                                keep_for_next_turn=False,
+                            ),
+                        )
+                    )
+                    continue
+
             final_message: dict[str, Any] = {
                 "role": "assistant",
                 "content": response.content,
             }
             if response.reasoning_content:
                 final_message["reasoning_content"] = response.reasoning_content
-            working_messages.append(final_message)
-            message_metadata.append({})
+            working_messages.append(_RunMessage(final_message, {}))
+            kept_messages = [
+                item for item in working_messages if item.keep_for_next_turn
+            ]
             return AgentRunResult(
                 response=final_response,
-                messages=tuple(working_messages),
-                message_metadata=tuple(message_metadata),
+                messages=tuple(item.api_message for item in kept_messages),
+                message_metadata=tuple(item.metadata for item in kept_messages),
                 visible_fragments=available,
                 trace=tuple(self._trace),
             )
