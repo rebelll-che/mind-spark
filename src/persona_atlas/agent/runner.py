@@ -403,8 +403,16 @@ class AgentRunner:
         self._retry_waiter = retry_waiter or self._cancelled_wait
         self._redact_values = tuple(value for value in redact_values if value)
         self._trace: list[TraceEvent] = []
-        self._started = 0.0
+        self._started: float | None = None
+        self._run_clock_prepared = False
         self._cancelled = Event()
+
+    def begin_run(self) -> None:
+        """Start the total run clock before context preparation begins."""
+
+        self._trace = []
+        self._started = self._clock()
+        self._run_clock_prepared = True
 
     def _cancelled_wait(self, seconds: float) -> bool:
         return self._cancelled.wait(seconds)
@@ -424,11 +432,13 @@ class AgentRunner:
         *,
         duration_seconds: float | None = None,
     ) -> None:
+        started = self._started
+        now = self._clock()
         self._trace.append(
             TraceEvent(
                 sequence=len(self._trace),
                 kind=kind,
-                elapsed_ms=int((self._clock() - self._started) * 1000),
+                elapsed_ms=int((now - started) * 1000) if started is not None else 0,
                 payload=deepcopy(payload),
                 duration_seconds=duration_seconds,
             )
@@ -492,6 +502,9 @@ class AgentRunner:
                 details={"error_type": "CancelledError"},
                 cancelled=True,
             )
+        if self._started is None:
+            self.begin_run()
+        assert self._started is not None
         if self._clock() - self._started >= self._max_run_seconds:
             raise self._fail(
                 "Agent run exceeded the total time limit",
@@ -837,8 +850,9 @@ class AgentRunner:
         ]
         | None = None,
     ) -> AgentRunResult:
-        self._trace = []
-        self._started = self._clock()
+        if not self._run_clock_prepared:
+            self.begin_run()
+        self._run_clock_prepared = False
         try:
             original_user_content = self._original_user_content(messages)
         except ValueError as error:

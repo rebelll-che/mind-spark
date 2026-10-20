@@ -313,3 +313,20 @@ def test_ensure_corpus_rebuilds_a_corrupt_index(tmp_path: Path) -> None:
 
     assert result is not None
     assert is_corpus_ready(target)
+
+
+def test_failed_rebuild_keeps_existing_corpus_files(tmp_path: Path) -> None:
+    package = tmp_path / "package"
+    target = tmp_path / "PersonaAtlas" / "corpus"
+    create_complete_package(package)
+    prepare_corpus(package, target)
+    retained = target / "works" / "retained.md"
+    retained.write_text("existing normalized text", encoding="utf-8")
+    (target / "index.db").write_bytes(b"this is not a SQLite database")
+    (package / "works").rename(package / "missing-works")
+
+    with pytest.raises(CorpusDeploymentError):
+        ensure_corpus_installed(package, target)
+
+    assert retained.read_text(encoding="utf-8") == "existing normalized text"
+    assert (target / "originals").is_dir()

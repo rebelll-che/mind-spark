@@ -254,6 +254,9 @@ class AgentTurn:
         summary: ConversationSummary | None = None,
     ) -> AgentTurnResult:
         trace: list[TraceEvent] = []
+        begin_run = getattr(self._runner, "begin_run", None)
+        if callable(begin_run):
+            begin_run()
         try:
             plan = self._context_builder.build(
                 history,

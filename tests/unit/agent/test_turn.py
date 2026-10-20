@@ -189,6 +189,60 @@ def test_turn_returns_only_new_api_messages_and_one_complete_trace() -> None:
     assert result.trace[2].duration_seconds is None
 
 
+def test_turn_time_limit_includes_initial_context_preparation() -> None:
+    class FakeClock:
+        value = 0.0
+
+        def __call__(self) -> float:
+            return self.value
+
+    class SlowContextBuilder:
+        def __init__(self, clock: FakeClock) -> None:
+            self.clock = clock
+
+        def build(self, history, current_user_message, summary=None):
+            self.clock.value = 601.0
+            return ContextPlan(
+                messages=(
+                    {"role": "system", "content": "规则"},
+                    current_user_message,
+                ),
+                visible_fragments={},
+                summary_update=None,
+                input_tokens=10,
+            )
+
+    class ClientThatMustNotRun:
+        calls = 0
+
+        def stream_chat(self, messages, tools):
+            self.calls += 1
+            raise AssertionError("model request started after the total deadline")
+
+    class EmptySearch:
+        def search(self, query):
+            return SearchResponse(query, ())
+
+    clock = FakeClock()
+    client = ClientThatMustNotRun()
+    turn = AgentTurn(
+        SlowContextBuilder(clock),
+        AgentRunner(
+            client,
+            EmptySearch(),
+            clock=clock,
+            max_run_seconds=600.0,
+        ),
+    )
+
+    with pytest.raises(AgentTurnError) as caught:
+        turn.execute([], {"role": "user", "content": "当前问题"})
+
+    assert caught.value.code == AgentErrorCode.UNEXPECTED_ERROR
+    assert caught.value.details["error_type"] == "TimeoutError"
+    assert client.calls == 0
+
+
 def test_summary_retry_attempts_are_all_kept_in_trace() -> None:
     base = plan_with_summary()
     request = dict(base.summary_attempts[0].request)

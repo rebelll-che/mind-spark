@@ -723,6 +723,36 @@ def test_trace_records_each_model_and_tool_duration_instead_of_cumulative_time()
     assert all(event.duration_seconds is None for event in requests)
 
 
+def test_reusing_runner_starts_a_new_total_run_clock() -> None:
+    clock = ManualClock()
+
+    class ReusableClient(FakeClient):
+        def stream(self, messages, tools):
+            clock.value += 1.0
+            return super().stream(messages, tools)
+
+    runner = AgentRunner(
+        ReusableClient(
+            [
+                [final_delta("第一个回答", [])],
+                [final_delta("第二个回答", [])],
+            ],
+            checker_responses=[checker_response("pass"), checker_response("pass")],
+        ),
+        FakeSearch([]),
+        clock=clock,
+        max_run_seconds=10.0,
+    )
+
+    first = runner.run([{"role": "user", "content": "第一个问题"}])
+    clock.value += 20.0
+    second = runner.run([{"role": "user", "content": "第二个问题"}])
+
+    assert first.response.answer == "第一个回答"
+    assert second.response.answer == "第二个回答"
+    assert second.trace[0].elapsed_ms == 0
+
+
 def test_invalid_second_tool_call_prevents_every_tool_from_running() -> None:
     calls = (
         ToolCallDelta(

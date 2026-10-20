@@ -241,7 +241,6 @@ def recover_interrupted_corpus_switch(target_corpus: Path) -> bool:
             )
         return True
 
-    _remove_directory(target_corpus)
     _remove_directory(prepare_directory)
     _remove_directory(previous_directory)
     return False
