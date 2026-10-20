@@ -529,6 +529,7 @@ class AgentRunner:
         model: str | None = None
         usage: TokenUsage | None = None
         reasoning_announced = False
+        generation_announced = False
         response_observed = False
         response_started = self._clock()
 
@@ -579,8 +580,9 @@ class AgentRunner:
                 if delta.model is not None:
                     model = delta.model
                 if delta.content is not None:
-                    if delta.content and not content_seen:
+                    if delta.content and not generation_announced:
                         self._on_status("正在生成")
+                        generation_announced = True
                     content_seen = True
                     contents.append(delta.content)
                 if delta.reasoning_content is not None:

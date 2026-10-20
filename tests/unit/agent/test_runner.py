@@ -259,6 +259,19 @@ def test_ordinary_conversation_finishes_without_search() -> None:
     assert result.trace[3].payload["purpose"] == "empty_evidence_checker"
 
 
+def test_initial_empty_content_does_not_hide_generation_status() -> None:
+    statuses = []
+    client = FakeClient([[
+        ModelDelta(None, None, content="", reasoning_content="先思考"),
+        final_delta("回答", []),
+    ]])
+    result = AgentRunner(client, FakeSearch([]), on_status=statuses.append).run(
+        [{"role": "user", "content": "问题"}]
+    )
+    assert statuses == ["正在思考", "正在生成", "正在检查回答"]
+    assert json.loads(result.trace[1].payload["content"])["answer"] == "回答"
+
+
 def test_reasoning_streams_across_tools_and_checker_retry_without_candidate_text() -> None:
     visible: list[str] = []
 
