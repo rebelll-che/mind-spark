@@ -1,8 +1,8 @@
 # Persona Atlas v0.1.0 验收标准
 
-> 状态：In review
+> 状态：Approved
 >
-> 对应技术方案：`implementation.md` In review。本次加入 `CHG-0.1.0-009` 的首次启动语料安装、模型输入计数、上下文压缩和请求级重试验收；确切批准与审查记录见 `development-log.md`。
+> 对应技术方案：`implementation.md` Approved。本次加入 `CHG-0.1.0-009` 的首次启动语料安装、模型输入计数、上下文压缩和请求级重试验收；用户已批准实施，独立复审对象为 commit `b696c10`，完整记录见 `development-log.md`。
 
 ## 1. 验收目的
 
