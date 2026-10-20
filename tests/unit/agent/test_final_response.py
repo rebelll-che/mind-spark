@@ -184,6 +184,24 @@ def test_tool_call_identifier_is_rejected_from_final_answer() -> None:
         parse_final_response(raw, {}, forbidden_identifiers={call_id})
 
 
+@pytest.mark.parametrize("identifier", ["frag_1234567890abcdef", "old_tool_call"])
+def test_claim_text_rejects_internal_identifiers(identifier: str) -> None:
+    material = fragment("frag_1234567890abcdef", "材料")
+    raw = json.dumps({
+        "answer": "回答正文",
+        "evidence": [{
+            "claim_text": f"参考 {identifier}",
+            "type": "direct",
+            "fragment_ids": [material.fragment_id],
+        }],
+    })
+    with pytest.raises(FinalResponseError, match="internal"):
+        parse_final_response(
+            raw, {material.fragment_id: material},
+            forbidden_identifiers={"old_tool_call"},
+        )
+
+
 @pytest.mark.parametrize("kind", ["direct", "synthesis", "inference"])
 def test_quote_text_is_not_compared_character_by_character_with_source(kind: str) -> None:
     identifier = "frag_1234567890abcdef"

@@ -135,5 +135,6 @@ QFrame#runStateMessage { background: #f5e7e2; border: 1px solid #dabcb3; border-
 QFrame#sourceReaderLayer { background: #f6f2ea; border-left: 1px solid #ddd5c8; }
 QLabel#runStateTitle { color: #7b302d; font-weight: 600; }
 QPushButton#traceButton { border: none; background: transparent; color: #726b61; padding: 2px 0; font-size: 12px; }
-QLabel#temporaryAnswer { color: #565149; }
+QToolButton#reasoningToggle { border: none; background: transparent; color: #726b61; padding: 4px 0; }
+QLabel#reasoningText { color: #706b62; background: #eee8de; border-left: 2px solid #c9bdab; padding: 10px; }
 """

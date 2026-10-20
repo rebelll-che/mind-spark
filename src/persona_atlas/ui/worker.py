@@ -32,8 +32,8 @@ def _default_turn(
     settings: ModelSettings,
     api_key: str,
     *,
-    on_delta: Callable[[str], None],
-    on_reset: Callable[[], None],
+    on_reasoning_delta: Callable[[str], None],
+    on_reasoning_reset: Callable[[int], None],
     on_status: Callable[[str], None],
     is_cancelled: Callable[[], bool],
 ) -> tuple[AgentTurn, AgentRunner]:
@@ -41,8 +41,8 @@ def _default_turn(
     runner = AgentRunner(
         client,
         SearchSession(paths.index_db),
-        on_answer_delta=on_delta,
-        on_answer_reset=on_reset,
+        on_reasoning_delta=on_reasoning_delta,
+        on_reasoning_reset=on_reasoning_reset,
         on_status=on_status,
         is_cancelled=is_cancelled,
         max_iterations=settings.max_agent_iterations,
@@ -115,8 +115,8 @@ class AgentWorker(QObject):
     """Run model and corpus work off the PySide main thread."""
 
     status_changed = Signal(str)
-    answer_delta = Signal(str)
-    answer_reset = Signal()
+    reasoning_delta = Signal(str)
+    reasoning_reset = Signal(int)
     succeeded = Signal(object)
     failed = Signal(str, object, object)
     cancelled = Signal(object, object)
@@ -157,8 +157,8 @@ class AgentWorker(QObject):
                 self._paths,
                 self._settings,
                 self._api_key,
-                on_delta=self.answer_delta.emit,
-                on_reset=self.answer_reset.emit,
+                on_reasoning_delta=self.reasoning_delta.emit,
+                on_reasoning_reset=self.reasoning_reset.emit,
                 on_status=self.status_changed.emit,
                 is_cancelled=self._cancelled.is_set,
             )

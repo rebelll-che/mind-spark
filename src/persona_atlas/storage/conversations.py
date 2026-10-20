@@ -666,6 +666,23 @@ class ConversationStore:
                 )
         return len(running)
 
+    def load_reasoning(self, run_id: str) -> str:
+        """Read ordinary thinking text without loading full requests or tool results."""
+
+        rows = self._connection.execute(
+            """
+            SELECT json_extract(payload_json, '$.reasoning_content') AS reasoning
+            FROM trace_events
+            WHERE run_id = ? AND kind = 'model_response'
+              AND json_extract(payload_json, '$.purpose') = 'agent'
+              AND json_type(payload_json, '$.completed') = 'true'
+              AND json_type(payload_json, '$.reasoning_content') = 'text'
+            ORDER BY sequence
+            """,
+            (run_id,),
+        ).fetchall()
+        return "\n\n".join(row["reasoning"] for row in rows if row["reasoning"])
+
     def load_trace(self, run_id: str) -> tuple[TraceRecord, ...]:
         rows = self._connection.execute(
             "SELECT * FROM trace_events WHERE run_id = ? ORDER BY sequence",

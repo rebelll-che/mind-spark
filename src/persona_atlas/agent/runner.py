@@ -14,7 +14,6 @@ from threading import Event
 from time import monotonic
 from typing import Any, Protocol
 
-from persona_atlas.agent.answer_stream import AnswerStreamDecoder
 from persona_atlas.agent.final_response import (
     FinalResponse,
     FinalResponseError,
@@ -371,8 +370,8 @@ class AgentRunner:
         client: ModelClient,
         search: CorpusSearch,
         *,
-        on_answer_delta: Callable[[str], None] | None = None,
-        on_answer_reset: Callable[[], None] | None = None,
+        on_reasoning_delta: Callable[[str], None] | None = None,
+        on_reasoning_reset: Callable[[int], None] | None = None,
         on_status: Callable[[str], None] | None = None,
         is_cancelled: Callable[[], bool] | None = None,
         clock: Callable[[], float] = monotonic,
@@ -391,8 +390,9 @@ class AgentRunner:
             raise ValueError("max_iterations must be a positive integer")
         self._client = client
         self._search = search
-        self._on_answer_delta = on_answer_delta or (lambda _value: None)
-        self._on_answer_reset = on_answer_reset or (lambda: None)
+        self._on_reasoning_delta = on_reasoning_delta or (lambda _value: None)
+        self._on_reasoning_reset = on_reasoning_reset or (lambda _length: None)
+        self._reasoning_length = 0
         self._on_status = on_status or (lambda _value: None)
         self._is_cancelled = is_cancelled or (lambda: False)
         self._clock = clock
@@ -411,6 +411,7 @@ class AgentRunner:
         """Start the total run clock before context preparation begins."""
 
         self._trace = []
+        self._reasoning_length = 0
         self._started = self._clock()
         self._run_clock_prepared = True
 
@@ -517,10 +518,7 @@ class AgentRunner:
         self,
         messages: Sequence[dict[str, Any]],
         tools: Sequence[dict[str, Any]],
-        forbidden_identifiers: set[str],
-    ) -> tuple[_CompleteModelResponse, AnswerStreamDecoder, FinalResponseError | None]:
-        decoder = AnswerStreamDecoder(forbidden_identifiers)
-        stream_error: FinalResponseError | None = None
+    ) -> _CompleteModelResponse:
         contents: list[str] = []
         reasoning: list[str] = []
         content_seen = False
@@ -530,7 +528,7 @@ class AgentRunner:
         response_id: str | None = None
         model: str | None = None
         usage: TokenUsage | None = None
-        generation_announced = False
+        reasoning_announced = False
         response_observed = False
         response_started = self._clock()
 
@@ -581,21 +579,22 @@ class AgentRunner:
                 if delta.model is not None:
                     model = delta.model
                 if delta.content is not None:
+                    if delta.content and not content_seen:
+                        self._on_status("正在生成")
                     content_seen = True
                     contents.append(delta.content)
-                    if stream_error is None:
-                        try:
-                            visible = decoder.feed(delta.content)
-                            if visible:
-                                if not generation_announced:
-                                    self._on_status("正在生成")
-                                    generation_announced = True
-                                self._on_answer_delta(visible)
-                        except FinalResponseError as error:
-                            stream_error = error
                 if delta.reasoning_content is not None:
                     reasoning_seen = True
                     reasoning.append(delta.reasoning_content)
+                    if delta.reasoning_content:
+                        visible = delta.reasoning_content
+                        if not reasoning_announced:
+                            self._on_status("正在思考")
+                            if self._reasoning_length:
+                                visible = "\n\n" + visible
+                            reasoning_announced = True
+                        self._reasoning_length += len(visible)
+                        self._on_reasoning_delta(visible)
                 for tool_delta in delta.tool_calls:
                     builder = tool_calls.setdefault(
                         tool_delta.index, _ToolCallBuilder(tool_delta.index)
@@ -689,7 +688,7 @@ class AgentRunner:
 
         response = complete_response()
         record_response(response, completed=True)
-        return response, decoder, stream_error
+        return response
 
     @staticmethod
     def _query(call: _ToolCallBuilder) -> str:
@@ -976,6 +975,7 @@ class AgentRunner:
                 }
 
             for attempt in range(1, 4):
+                reasoning_checkpoint = self._reasoning_length
                 self._record(
                     TraceKind.MODEL_REQUEST,
                     {
@@ -987,21 +987,20 @@ class AgentRunner:
                     },
                 )
                 try:
-                    response, decoder, stream_error = self._read_response(
+                    response = self._read_response(
                         request_messages,
                         request_tools,
-                        internal_identifiers,
                     )
                 except AgentRunError as error:
                     delay = self._retry_delay(error, attempt)
                     if delay is None:
                         raise
-                    self._on_answer_reset()
+                    self._reasoning_length = reasoning_checkpoint
+                    self._on_reasoning_reset(reasoning_checkpoint)
                     self._wait_before_retry(delay)
                     continue
                 break
             if response.tool_calls:
-                self._on_answer_reset()
                 if response.finish_reason not in {"tool_calls", "stop"}:
                     raise self._fail(
                         "tool call has an invalid finish reason",
@@ -1127,18 +1126,7 @@ class AgentRunner:
                     stage="final_response_validation",
                     code=AgentErrorCode.INVALID_MODEL_RESPONSE,
                 )
-            if stream_error is not None:
-                raise self._fail(
-                    str(stream_error),
-                    stage="final_response_validation",
-                    code=AgentErrorCode.INVALID_MODEL_RESPONSE,
-                    details={"error_type": type(stream_error).__name__},
-                ) from stream_error
             try:
-                tail = decoder.finish()
-                if tail:
-                    self._on_status("正在生成")
-                    self._on_answer_delta(tail)
                 final_response = parse_final_response(
                     response.content,
                     available,
@@ -1165,7 +1153,6 @@ class AgentRunner:
                             code=AgentErrorCode.REACT_ITERATION_LIMIT,
                             details={"max_iterations": self._max_iterations},
                         )
-                    self._on_answer_reset()
                     working_messages.extend(
                         (
                             _RunMessage(
@@ -1232,7 +1219,7 @@ class AgentRunner:
                 prepare_request=prepare_request,
             )
         except AgentRunError:
-            self._on_answer_reset()
+            self._on_reasoning_reset(0)
             raise
         finally:
             self._cancelled.clear()

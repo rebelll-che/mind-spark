@@ -45,6 +45,7 @@ from persona_atlas.ui.icons import load_application_icon
 from persona_atlas.ui.messages import (
     AssistantMessage,
     ContextCompressedMessage,
+    ReasoningPanel,
     RunStateMessage,
     TraceDialog,
     UserMessage,
@@ -201,7 +202,7 @@ class MainWindow(QMainWindow):
         self._ephemeral_failures: dict[str, _EphemeralFailure] = {}
         self._worker: AgentWorker | None = None
         self._worker_thread: QThread | None = None
-        self._temporary_answer: AssistantMessage | None = None
+        self._live_reasoning: ReasoningPanel | None = None
         self.active_run_id: str | None = None
         self.active_conversation_id: str | None = None
         self.developer_mode = False
@@ -479,6 +480,7 @@ class MainWindow(QMainWindow):
                                 else None
                             ),
                             duration_seconds=run.duration_seconds,
+                            reasoning=self.store.load_reasoning(run.id),
                             parent=self.message_container,
                         )
                     )
@@ -523,14 +525,11 @@ class MainWindow(QMainWindow):
         bar = self.message_scroll.verticalScrollBar()
         bar.setValue(bar.maximum())
 
-    def _append_temporary_answer(self) -> None:
-        self._temporary_answer = AssistantMessage(
-            "",
-            temporary=True,
-            parent=self.message_container,
-        )
+    def _append_live_reasoning(self) -> None:
+        self._live_reasoning = ReasoningPanel(parent=self.message_container)
         position = max(0, self.message_layout.count() - 1)
-        self.message_layout.insertWidget(position, self._temporary_answer)
+        self.message_layout.insertWidget(position, self._live_reasoning)
+        self._live_reasoning.hide()
 
     def send_message(self, text: str | None = None) -> None:
         if self.active_run_id is not None or self._worker_thread is not None:
@@ -655,7 +654,7 @@ class MainWindow(QMainWindow):
         if clear_composer:
             self.composer.clear()
         self.reload_conversations(select_id=conversation_id)
-        self._append_temporary_answer()
+        self._append_live_reasoning()
         self.run_status.setText("处理中")
         self.send_button.setEnabled(False)
         self.cancel_button.show()
@@ -678,8 +677,8 @@ class MainWindow(QMainWindow):
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.status_changed.connect(self.run_status.setText)
-        worker.answer_delta.connect(self._on_answer_delta)
-        worker.answer_reset.connect(self._on_answer_reset)
+        worker.reasoning_delta.connect(self._on_reasoning_delta)
+        worker.reasoning_reset.connect(self._on_reasoning_reset)
         worker.succeeded.connect(self._run_succeeded)
         worker.failed.connect(self._run_failed)
         worker.cancelled.connect(self._run_cancelled)
@@ -691,15 +690,15 @@ class MainWindow(QMainWindow):
         thread.start()
 
     @Slot(str)
-    def _on_answer_delta(self, text: str) -> None:
-        if self._temporary_answer is not None:
-            self._temporary_answer.append_text(text)
+    def _on_reasoning_delta(self, text: str) -> None:
+        if self._live_reasoning is not None:
+            self._live_reasoning.append_text(text)
             self._scroll_to_bottom()
 
-    @Slot()
-    def _on_answer_reset(self) -> None:
-        if self._temporary_answer is not None:
-            self._temporary_answer.reset_text()
+    @Slot(int)
+    def _on_reasoning_reset(self, length: int) -> None:
+        if self._live_reasoning is not None:
+            self._live_reasoning.reset_to(length)
 
     @Slot(object)
     def _run_succeeded(self, result: AgentTurnResult) -> None:
@@ -819,7 +818,7 @@ class MainWindow(QMainWindow):
         conversation_id = self.active_conversation_id
         self.active_run_id = None
         self.active_conversation_id = None
-        self._temporary_answer = None
+        self._live_reasoning = None
         self.run_status.setText(status)
         self.cancel_button.hide()
         self.reload_conversations(select_id=conversation_id or self.current_conversation_id)

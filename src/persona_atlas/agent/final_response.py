@@ -58,6 +58,7 @@ def _parse_claim(
     value: Any,
     *,
     visible_fragments: Mapping[str, CorpusFragment],
+    forbidden_identifiers: set[str],
 ) -> EvidenceClaim:
     if not isinstance(value, dict):
         raise FinalResponseError("each evidence item must be an object")
@@ -69,6 +70,7 @@ def _parse_claim(
     fragment_ids = value["fragment_ids"]
     if not isinstance(claim_text, str) or not claim_text.strip():
         raise FinalResponseError("claim_text must be non-empty text")
+    _check_display_identifiers(claim_text, "claim_text", forbidden_identifiers)
     if not isinstance(kind, str) or kind not in _EVIDENCE_KINDS:
         raise FinalResponseError("evidence type is invalid")
     if (
@@ -95,6 +97,11 @@ def _parse_claim(
     )
 
 
+def _check_display_identifiers(text: str, field: str, identifiers: set[str]) -> None:
+    if _FRAGMENT_ID.search(text) or any(value and value in text for value in identifiers):
+        raise FinalResponseError(f"{field} contains an internal identifier")
+
+
 def parse_final_response(
     raw: str,
     visible_fragments: Mapping[str, CorpusFragment],
@@ -108,16 +115,14 @@ def parse_final_response(
     evidence = value["evidence"]
     if not isinstance(answer, str) or not answer.strip():
         raise FinalResponseError("answer must be non-empty text")
-    if _FRAGMENT_ID.search(answer) or any(
-        value and value in answer for value in (forbidden_identifiers or set())
-    ):
-        raise FinalResponseError("answer contains an internal identifier")
+    _check_display_identifiers(answer, "answer", forbidden_identifiers or set())
     if not isinstance(evidence, list):
         raise FinalResponseError("evidence must be an array")
     claims = tuple(
         _parse_claim(
             item,
             visible_fragments=visible_fragments,
+            forbidden_identifiers=forbidden_identifiers or set(),
         )
         for item in evidence
     )

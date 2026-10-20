@@ -218,8 +218,8 @@ def test_closing_main_window_cancels_settings_connection_test(
 
 class SuccessfulWorker(QObject):
     status_changed = Signal(str)
-    answer_delta = Signal(str)
-    answer_reset = Signal()
+    reasoning_delta = Signal(str)
+    reasoning_reset = Signal(int)
     succeeded = Signal(object)
     failed = Signal(str, object, object)
     cancelled = Signal(object, object)
@@ -227,7 +227,7 @@ class SuccessfulWorker(QObject):
 
     def run(self) -> None:
         self.status_changed.emit("正在生成")
-        self.answer_delta.emit("测试回答")
+        self.reasoning_delta.emit("测试思考")
         self.succeeded.emit(
             AgentTurnResult(
                 response=FinalResponse("测试回答", ()),

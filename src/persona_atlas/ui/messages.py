@@ -27,7 +27,9 @@ from PySide6.QtWidgets import (
     QListWidget,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QSplitter,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -159,6 +161,49 @@ class ContextCompressedMessage(QFrame):
         layout.addStretch(1)
 
 
+class ReasoningPanel(QFrame):
+    """Model-authored thinking text; tools and Checker output stay in Trace."""
+
+    def __init__(
+        self, text: str = "", *, expanded: bool = True, parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("reasoningPanel")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 8)
+        self.toggle = QToolButton(self)
+        self.toggle.setObjectName("reasoningToggle")
+        self.toggle.setText("思考过程")
+        self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.toggle.setCheckable(True)
+        self.toggle.setChecked(expanded)
+        self.text_label = QLabel(text, self)
+        self.text_label.setObjectName("reasoningText")
+        self.text_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.text_label.setWordWrap(True)
+        self.text_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.text_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.toggle, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self.text_label)
+        self.toggle.toggled.connect(self._set_expanded)
+        self._set_expanded(expanded)
+        self.setVisible(bool(text))
+
+    def _set_expanded(self, expanded: bool) -> None:
+        self.toggle.setArrowType(
+            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+        )
+        self.text_label.setVisible(expanded)
+
+    def append_text(self, text: str) -> None:
+        self.text_label.setText(self.text_label.text() + text)
+        self.setVisible(bool(self.text_label.text()))
+
+    def reset_to(self, length: int) -> None:
+        self.text_label.setText(self.text_label.text()[:length])
+        self.setVisible(bool(self.text_label.text()))
+
+
 class AssistantMessage(QFrame):
     def __init__(
         self,
@@ -167,7 +212,7 @@ class AssistantMessage(QFrame):
         *,
         on_open_reader: Callable[[dict[str, Any]], object] | None = None,
         on_open_trace: Callable[[], object] | None = None,
-        temporary: bool = False,
+        reasoning: str = "",
         duration_seconds: float | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -175,16 +220,20 @@ class AssistantMessage(QFrame):
         self.setObjectName("assistantMessage")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.reasoning_panel: ReasoningPanel | None = None
+        if reasoning:
+            self.reasoning_panel = ReasoningPanel(reasoning, expanded=False, parent=self)
+            layout.addWidget(self.reasoning_panel)
         self.answer_label = QLabel(answer, self)
         self.answer_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.answer_label.setObjectName("temporaryAnswer" if temporary else "answerText")
+        self.answer_label.setObjectName("answerText")
         self.answer_label.setWordWrap(True)
         self.answer_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         layout.addWidget(self.answer_label)
         self.duration_label: QLabel | None = None
-        if not temporary and duration_seconds is not None:
+        if duration_seconds is not None:
             rounded_seconds = math.floor(max(0.0, duration_seconds) + 0.5)
             self.duration_label = QLabel(f"用时 {rounded_seconds} 秒", self)
             self.duration_label.setObjectName("subtleLabel")
@@ -202,12 +251,6 @@ class AssistantMessage(QFrame):
             self.trace_button.setObjectName("traceButton")
             self.trace_button.clicked.connect(on_open_trace)
             layout.addWidget(self.trace_button, alignment=Qt.AlignmentFlag.AlignLeft)
-
-    def append_text(self, text: str) -> None:
-        self.answer_label.setText(self.answer_label.text() + text)
-
-    def reset_text(self) -> None:
-        self.answer_label.clear()
 
     def visible_text(self) -> str:
         """Return ordinary answer text; internal evidence IDs are never included."""

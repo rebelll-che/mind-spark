@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QKeySequence, QPaintEvent
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
-from persona_atlas.ui.messages import AssistantMessage, RunStateMessage, TraceDialog
+from persona_atlas.ui.messages import AssistantMessage, ReasoningPanel, RunStateMessage, TraceDialog
 
 
 def test_assistant_message_shows_answer_and_folded_evidence_without_ids(qtbot) -> None:
@@ -57,11 +57,40 @@ def test_assistant_message_rounds_duration_half_up_to_whole_seconds(
     assert message.duration_label.text() == expected
 
 
-def test_temporary_assistant_message_does_not_show_duration(qtbot) -> None:
-    message = AssistantMessage("生成中", temporary=True)
-    qtbot.addWidget(message)
+def test_live_reasoning_expands_on_first_delta_and_can_roll_back(qtbot) -> None:
+    panel = ReasoningPanel()
+    qtbot.addWidget(panel)
+    assert panel.isHidden()
+    panel.append_text("先考虑 frag_1234567890abcdef。")
+    assert not panel.isHidden()
+    assert not panel.text_label.isHidden()
+    assert panel.toggle.arrowType() == Qt.ArrowType.DownArrow
+    original = panel.text_label.text()
+    panel.append_text("\n\n断流的尝试")
+    panel.reset_to(len(original))
+    assert panel.text_label.text() == original
+    panel.reset_to(0)
+    assert panel.isHidden()
 
-    assert message.duration_label is None
+
+def test_saved_reasoning_is_collapsed_and_plain_text(qtbot) -> None:
+    message = AssistantMessage("正式回答", reasoning="<b>模型的原始思考</b>")
+    qtbot.addWidget(message)
+    panel = message.reasoning_panel
+    assert panel is not None
+    assert panel.text_label.isHidden()
+    assert panel.toggle.arrowType() == Qt.ArrowType.RightArrow
+    panel.toggle.click()
+    assert not panel.text_label.isHidden()
+    assert panel.text_label.text() == "<b>模型的原始思考</b>"
+    assert panel.text_label.textFormat() == Qt.TextFormat.PlainText
+    assert message.visible_text() == "正式回答"
+
+
+def test_answer_without_reasoning_has_no_empty_process_panel(qtbot) -> None:
+    message = AssistantMessage("直接回答")
+    qtbot.addWidget(message)
+    assert message.reasoning_panel is None
 
 
 def test_run_state_message_explains_retry_and_trace(qtbot) -> None:

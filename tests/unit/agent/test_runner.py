@@ -216,7 +216,7 @@ def test_ordinary_conversation_finishes_without_search() -> None:
     client = FakeClient([[final_delta("你好，很高兴和你聊聊。", [])]])
     search = FakeSearch([])
     visible: list[str] = []
-    runner = AgentRunner(client, search, on_answer_delta=visible.append)
+    runner = AgentRunner(client, search, on_reasoning_delta=visible.append)
 
     result = runner.run([{"role": "user", "content": "你好"}])
 
@@ -225,7 +225,7 @@ def test_ordinary_conversation_finishes_without_search() -> None:
     assert search.queries == []
     assert len(client.calls) == 1
     assert client.checker_calls == [("你好", "你好，很高兴和你聊聊。")]
-    assert "".join(visible) == result.response.answer
+    assert visible == []
     assert result.messages[-1]["role"] == "assistant"
     assert [event.kind for event in result.trace] == [
         TraceKind.MODEL_REQUEST,
@@ -257,6 +257,100 @@ def test_ordinary_conversation_finishes_without_search() -> None:
     assert result.trace[1].payload["usage"] is None
     assert result.trace[2].payload["purpose"] == "empty_evidence_checker"
     assert result.trace[3].payload["purpose"] == "empty_evidence_checker"
+
+
+def test_reasoning_streams_across_tools_and_checker_retry_without_candidate_text() -> None:
+    visible: list[str] = []
+
+    class ObservedClient(FakeClient):
+        def stream(self, messages, tools):
+            for delta in super().stream(messages, tools):
+                yield delta
+                if delta.reasoning_content:
+                    assert delta.reasoning_content in "".join(visible)
+                assert "不应展示的候选回答" not in "".join(visible)
+
+    client = ObservedClient(
+        [
+            [ModelDelta(None, None, reasoning_content="先考虑问题。"),
+             final_delta("不应展示的候选回答", [])],
+            tool_response(),
+            [ModelDelta(None, None, reasoning_content="根据材料回答。"),
+             final_delta("正式回答", [])],
+        ],
+        [checker_response("retry", "请核对人物经历。"), checker_response("pass")],
+    )
+    result = AgentRunner(
+        client, FakeSearch([SearchResponse("异化劳动", (), "digest")]),
+        on_reasoning_delta=visible.append,
+    ).run([{"role": "user", "content": "问题"}])
+
+    assert "".join(visible) == "先考虑问题。\n\n需要先查材料\n\n根据材料回答。"
+    assert result.response.answer == "正式回答"
+
+
+def test_stream_retry_rolls_back_only_failed_attempt_reasoning() -> None:
+    visible = ""
+    rollbacks = []
+
+    class TransientFailure(RuntimeError):
+        status_code = 503
+
+    class RetryingClient(FakeClient):
+        def stream(self, messages, tools):
+            if len(self.calls) == 1:
+                self.calls.append((messages, tools))
+                yield ModelDelta(None, None, reasoning_content="断流后不应重复。")
+                raise TransientFailure("temporarily unavailable")
+            yield from super().stream(messages, tools)
+
+    def append(text):
+        nonlocal visible
+        visible += text
+
+    def reset(length):
+        nonlocal visible
+        visible = visible[:length]
+        rollbacks.append(visible)
+
+    client = RetryingClient([
+        tool_response(),
+        [ModelDelta(None, None, reasoning_content="重试完成。"), final_delta("完成", [])],
+    ])
+    result = AgentRunner(
+        client, FakeSearch([SearchResponse("异化劳动", (), "digest")]),
+        on_reasoning_delta=append, on_reasoning_reset=reset,
+        retry_waiter=lambda _seconds: False,
+    ).run([{"role": "user", "content": "问题"}])
+
+    assert rollbacks == ["需要先查材料"]
+    assert visible == "需要先查材料\n\n重试完成。"
+    responses = [e.payload for e in result.trace if e.kind == TraceKind.MODEL_RESPONSE]
+    assert responses[1]["reasoning_content"] == "断流后不应重复。"
+    assert responses[1]["completed"] is False
+
+
+@pytest.mark.parametrize("field", ["answer", "claim_text"])
+def test_final_display_fields_reject_historical_tool_identifier(field) -> None:
+    material = fragment()
+    answer = "参照 old_call" if field == "answer" else "回答"
+    claim = "参照 old_call" if field == "claim_text" else "回答"
+    client = FakeClient([[final_delta(answer, [{
+        "claim_text": claim, "type": "direct", "fragment_ids": [material.fragment_id],
+    }])]])
+    history = [
+        {"role": "assistant", "content": "", "tool_calls": [{
+            "id": "old_call", "type": "function",
+            "function": {"name": "search_corpus", "arguments": '{"query":"材料"}'},
+        }]},
+        {"role": "tool", "tool_call_id": "old_call", "content": "材料"},
+        {"role": "user", "content": "继续"},
+    ]
+    with pytest.raises(AgentRunError, match="internal identifier") as caught:
+        AgentRunner(client, FakeSearch([])).run(
+            history, visible_fragments={material.fragment_id: material},
+        )
+    assert caught.value.code == AgentErrorCode.INVALID_MODEL_RESPONSE
 
 
 def test_non_empty_evidence_skips_empty_evidence_checker() -> None:
@@ -301,12 +395,12 @@ def test_checker_retries_stay_in_current_run_but_not_returned_history() -> None:
             checker_response("pass"),
         ],
     )
-    resets: list[bool] = []
+    resets: list[int] = []
 
     result = AgentRunner(
         client,
         FakeSearch([]),
-        on_answer_reset=lambda: resets.append(True),
+        on_reasoning_reset=resets.append,
     ).run([{"role": "user", "content": "我最近总是熬夜，很累"}])
 
     assert result.response.answer == final
@@ -335,7 +429,7 @@ def test_checker_retries_stay_in_current_run_but_not_returned_history() -> None:
             ),
         },
     )
-    assert resets == [True, True]
+    assert resets == []
 
 
 def test_checker_retry_can_return_to_agent_and_search_material() -> None:
@@ -381,7 +475,7 @@ def test_checker_retry_can_return_to_agent_and_search_material() -> None:
     ],
 )
 def test_invalid_checker_response_fails_without_saving_candidate(response) -> None:
-    resets: list[bool] = []
+    resets: list[int] = []
     with pytest.raises(AgentRunError) as caught:
         AgentRunner(
             FakeClient(
@@ -389,7 +483,7 @@ def test_invalid_checker_response_fails_without_saving_candidate(response) -> No
                 [response],
             ),
             FakeSearch([]),
-            on_answer_reset=lambda: resets.append(True),
+            on_reasoning_reset=resets.append,
         ).run([{"role": "user", "content": "问题"}])
 
     assert caught.value.code == AgentErrorCode.INVALID_MODEL_RESPONSE
@@ -399,7 +493,7 @@ def test_invalid_checker_response_fails_without_saving_candidate(response) -> No
         for event in caught.value.trace
         if event.kind == TraceKind.MODEL_RESPONSE
     ] == ["agent", "empty_evidence_checker"]
-    assert resets == [True]
+    assert resets == [0]
 
 
 @pytest.mark.parametrize(
@@ -638,7 +732,7 @@ def test_runner_reports_search_and_generation_states() -> None:
 
     runner.run([{"role": "user", "content": "解释异化劳动"}])
 
-    assert statuses == ["正在查找材料", "正在生成"]
+    assert statuses == ["正在思考", "正在查找材料", "正在生成"]
 
 
 def test_visible_history_material_can_be_used_without_new_search() -> None:
@@ -912,17 +1006,17 @@ def test_tool_calls_accept_stop_but_reject_abnormal_finish_reason() -> None:
     ],
 )
 def test_invalid_finish_reason_never_becomes_a_final_answer(delta: ModelDelta) -> None:
-    resets: list[bool] = []
+    resets: list[int] = []
     with pytest.raises(AgentRunError, match="finish reason"):
         AgentRunner(
             FakeClient([[delta]]),
             FakeSearch([]),
-            on_answer_reset=lambda: resets.append(True),
+            on_reasoning_reset=resets.append,
         ).run(
             [{"role": "user", "content": "问题"}]
         )
 
-    assert resets == [True]
+    assert resets == [0]
 
 
 def test_cancelled_run_does_not_start_a_paid_request() -> None:
@@ -1026,9 +1120,9 @@ def test_interrupted_partial_model_response_owns_duration_once() -> None:
     assert caught.value.trace[-1].payload["details"] == caught.value.details
 
 
-def test_invalid_final_json_clears_temporary_streamed_answer() -> None:
+def test_invalid_final_json_never_displays_candidate_answer() -> None:
     visible: list[str] = []
-    resets: list[bool] = []
+    resets: list[int] = []
     delta = ModelDelta(
         response_id="bad",
         model="deepseek-flash",
@@ -1040,12 +1134,12 @@ def test_invalid_final_json_clears_temporary_streamed_answer() -> None:
         AgentRunner(
             FakeClient([[delta]]),
             FakeSearch([]),
-            on_answer_delta=visible.append,
-            on_answer_reset=lambda: resets.append(True),
+            on_reasoning_delta=visible.append,
+            on_reasoning_reset=resets.append,
         ).run([{"role": "user", "content": "问题"}])
 
-    assert visible
-    assert resets == [True]
+    assert visible == []
+    assert resets == [0]
     assert caught.value.code == AgentErrorCode.INVALID_MODEL_RESPONSE
     assert caught.value.trace[-1].payload["stage"] == "final_response_validation"
     assert caught.value.trace[-1].payload["code"] == "invalid_model_response"
@@ -1098,7 +1192,7 @@ def test_search_failures_keep_distinct_error_categories(failure, expected) -> No
 def test_cancel_actively_closes_a_blocked_stream_and_clears_output() -> None:
     entered = Event()
     released = Event()
-    resets: list[bool] = []
+    resets: list[int] = []
     caught: list[BaseException] = []
 
     class BlockingClient:
@@ -1118,7 +1212,7 @@ def test_cancel_actively_closes_a_blocked_stream_and_clears_output() -> None:
     runner = AgentRunner(
         BlockingClient(),
         FakeSearch([]),
-        on_answer_reset=lambda: resets.append(True),
+        on_reasoning_reset=resets.append,
     )
 
     def execute() -> None:
@@ -1137,7 +1231,7 @@ def test_cancel_actively_closes_a_blocked_stream_and_clears_output() -> None:
     assert len(caught) == 1
     assert isinstance(caught[0], AgentRunError)
     assert "cancelled" in str(caught[0])
-    assert resets == [True]
+    assert resets == [0]
 
 
 def test_tool_result_hides_corpus_digest_from_model() -> None:
