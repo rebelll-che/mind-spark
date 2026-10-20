@@ -1,7 +1,7 @@
 # Persona Atlas v0.1.0
 
 > 状态：In acceptance
-> 当前阶段：版本基线已经批准，应用、正式语料和 Windows 文件夹发布候选已经形成；当前处于人工体验与完整版本验收阶段，尚未发布。
+> 当前阶段：版本基线已经批准；人工体验发现的 `CHG-0.1.0-009` 正在补齐首次启动语料安装、准确上下文计数与请求级重试，完成后继续完整版本验收，尚未发布。
 
 ## 版本目标
 
@@ -34,6 +34,6 @@
 ## 当前文档
 
 - [`design.md`](design.md)：当前批准的产品行为和交互设计。
-- [`implementation.md`](implementation.md)：当前批准的技术方案和实现边界。
-- [`acceptance.md`](acceptance.md)：当前验收标准、最近一次整体验证结果和未完成项目。
+- [`implementation.md`](implementation.md)：当前技术方案和实现边界；页头说明批准或审查状态。
+- [`acceptance.md`](acceptance.md)：当前验收标准、最近一次整体验证结果和未完成项目；页头说明批准或审查状态。
 - [`development-log.md`](development-log.md)：本版本重要的产品与开发变化、审查结果和人工批准证据。
