@@ -12,7 +12,7 @@ def test_default_settings_match_the_approved_deepseek_connection() -> None:
     assert settings.reasoning_effort == "high"
     assert settings.max_agent_iterations == 10
     assert not settings.enabled
-    assert settings.context_window == 1_000_000
+    assert settings.context_window == 1_048_576
     assert settings.max_output_tokens == 8192
 
 

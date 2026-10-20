@@ -9,7 +9,6 @@ from persona_atlas.agent.context import (
     ContextTooLongError,
     ConversationSummary,
     SummaryCallError,
-    estimate_context_bytes,
 )
 from persona_atlas.agent.runner import SEARCH_TOOL
 from persona_atlas.llm.client import SummaryResult
@@ -30,6 +29,29 @@ class FakeSummarizer:
         self.finish_reason = finish_reason
         self.tool_calls = tool_calls
         self.calls: list[tuple[str | None, list[dict[str, object]]]] = []
+
+    @staticmethod
+    def _count(messages, tools=()) -> int:
+        return len(
+            json.dumps(
+                {"messages": messages, "tools": tools},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        )
+
+    def count_stream_input(self, messages, tools) -> int:
+        return self._count(messages, tools)
+
+    def count_summary_input(self, messages) -> int:
+        return self._count(messages)
+
+    @staticmethod
+    def build_summary_request(messages):
+        return {
+            "messages": list(messages),
+            "max_tokens": 50,
+        }
 
     def summarize(
         self,
@@ -341,7 +363,7 @@ def test_context_compresses_oldest_complete_turn_only_after_threshold(
     builder = ContextBuilder(
         index_path,
         summarizer,
-        context_window=600,
+        context_window=500,
         max_output_tokens=50,
         system_prompt="固定规则",
         tools=(),
@@ -367,12 +389,12 @@ def test_context_compresses_oldest_complete_turn_only_after_threshold(
     }
 
 
-def test_existing_summary_is_replaced_and_never_becomes_material() -> None:
+def test_summary_content_is_not_rejected_by_brittle_identifier_matching() -> None:
     summarizer = FakeSummarizer("错误摘要 frag_1234567890abcdef")
     builder = ContextBuilder(
         Path("unused.db"),
         summarizer,
-        context_window=300,
+        context_window=800,
         max_output_tokens=20,
         system_prompt="规则",
         corpus_digest_reader=lambda _path: "digest",
@@ -394,8 +416,10 @@ def test_existing_summary_is_replaced_and_never_becomes_material() -> None:
     ]
     old = ConversationSummary("更早的摘要", 1)
 
-    with pytest.raises(ContextTooLongError, match="internal identifier"):
-        builder.build(history, {"role": "user", "content": "继续"}, old)
+    plan = builder.build(history, {"role": "user", "content": "继续"}, old)
+
+    assert plan.summary_update is not None
+    assert plan.summary_update.content == "错误摘要 frag_1234567890abcdef"
 
 
 @pytest.mark.parametrize(
@@ -426,7 +450,7 @@ def test_invalid_summary_response_is_rejected_before_history_position_advances(
     builder = ContextBuilder(
         Path("unused.db"),
         summarizer,
-        context_window=600,
+        context_window=500,
         max_output_tokens=50,
         system_prompt="固定规则",
         tools=(),
@@ -507,16 +531,27 @@ def test_context_budget_includes_the_tool_definition() -> None:
         *(message.api_message for message in history),
         {"role": "user", "content": "当前问题"},
     ]
-    without_tools = estimate_context_bytes(messages)
-    with_tools = estimate_context_bytes(messages, [SEARCH_TOOL])
+    class ToolSensitiveSummarizer(FakeSummarizer):
+        def count_stream_input(self, current_messages, current_tools) -> int:
+            has_old_turn = any(
+                str(message.get("content", "")).startswith("较早问题")
+                for message in current_messages
+            )
+            if current_tools and has_old_turn:
+                return 800
+            return 300
+
+        def count_summary_input(self, current_messages) -> int:
+            return 200
+
+    summarizer = ToolSensitiveSummarizer()
+    without_tools = summarizer.count_stream_input(messages, ())
+    with_tools = summarizer.count_stream_input(messages, [SEARCH_TOOL])
     assert with_tools > without_tools
-    trigger_between = (without_tools + with_tools) // 2
-    available_input = (trigger_between * 10 + 7) // 8
-    summarizer = FakeSummarizer()
     builder = ContextBuilder(
         Path("unused.db"),
         summarizer,
-        context_window=available_input + 20,
+        context_window=1000,
         max_output_tokens=20,
         system_prompt="规则",
         corpus_digest_reader=lambda _path: "digest",
@@ -529,8 +564,90 @@ def test_context_budget_includes_the_tool_definition() -> None:
     assert len(summarizer.calls) == 1
 
 
+def test_context_summarizes_old_failed_request_as_unresolved_and_keeps_recent_turns(
+) -> None:
+    summarizer = FakeSummarizer("旧请求尚未解决。")
+    history = [
+        stored(0, "user", {"role": "user", "content": "很早的失败请求" * 30}),
+        stored(1, "user", {"role": "user", "content": "最近完成的问题"}),
+        stored(
+            2,
+            "assistant_final",
+            {"role": "assistant", "content": "最近完成的回答"},
+        ),
+        stored(3, "user", {"role": "user", "content": "最近失败的问题"}),
+    ]
+    builder = ContextBuilder(
+        Path("unused.db"),
+        summarizer,
+        context_window=550,
+        max_output_tokens=50,
+        system_prompt="规则",
+        tools=(),
+        corpus_digest_reader=lambda _path: "digest",
+        fragment_loader=lambda _path, _ids: {},
+    )
+
+    plan = builder.build(history, {"role": "user", "content": "当前问题"})
+
+    assert plan.summary_update is not None
+    assert [message["content"] for message in summarizer.calls[0][1][1:]] == [
+        "很早的失败请求" * 30
+    ]
+    assert [message["content"] for message in plan.messages[-4:]] == [
+        "最近完成的问题",
+        "最近完成的回答",
+        "最近失败的问题",
+        "当前问题",
+    ]
+    assert "尚未解决" in summarizer.calls[0][1][0]["content"]
+
+
+def test_summary_request_is_counted_before_it_is_sent() -> None:
+    class SummaryTooLong(FakeSummarizer):
+        def count_stream_input(self, messages, tools) -> int:
+            return 800 if any(
+                message.get("content") == "旧问题" for message in messages
+            ) else 300
+
+        def count_summary_input(self, messages) -> int:
+            return 1001
+
+    summarizer = SummaryTooLong()
+    history = [
+        stored(0, "user", {"role": "user", "content": "旧问题"}),
+        stored(1, "assistant_final", {"role": "assistant", "content": "旧回答"}),
+        stored(2, "user", {"role": "user", "content": "最近问题"}),
+        stored(3, "assistant_final", {"role": "assistant", "content": "最近回答"}),
+    ]
+    builder = ContextBuilder(
+        Path("unused.db"),
+        summarizer,
+        context_window=1000,
+        max_output_tokens=50,
+        system_prompt="规则",
+        tools=(),
+        corpus_digest_reader=lambda _path: "digest",
+        fragment_loader=lambda _path, _ids: {},
+    )
+
+    with pytest.raises(ContextTooLongError, match="summary request"):
+        builder.build(history, {"role": "user", "content": "当前问题"})
+
+    assert summarizer.calls == []
+
+
 def test_summary_failure_reports_actual_elapsed_time() -> None:
     class FailingSummarizer:
+        def count_stream_input(self, messages, tools):
+            return 400 if len(messages) > 4 else 150
+
+        def count_summary_input(self, messages):
+            return 200
+
+        def build_summary_request(self, messages):
+            return {"messages": list(messages), "max_tokens": 20}
+
         def summarize(self, messages):
             raise RuntimeError("network failed")
 
@@ -538,7 +655,7 @@ def test_summary_failure_reports_actual_elapsed_time() -> None:
     builder = ContextBuilder(
         Path("unused.db"),
         FailingSummarizer(),
-        context_window=300,
+        context_window=500,
         max_output_tokens=20,
         system_prompt="规则",
         tools=(),
@@ -565,3 +682,47 @@ def test_summary_failure_reports_actual_elapsed_time() -> None:
         builder.build(history, {"role": "user", "content": "继续"})
 
     assert getattr(caught.value, "elapsed_ms") == 50
+
+
+def test_summary_retries_the_same_request_and_keeps_each_attempt() -> None:
+    class RetryableError(RuntimeError):
+        status_code = 503
+
+    class RetryingSummarizer(FakeSummarizer):
+        def __init__(self) -> None:
+            super().__init__("压缩完成")
+            self.fail_once = True
+
+        def summarize(self, messages):
+            if self.fail_once:
+                self.fail_once = False
+                self.calls.append((None, messages))
+                raise RetryableError("temporary outage")
+            return super().summarize(messages)
+
+    waits: list[float] = []
+    summarizer = RetryingSummarizer()
+    history = [
+        stored(0, "user", {"role": "user", "content": "第一问" * 25}),
+        stored(1, "assistant_final", {"role": "assistant", "content": "第一答" * 25}),
+        stored(2, "user", {"role": "user", "content": "最近一问"}),
+        stored(3, "assistant_final", {"role": "assistant", "content": "最近一答"}),
+    ]
+    builder = ContextBuilder(
+        Path("unused.db"),
+        summarizer,
+        context_window=500,
+        max_output_tokens=50,
+        system_prompt="规则",
+        tools=(),
+        retry_waiter=lambda seconds: waits.append(seconds) or False,
+        corpus_digest_reader=lambda _path: "digest",
+        fragment_loader=lambda _path, _ids: {},
+    )
+
+    plan = builder.build(history, {"role": "user", "content": "当前问题"})
+
+    assert waits == [0.5]
+    assert len(plan.summary_attempts) == 2
+    assert plan.summary_attempts[0].error_type == "RetryableError"
+    assert plan.summary_attempts[1].response is not None

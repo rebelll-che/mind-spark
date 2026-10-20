@@ -8,6 +8,7 @@ from persona_atlas.agent.context import (
     ContextPlan,
     ContextTooLongError,
     ConversationSummary,
+    SummaryAttempt,
     SummaryCallError,
 )
 from persona_atlas.agent.final_response import FinalResponse
@@ -111,39 +112,38 @@ def plan_with_summary() -> ContextPlan:
         {"role": "system", "content": "此前摘要"},
         {"role": "user", "content": "当前问题"},
     )
+    request = {
+        "model": "deepseek-flash",
+        "messages": [
+            {"role": "system", "content": "摘要规则"},
+            {"role": "user", "content": "旧问题"},
+        ],
+        "max_tokens": 4096,
+        "stream": False,
+        "extra_body": {"thinking": {"type": "disabled"}},
+    }
+    response = SummaryResult(
+        content=" 此前摘要\n",
+        response_id="summary-1",
+        model="deepseek-flash",
+        usage=None,
+        elapsed_ms=18,
+        reasoning_content="压缩思考",
+        tool_calls=(
+            {
+                "id": "summary-tool",
+                "type": "function",
+                "function": {"name": "unexpected", "arguments": "{}"},
+            },
+        ),
+        finish_reason="stop",
+    )
     return ContextPlan(
         messages=messages,
         visible_fragments={},
         summary_update=ConversationSummary("此前摘要", 3),
-        estimated_bytes=123,
-        summary_request=(
-            {
-                "model": "deepseek-flash",
-                "messages": [
-                    {"role": "system", "content": "摘要规则"},
-                    {"role": "user", "content": "旧问题"},
-                ],
-                "max_tokens": 4096,
-                "stream": False,
-                "extra_body": {"thinking": {"type": "disabled"}},
-            }
-        ),
-        summary_response=SummaryResult(
-            content=" 此前摘要\n",
-            response_id="summary-1",
-            model="deepseek-flash",
-            usage=None,
-            elapsed_ms=18,
-            reasoning_content="压缩思考",
-            tool_calls=(
-                {
-                    "id": "summary-tool",
-                    "type": "function",
-                    "function": {"name": "unexpected", "arguments": "{}"},
-                },
-            ),
-            finish_reason="stop",
-        ),
+        input_tokens=123,
+        summary_attempts=(SummaryAttempt(request, 1, 18, response=response),),
     )
 
 
@@ -186,6 +186,65 @@ def test_turn_returns_only_new_api_messages_and_one_complete_trace() -> None:
     assert result.trace[1].duration_seconds == pytest.approx(0.018)
     assert result.trace[0].duration_seconds is None
     assert result.trace[2].duration_seconds is None
+
+
+def test_summary_retry_attempts_are_all_kept_in_trace() -> None:
+    base = plan_with_summary()
+    request = dict(base.summary_attempts[0].request)
+    response = base.summary_attempts[0].response
+    assert response is not None
+    plan = ContextPlan(
+        messages=base.messages,
+        visible_fragments={},
+        summary_update=base.summary_update,
+        input_tokens=base.input_tokens,
+        summary_attempts=(
+            SummaryAttempt(
+                request,
+                1,
+                12,
+                error_type="APIStatusError",
+                details={
+                    "source": "provider_exception",
+                    "error_type": "APIStatusError",
+                    "status_code": 503,
+                },
+            ),
+            SummaryAttempt(
+                request,
+                2,
+                18,
+                response=response,
+            ),
+        ),
+    )
+    final_api = {
+        "role": "assistant",
+        "content": '{"answer":"回答","evidence":[]}',
+    }
+    runner_result = AgentRunResult(
+        response=FinalResponse("回答", ()),
+        messages=(*plan.messages, final_api),
+        message_metadata=({}, {}, {}, {}),
+        visible_fragments={},
+        trace=(TraceEvent(0, "model_request", 1, {"messages": []}),),
+    )
+
+    result = AgentTurn(
+        FakeContextBuilder(plan),
+        FakeRunner(runner_result),
+    ).execute([], {"role": "user", "content": "当前问题"})
+
+    assert [event.kind for event in result.trace] == [
+        TraceKind.MODEL_REQUEST,
+        TraceKind.ERROR,
+        TraceKind.MODEL_REQUEST,
+        TraceKind.MODEL_RESPONSE,
+        TraceKind.CONTEXT_COMPRESSED,
+        TraceKind.MODEL_REQUEST,
+    ]
+    assert result.trace[0].payload["attempt"] == 1
+    assert result.trace[2].payload["attempt"] == 2
 
 
 def test_checker_retry_is_traced_but_not_restored_as_conversation_history(
@@ -271,7 +330,7 @@ def test_checker_retry_is_traced_but_not_restored_as_conversation_history(
         ),
         visible_fragments={},
         summary_update=None,
-        estimated_bytes=100,
+        input_tokens=100,
     )
     turn = AgentTurn(
         FakeContextBuilder(plan),

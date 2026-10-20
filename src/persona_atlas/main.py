@@ -7,6 +7,10 @@ import logging
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from persona_atlas.corpus.deployment import (
+    bundled_corpus_directory,
+    ensure_corpus_installed,
+)
 from persona_atlas.logging_setup import configure_application_logging
 from persona_atlas.paths import AppPaths, resolve_app_paths
 from persona_atlas.storage.conversations import ConversationStore
@@ -31,6 +35,7 @@ def create_main_window(paths: AppPaths | None = None) -> MainWindow:
     """Initialize local storage and return the main window."""
 
     resolved_paths = paths or resolve_app_paths()
+    ensure_bundled_corpus_installed(resolved_paths)
     initialize_user_database(resolved_paths)
     logging.getLogger("persona_atlas").info("local database ready")
     store = ConversationStore(resolved_paths.user_db)
@@ -40,6 +45,12 @@ def create_main_window(paths: AppPaths | None = None) -> MainWindow:
             "recovered %d interrupted run(s)", recovered
         )
     return MainWindow(resolved_paths, store)
+
+
+def ensure_bundled_corpus_installed(paths: AppPaths) -> None:
+    """Prepare the fixed bundled corpus before the window can open."""
+
+    ensure_corpus_installed(bundled_corpus_directory(), paths.corpus)
 
 
 def main() -> int:
@@ -69,7 +80,10 @@ def main() -> int:
             )
         else:
             logger.exception("application startup failed")
-            message = "本地数据初始化失败。请查看统一数据目录中的 logs/app.log。"
+            message = (
+                "本地材料或数据初始化失败。"
+                "请查看统一数据目录中的 logs/app.log。"
+            )
         QMessageBox.critical(
             None,
             "Persona Atlas 无法启动",

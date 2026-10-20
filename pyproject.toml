@@ -19,6 +19,7 @@ dependencies = [
   "PySide6>=6.8,<7",
   "PyYAML>=6,<7",
   "python-docx>=1.2,<2",
+  "tokenizers>=0.21,<1",
 ]
 
 [project.optional-dependencies]
@@ -37,7 +38,12 @@ persona-atlas-corpus = "persona_atlas.corpus.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-persona_atlas = ["assets/*.png", "assets/*.ico"]
+persona_atlas = [
+  "assets/*.png",
+  "assets/*.ico",
+  "llm/deepseek_v41/tokenizer.json",
+  "llm/deepseek_v41/LICENSE",
+]
 
 [tool.pytest.ini_options]
 addopts = "-ra --basetemp=.pytest-tmp"

@@ -10,7 +10,25 @@ application_assets = [
     for path in (Path("src") / "persona_atlas" / "assets").iterdir()
     if path.is_file()
 ]
-datas = collect_data_files("jieba") + application_assets
+deepseek_resources = [
+    (str(path), "persona_atlas/llm/deepseek_v41")
+    for path in (Path("src") / "persona_atlas" / "llm" / "deepseek_v41").iterdir()
+    if path.is_file() and path.name in {"tokenizer.json", "LICENSE"}
+]
+corpus_package = Path("corpus-package")
+if not corpus_package.is_dir():
+    raise FileNotFoundError("corpus-package is required for a Persona Atlas build")
+corpus_assets = [
+    (str(path), str(Path("corpus-package") / path.relative_to(corpus_package).parent))
+    for path in corpus_package.rglob("*")
+    if path.is_file()
+]
+datas = (
+    collect_data_files("jieba")
+    + application_assets
+    + deepseek_resources
+    + corpus_assets
+)
 hiddenimports = [
     "keyring.backends.Windows",
     "keyring.backends.chainer",

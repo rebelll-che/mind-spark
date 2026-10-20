@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 
 from persona_atlas.corpus.indexing import (
     IndexBuildError,
@@ -121,6 +122,73 @@ def is_corpus_ready(corpus_directory: Path) -> bool:
 def _remove_directory(path: Path) -> None:
     if path.exists():
         shutil.rmtree(path)
+
+
+def bundled_corpus_directory() -> Path:
+    """Return the read-only fixed corpus shipped with this build."""
+
+    frozen_root = getattr(sys, "_MEIPASS", None)
+    if frozen_root is not None:
+        return Path(frozen_root) / "corpus-package"
+    return Path(__file__).resolve().parents[3] / "corpus-package"
+
+
+def recover_interrupted_corpus_switch(target_corpus: Path) -> bool:
+    """Recover the best complete corpus left by an interrupted directory switch."""
+
+    prepare_directory = target_corpus.with_name(f"{target_corpus.name}.prepare")
+    previous_directory = target_corpus.with_name(f"{target_corpus.name}.previous")
+
+    if is_corpus_ready(target_corpus):
+        _remove_directory(prepare_directory)
+        _remove_directory(previous_directory)
+        return True
+
+    if is_corpus_ready(previous_directory):
+        _remove_directory(target_corpus)
+        try:
+            _replace_directory(previous_directory, target_corpus)
+        except OSError as error:
+            raise CorpusDeploymentError(
+                f"corpus recovery failed while restoring previous data: {error}"
+            ) from error
+        if not is_corpus_ready(target_corpus):
+            raise CorpusDeploymentError(
+                "restored corpus did not pass validation"
+            )
+        _remove_directory(prepare_directory)
+        return True
+
+    if is_corpus_ready(prepare_directory):
+        _remove_directory(target_corpus)
+        _remove_directory(previous_directory)
+        try:
+            _replace_directory(prepare_directory, target_corpus)
+        except OSError as error:
+            raise CorpusDeploymentError(
+                f"corpus recovery failed while promoting prepared data: {error}"
+            ) from error
+        if not is_corpus_ready(target_corpus):
+            raise CorpusDeploymentError(
+                "promoted corpus did not pass validation"
+            )
+        return True
+
+    _remove_directory(target_corpus)
+    _remove_directory(prepare_directory)
+    _remove_directory(previous_directory)
+    return False
+
+
+def ensure_corpus_installed(
+    package_directory: Path,
+    target_corpus: Path,
+) -> IndexBuildResult | None:
+    """Recover or install the fixed corpus needed by the application."""
+
+    if recover_interrupted_corpus_switch(target_corpus):
+        return None
+    return prepare_corpus(package_directory, target_corpus)
 
 
 def prepare_corpus(package_directory: Path, target_corpus: Path) -> IndexBuildResult:

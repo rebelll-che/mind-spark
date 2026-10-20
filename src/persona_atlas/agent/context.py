@@ -7,13 +7,13 @@ from dataclasses import dataclass
 from copy import deepcopy
 import json
 from pathlib import Path
-import re
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any, Protocol
 
 from persona_atlas.agent.runner import (
     SEARCH_TOOL,
     SYSTEM_PROMPT,
+    provider_retry_delay,
     provider_error_details,
 )
 from persona_atlas.llm.client import SummaryResult
@@ -26,11 +26,18 @@ from persona_atlas.retrieval.search import (
 from persona_atlas.storage.conversations import StoredMessage
 
 
-_FRAGMENT_ID = re.compile(r"frag_[0-9a-f]{16}")
-
-
 class ContextTooLongError(RuntimeError):
     """Raised when necessary context cannot fit without silent data loss."""
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryAttempt:
+    request: dict[str, Any]
+    attempt: int
+    elapsed_ms: int
+    response: SummaryResult | None = None
+    error_type: str | None = None
+    details: dict[str, Any] | None = None
 
 
 class SummaryCallError(RuntimeError):
@@ -44,6 +51,8 @@ class SummaryCallError(RuntimeError):
         details: dict[str, Any] | None = None,
         *,
         response: SummaryResult | None = None,
+        attempts: Sequence[SummaryAttempt] = (),
+        cancelled: bool = False,
     ) -> None:
         super().__init__(f"conversation summary failed ({error_type})")
         self.request = deepcopy(request)
@@ -51,6 +60,8 @@ class SummaryCallError(RuntimeError):
         self.elapsed_ms = elapsed_ms
         self.details = dict(details or {"error_type": error_type})
         self.response = response
+        self.attempts = tuple(attempts)
+        self.cancelled = cancelled
 
 
 class Summarizer(Protocol):
@@ -59,10 +70,22 @@ class Summarizer(Protocol):
         messages: list[dict[str, Any]],
     ) -> SummaryResult: ...
 
+    def count_stream_input(
+        self,
+        messages: Sequence[dict[str, Any]],
+        tools: Sequence[dict[str, Any]],
+    ) -> int: ...
+
+    def count_summary_input(
+        self,
+        messages: Sequence[dict[str, Any]],
+    ) -> int: ...
+
 
 SUMMARY_SYSTEM_PROMPT = (
     "请把以下较早对话压缩成简明摘要，只保留用户要求、已有结论和尚未解决的"
-    "问题。不要写材料编号，也不要把摘要说成原始材料。"
+    "问题。只有用户消息、没有最终回答的请求必须标明尚未解决。"
+    "不要写材料编号，也不要把摘要说成原始材料。"
 )
 
 
@@ -77,24 +100,8 @@ class ContextPlan:
     messages: tuple[dict[str, Any], ...]
     visible_fragments: dict[str, CorpusFragment]
     summary_update: ConversationSummary | None
-    estimated_bytes: int
-    summary_request: dict[str, Any] | None = None
-    summary_response: SummaryResult | None = None
-
-
-def estimate_context_bytes(
-    messages: Sequence[dict[str, Any]],
-    tools: Sequence[dict[str, Any]] = (),
-) -> int:
-    """Conservatively use UTF-8 bytes as the input token estimate."""
-
-    return len(
-        json.dumps(
-            {"messages": messages, "tools": tools},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    )
+    input_tokens: int
+    summary_attempts: tuple[SummaryAttempt, ...] = ()
 
 
 class ContextBuilder:
@@ -103,7 +110,7 @@ class ContextBuilder:
         index_path: Path,
         summarizer: Summarizer,
         *,
-        context_window: int = 1_000_000,
+        context_window: int = 1_048_576,
         max_output_tokens: int = 8192,
         system_prompt: str = SYSTEM_PROMPT,
         tools: Sequence[dict[str, Any]] = (SEARCH_TOOL,),
@@ -113,6 +120,8 @@ class ContextBuilder:
             [Path, Sequence[str]], dict[str, CorpusFragment]
         ] = load_fragments,
         redact_values: Sequence[str] = (),
+        retry_waiter: Callable[[float], bool] | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
     ) -> None:
         if context_window <= max_output_tokens:
             raise ValueError("context window must leave room for input")
@@ -126,6 +135,35 @@ class ContextBuilder:
         self._read_digest = corpus_digest_reader
         self._load_fragments = fragment_loader
         self._redact_values = tuple(value for value in redact_values if value)
+        self._retry_waiter = retry_waiter or self._default_retry_wait
+        self._is_cancelled = is_cancelled or (lambda: False)
+
+    @staticmethod
+    def _default_retry_wait(seconds: float) -> bool:
+        sleep(seconds)
+        return False
+
+    def _count_stream_input(
+        self,
+        messages: Sequence[dict[str, Any]],
+    ) -> int:
+        try:
+            return self._summarizer.count_stream_input(messages, self._tools)
+        except Exception as error:
+            raise ContextTooLongError(
+                "model input token counting failed"
+            ) from error
+
+    def _count_summary_input(
+        self,
+        messages: Sequence[dict[str, Any]],
+    ) -> int:
+        try:
+            return self._summarizer.count_summary_input(messages)
+        except Exception as error:
+            raise ContextTooLongError(
+                "summary request token counting failed"
+            ) from error
 
     @staticmethod
     def _summary_message(summary: ConversationSummary | None) -> list[dict[str, str]]:
@@ -274,19 +312,25 @@ class ContextBuilder:
         active_history, visible = self._valid_history(active_history)
         messages = self._messages(active_history, current_user_message, summary)
         available_input = self._context_window - self._max_output_tokens
-        trigger = int(available_input * 0.8)
-        target = int(available_input * 0.6)
-        summary_reserve = min(16_384, int(available_input * 0.05))
-        estimated = estimate_context_bytes(messages, self._tools)
-        if estimated < trigger:
-            return ContextPlan(tuple(messages), visible, None, estimated)
+        trigger = int(self._context_window * 0.75)
+        target = int(self._context_window * 0.60)
+        input_tokens = self._count_stream_input(messages)
+        if input_tokens < trigger:
+            if input_tokens > available_input:
+                raise ContextTooLongError(
+                    "necessary context exceeds the model input limit"
+                )
+            return ContextPlan(tuple(messages), visible, None, input_tokens)
 
         turns = self._turns(active_history)
-        candidates: list[list[StoredMessage]] = []
-        for turn in turns[:-1]:
-            if not turn or turn[-1].kind != "assistant_final":
-                break
-            candidates.append(turn)
+        last_completed = -1
+        for index, turn in enumerate(turns):
+            if any(message.kind == "assistant_final" for message in turn):
+                last_completed = index
+        protected_start = (
+            last_completed if last_completed >= 0 else max(len(turns) - 1, 0)
+        )
+        candidates = turns[:protected_start]
         if not candidates:
             raise ContextTooLongError(
                 "necessary context is too long; ask the user to shorten the question"
@@ -294,6 +338,7 @@ class ContextBuilder:
 
         removed: list[StoredMessage] = []
         remaining = list(active_history)
+        summary_max_tokens = min(4096, self._max_output_tokens)
         for turn in candidates:
             removed.extend(turn)
             removed_ids = {message.id for message in removed}
@@ -304,10 +349,21 @@ class ContextBuilder:
                 remaining, current_user_message, summary
             )
             if (
-                estimate_context_bytes(without_new_summary, self._tools)
-                <= target - summary_reserve
+                self._count_stream_input(without_new_summary)
+                <= max(target - summary_max_tokens, 0)
             ):
                 break
+        else:
+            without_new_summary = self._messages(
+                remaining, current_user_message, summary
+            )
+        if (
+            self._count_stream_input(without_new_summary)
+            > max(target - summary_max_tokens, 0)
+        ):
+            raise ContextTooLongError(
+                "necessary recent context is too long; ask the user to shorten the question"
+            )
 
         summary_request: list[dict[str, Any]] = [
             {"role": "system", "content": SUMMARY_SYSTEM_PROMPT}
@@ -325,36 +381,108 @@ class ContextBuilder:
             summary_request_payload = request_builder(summary_request)
         else:
             summary_request_payload = {"messages": deepcopy(summary_request)}
-        summary_started = self._clock()
-        try:
-            summary_result = self._summarizer.summarize(summary_request)
-        except Exception as error:
-            elapsed_ms = int((self._clock() - summary_started) * 1000)
-            raise SummaryCallError(
-                summary_request_payload,
-                type(error).__name__,
-                elapsed_ms,
-                provider_error_details(error, self._redact_values),
-            ) from error
+        requested_summary_output = summary_request_payload.get(
+            "max_tokens", summary_max_tokens
+        )
+        if (
+            not isinstance(requested_summary_output, int)
+            or requested_summary_output < 0
+        ):
+            requested_summary_output = summary_max_tokens
+        if (
+            self._count_summary_input(summary_request)
+            + requested_summary_output
+            > self._context_window
+        ):
+            raise ContextTooLongError(
+                "summary request exceeds the model context window"
+            )
+        summary_attempts: list[SummaryAttempt] = []
+        summary_result: SummaryResult | None = None
+        for attempt in range(1, 4):
+            summary_started = self._clock()
+            try:
+                summary_result = self._summarizer.summarize(summary_request)
+            except Exception as error:
+                elapsed_ms = int((self._clock() - summary_started) * 1000)
+                details = provider_error_details(error, self._redact_values)
+                summary_attempts.append(
+                    SummaryAttempt(
+                        deepcopy(summary_request_payload),
+                        attempt,
+                        elapsed_ms,
+                        error_type=type(error).__name__,
+                        details=details,
+                    )
+                )
+                if (
+                    self._is_cancelled()
+                    or type(error).__name__ == "ModelRequestCancelled"
+                ):
+                    cancelled_details = {"error_type": "CancelledError"}
+                    raise SummaryCallError(
+                        summary_request_payload,
+                        "CancelledError",
+                        elapsed_ms,
+                        cancelled_details,
+                        attempts=summary_attempts,
+                        cancelled=True,
+                    ) from error
+                delay = provider_retry_delay(details, attempt)
+                if delay is None:
+                    raise SummaryCallError(
+                        summary_request_payload,
+                        type(error).__name__,
+                        elapsed_ms,
+                        details,
+                        attempts=summary_attempts,
+                    ) from error
+                if self._retry_waiter(delay) or self._is_cancelled():
+                    cancelled_details = {"error_type": "CancelledError"}
+                    raise SummaryCallError(
+                        summary_request_payload,
+                        "CancelledError",
+                        elapsed_ms,
+                        cancelled_details,
+                        attempts=summary_attempts,
+                        cancelled=True,
+                    ) from error
+                continue
+            summary_attempts.append(
+                SummaryAttempt(
+                    deepcopy(summary_request_payload),
+                    attempt,
+                    summary_result.elapsed_ms,
+                    response=summary_result,
+                )
+            )
+            break
+        assert summary_result is not None
         if summary_result.finish_reason != "stop" or summary_result.tool_calls:
+            invalid_details = {
+                "source": "model_response",
+                "finish_reason": summary_result.finish_reason,
+                "tool_calls": list(summary_result.tool_calls),
+            }
+            summary_attempts[-1] = SummaryAttempt(
+                summary_attempts[-1].request,
+                summary_attempts[-1].attempt,
+                summary_attempts[-1].elapsed_ms,
+                response=summary_result,
+                error_type="InvalidSummaryResponse",
+                details=invalid_details,
+            )
             raise SummaryCallError(
                 summary_request_payload,
                 "InvalidSummaryResponse",
                 summary_result.elapsed_ms,
-                {
-                    "source": "model_response",
-                    "finish_reason": summary_result.finish_reason,
-                    "tool_calls": list(summary_result.tool_calls),
-                },
+                invalid_details,
                 response=summary_result,
+                attempts=summary_attempts,
             )
         new_summary_text = summary_result.content.strip()
         if not new_summary_text:
             raise ContextTooLongError("conversation summary was empty")
-        if _FRAGMENT_ID.search(new_summary_text):
-            raise ContextTooLongError(
-                "conversation summary contains an internal identifier"
-            )
         new_summary = ConversationSummary(
             new_summary_text,
             max(message.sequence for message in removed),
@@ -362,8 +490,8 @@ class ContextBuilder:
         final_messages = self._messages(
             remaining, current_user_message, new_summary
         )
-        final_estimate = estimate_context_bytes(final_messages, self._tools)
-        if final_estimate >= trigger:
+        final_tokens = self._count_stream_input(final_messages)
+        if final_tokens > target or final_tokens > available_input:
             raise ContextTooLongError(
                 "necessary context is still too long; ask the user to shorten the question"
             )
@@ -372,10 +500,9 @@ class ContextBuilder:
         if remaining_ids:
             _valid_remaining, final_visible = self._valid_history(remaining)
         return ContextPlan(
-            tuple(final_messages),
-            final_visible,
-            new_summary,
-            final_estimate,
-            summary_request_payload,
-            summary_result,
+            messages=tuple(final_messages),
+            visible_fragments=final_visible,
+            summary_update=new_summary,
+            input_tokens=final_tokens,
+            summary_attempts=tuple(summary_attempts),
         )

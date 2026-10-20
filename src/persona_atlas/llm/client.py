@@ -13,6 +13,7 @@ import httpx
 from openai import OpenAI
 
 from persona_atlas.llm.settings import ModelSettings
+from persona_atlas.llm.token_counting import DeepSeekV41TokenCounter
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +138,7 @@ class DeepSeekClient:
         api_key: str,
         *,
         client: Any | None = None,
+        token_counter: DeepSeekV41TokenCounter | None = None,
     ) -> None:
         self.settings = settings
         self._api_key = api_key
@@ -147,6 +149,9 @@ class DeepSeekClient:
         self._cancel_requested = False
         self._client_needs_rebuild = False
         self._client = client or self._new_client()
+        self._token_counter = (
+            token_counter or DeepSeekV41TokenCounter.from_bundled_resources()
+        )
 
     def _new_client(self) -> Any:
         return OpenAI(
@@ -228,6 +233,27 @@ class DeepSeekClient:
             "max_tokens": 512,
             "extra_body": {"thinking": {"type": "disabled"}},
         }
+
+    def count_stream_input(
+        self,
+        messages: Sequence[dict[str, Any]],
+        tools: Sequence[dict[str, Any]],
+    ) -> int:
+        """Count the exact input that the next Agent request will send."""
+
+        return self._token_counter.count_request(
+            self.build_stream_request(messages, tools)
+        )
+
+    def count_summary_input(
+        self,
+        messages: Sequence[dict[str, Any]],
+    ) -> int:
+        """Count the exact input that the next summary request will send."""
+
+        return self._token_counter.count_request(
+            self.build_summary_request(messages)
+        )
 
     def stream(
         self,

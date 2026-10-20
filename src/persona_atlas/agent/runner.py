@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from enum import StrEnum
+from email.utils import parsedate_to_datetime
 import json
 import re
 from threading import Event
@@ -76,6 +78,12 @@ class ModelClient(Protocol):
         messages: Sequence[dict[str, Any]],
         tools: Sequence[dict[str, Any]],
     ) -> Iterable[ModelDelta]: ...
+
+    def count_stream_input(
+        self,
+        messages: Sequence[dict[str, Any]],
+        tools: Sequence[dict[str, Any]],
+    ) -> int: ...
 
     def build_checker_request(
         self,
@@ -281,7 +289,68 @@ def provider_error_details(
     body = getattr(error, "body", None)
     if body is not None:
         details["body"] = body
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is not None:
+        try:
+            retry_after = headers.get("retry-after")
+        except Exception:
+            retry_after = None
+        seconds = _parse_retry_after(retry_after)
+        if seconds is not None:
+            details["retry_after_seconds"] = seconds
     return _redact(details, secrets)
+
+
+def _parse_retry_after(value: Any) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return max(float(value.strip()), 0.0)
+    except ValueError:
+        pass
+    try:
+        parsed = parsedate_to_datetime(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return max((parsed - datetime.now(timezone.utc)).total_seconds(), 0.0)
+
+
+def provider_retry_delay(
+    details: Mapping[str, Any],
+    attempt: int,
+) -> float | None:
+    """Return the approved retry delay, or None when this request must stop."""
+
+    if details.get("source") != "provider_exception":
+        return None
+    status_code = details.get("status_code")
+    error_type = details.get("error_type")
+    retryable = (
+        status_code in {408, 409, 429}
+        or isinstance(status_code, int)
+        and status_code >= 500
+        or error_type
+        in {
+            "APIConnectionError",
+            "APITimeoutError",
+            "ConnectError",
+            "ConnectTimeout",
+            "ReadError",
+            "ReadTimeout",
+            "RemoteProtocolError",
+        }
+    )
+    if not retryable or attempt >= 3:
+        return None
+    retry_after = details.get("retry_after_seconds")
+    if isinstance(retry_after, (int, float)):
+        if retry_after > 30:
+            return None
+        return float(retry_after)
+    return (0.5, 1.0)[attempt - 1]
 
 
 class AgentRunner:
@@ -299,6 +368,9 @@ class AgentRunner:
         clock: Callable[[], float] = monotonic,
         max_run_seconds: float = 600.0,
         max_iterations: int = 10,
+        context_window: int = 1_048_576,
+        max_output_tokens: int = 8192,
+        retry_waiter: Callable[[float], bool] | None = None,
         redact_values: Sequence[str] = (),
     ) -> None:
         if (
@@ -316,10 +388,16 @@ class AgentRunner:
         self._clock = clock
         self._max_run_seconds = max_run_seconds
         self._max_iterations = max_iterations
+        self._context_window = context_window
+        self._max_output_tokens = max_output_tokens
+        self._retry_waiter = retry_waiter or self._cancelled_wait
         self._redact_values = tuple(value for value in redact_values if value)
         self._trace: list[TraceEvent] = []
         self._started = 0.0
         self._cancelled = Event()
+
+    def _cancelled_wait(self, seconds: float) -> bool:
+        return self._cancelled.wait(seconds)
 
     def cancel(self) -> None:
         """Cancel this run and close a blocked model stream when supported."""
@@ -377,6 +455,23 @@ class AgentRunner:
 
     def _provider_details(self, error: Exception) -> dict[str, Any]:
         return provider_error_details(error, self._redact_values)
+
+    @staticmethod
+    def _retry_delay(error: AgentRunError, attempt: int) -> float | None:
+        if error.code != AgentErrorCode.PROVIDER_ERROR:
+            return None
+        return provider_retry_delay(error.details, attempt)
+
+    def wait_for_retry(self, seconds: float) -> bool:
+        """Wait for a retry and report whether cancellation interrupted it."""
+
+        return self._retry_waiter(seconds)
+
+    def _wait_before_retry(self, seconds: float) -> None:
+        self._on_status("连接暂时失败，正在重试")
+        if self._retry_waiter(seconds):
+            self._cancelled.set()
+        self._check_limits()
 
     def _check_limits(self) -> None:
         if self._cancelled.is_set() or self._is_cancelled():
@@ -629,38 +724,48 @@ class AgentRunner:
             original_user_content,
             candidate_answer,
         )
-        self._record(
-            TraceKind.MODEL_REQUEST,
-            {
-                "purpose": "empty_evidence_checker",
-                "request": request,
-            },
-        )
-        started = self._clock()
-        try:
-            response = self._client.check_empty_evidence(
-                original_user_content,
-                candidate_answer,
+        response = None
+        for attempt in range(1, 4):
+            self._record(
+                TraceKind.MODEL_REQUEST,
+                {
+                    "purpose": "empty_evidence_checker",
+                    "attempt": attempt,
+                    "request": request,
+                },
             )
-        except AgentRunError:
-            raise
-        except Exception as error:
-            if self._cancelled.is_set() or self._is_cancelled():
-                raise self._fail(
-                    "Agent run was cancelled",
+            started = self._clock()
+            try:
+                response = self._client.check_empty_evidence(
+                    original_user_content,
+                    candidate_answer,
+                )
+            except AgentRunError:
+                raise
+            except Exception as error:
+                if self._cancelled.is_set() or self._is_cancelled():
+                    raise self._fail(
+                        "Agent run was cancelled",
+                        stage="empty_evidence_checker",
+                        code=AgentErrorCode.UNEXPECTED_ERROR,
+                        details={"error_type": "CancelledError"},
+                        cancelled=True,
+                        duration_seconds=self._clock() - started,
+                    ) from error
+                failure = self._fail(
+                    "checker request failed",
                     stage="empty_evidence_checker",
-                    code=AgentErrorCode.UNEXPECTED_ERROR,
-                    details={"error_type": "CancelledError"},
-                    cancelled=True,
+                    code=AgentErrorCode.PROVIDER_ERROR,
+                    details=self._provider_details(error),
                     duration_seconds=self._clock() - started,
-                ) from error
-            raise self._fail(
-                "checker request failed",
-                stage="empty_evidence_checker",
-                code=AgentErrorCode.PROVIDER_ERROR,
-                details=self._provider_details(error),
-                duration_seconds=self._clock() - started,
-            ) from error
+                )
+                delay = self._retry_delay(failure, attempt)
+                if delay is None:
+                    raise failure from error
+                self._wait_before_retry(delay)
+                continue
+            break
+        assert response is not None
 
         self._record(
             TraceKind.MODEL_RESPONSE,
@@ -763,19 +868,59 @@ class AgentRunner:
                     "messages": request_messages,
                     "tools": request_tools,
                 }
-            self._record(
-                TraceKind.MODEL_REQUEST,
-                {
-                    "purpose": "agent",
-                    "request_number": request_number,
-                    "request": request_payload,
-                },
-            )
-            response, decoder, stream_error = self._read_response(
-                request_messages,
-                request_tools,
-                internal_identifiers,
-            )
+            counter = getattr(self._client, "count_stream_input", None)
+            if callable(counter):
+                try:
+                    input_tokens = counter(request_messages, request_tools)
+                except Exception as error:
+                    raise self._fail(
+                        "model input token counting failed",
+                        stage="context_preparation",
+                        code=AgentErrorCode.CONTEXT_ERROR,
+                        details={
+                            "error_type": type(error).__name__,
+                            "message": str(error),
+                        },
+                    ) from error
+                if input_tokens + self._max_output_tokens > self._context_window:
+                    raise self._fail(
+                        "current Agent context exceeds the model limit",
+                        stage="context_preparation",
+                        code=AgentErrorCode.CONTEXT_ERROR,
+                        details={
+                            "input_tokens": input_tokens,
+                            "max_output_tokens": self._max_output_tokens,
+                            "context_window": self._context_window,
+                        },
+                    )
+            else:
+                input_tokens = None
+
+            for attempt in range(1, 4):
+                self._record(
+                    TraceKind.MODEL_REQUEST,
+                    {
+                        "purpose": "agent",
+                        "request_number": request_number,
+                        "attempt": attempt,
+                        "input_tokens": input_tokens,
+                        "request": request_payload,
+                    },
+                )
+                try:
+                    response, decoder, stream_error = self._read_response(
+                        request_messages,
+                        request_tools,
+                        internal_identifiers,
+                    )
+                except AgentRunError as error:
+                    delay = self._retry_delay(error, attempt)
+                    if delay is None:
+                        raise
+                    self._on_answer_reset()
+                    self._wait_before_retry(delay)
+                    continue
+                break
             if response.tool_calls:
                 self._on_answer_reset()
                 if response.finish_reason not in {"tool_calls", "stop"}:

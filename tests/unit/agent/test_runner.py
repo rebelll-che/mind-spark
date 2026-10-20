@@ -53,6 +53,9 @@ class FakeClient:
         self.checker_responses = list(checker_responses or [checker_response("pass")])
         self.calls: list[tuple[list[dict[str, object]], list[dict[str, object]]]] = []
         self.checker_calls: list[tuple[str, str]] = []
+        self.counted_requests: list[
+            tuple[list[dict[str, object]], list[dict[str, object]]]
+        ] = []
 
     def stream(
         self,
@@ -60,7 +63,14 @@ class FakeClient:
         tools: list[dict[str, object]],
     ) -> list[ModelDelta]:
         self.calls.append((messages, tools))
-        return self.responses.pop(0)
+        response = self.responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+    def count_stream_input(self, messages, tools) -> int:
+        self.counted_requests.append((list(messages), list(tools)))
+        return len(json.dumps({"messages": messages, "tools": tools}))
 
     def build_stream_request(self, messages, tools):
         return {
@@ -226,6 +236,8 @@ def test_ordinary_conversation_finishes_without_search() -> None:
     assert result.trace[0].payload == {
         "purpose": "agent",
         "request_number": 1,
+        "attempt": 1,
+        "input_tokens": result.trace[0].payload["input_tokens"],
         "request": {
             "model": "deepseek-flash",
             "messages": [{"role": "user", "content": "你好"}],
@@ -1107,3 +1119,140 @@ def test_historical_tool_call_identifier_cannot_be_echoed() -> None:
 
     with pytest.raises(AgentRunError, match="internal"):
         AgentRunner(client, FakeSearch([])).run(history)
+
+
+class RetryableStatusError(RuntimeError):
+    def __init__(self, status_code: int, retry_after: str | None = None) -> None:
+        super().__init__(f"HTTP {status_code}")
+        self.status_code = status_code
+        self.response = SimpleNamespace(
+            headers=(
+                {"retry-after": retry_after}
+                if retry_after is not None
+                else {}
+            )
+        )
+
+
+def test_retryable_main_request_retries_same_react_iteration() -> None:
+    waits: list[float] = []
+    client = FakeClient(
+        [
+            RetryableStatusError(503),
+            [final_delta("你好。", [])],
+        ]
+    )
+
+    result = AgentRunner(
+        client,
+        FakeSearch([]),
+        retry_waiter=lambda seconds: waits.append(seconds) or False,
+    ).run([{"role": "user", "content": "你好"}])
+
+    requests = [
+        event
+        for event in result.trace
+        if event.kind == TraceKind.MODEL_REQUEST
+        and event.payload["purpose"] == "agent"
+    ]
+    assert [
+        (event.payload["request_number"], event.payload["attempt"])
+        for event in requests
+    ] == [(1, 1), (1, 2)]
+    assert waits == [0.5]
+    assert len(client.calls) == 2
+
+
+def test_main_request_honors_short_retry_after_and_stops_on_long_value() -> None:
+    waits: list[float] = []
+    short = FakeClient(
+        [
+            RetryableStatusError(429, "2"),
+            [final_delta("完成。", [])],
+        ]
+    )
+    AgentRunner(
+        short,
+        FakeSearch([]),
+        retry_waiter=lambda seconds: waits.append(seconds) or False,
+    ).run([{"role": "user", "content": "继续"}])
+    assert waits == [2.0]
+
+    long = FakeClient([RetryableStatusError(429, "31")])
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(
+            long,
+            FakeSearch([]),
+            retry_waiter=lambda seconds: waits.append(seconds) or False,
+        ).run([{"role": "user", "content": "继续"}])
+    assert caught.value.code == AgentErrorCode.PROVIDER_ERROR
+    assert len(long.calls) == 1
+
+
+def test_checker_retries_without_consuming_an_agent_iteration() -> None:
+    client = FakeClient(
+        [[final_delta("你好。", [])]],
+        [RetryableStatusError(503), checker_response("pass")],
+    )
+
+    result = AgentRunner(
+        client,
+        FakeSearch([]),
+        retry_waiter=lambda _seconds: False,
+    ).run([{"role": "user", "content": "你好"}])
+
+    checker_requests = [
+        event
+        for event in result.trace
+        if event.kind == TraceKind.MODEL_REQUEST
+        and event.payload["purpose"] == "empty_evidence_checker"
+    ]
+    assert [event.payload["attempt"] for event in checker_requests] == [1, 2]
+    assert len(client.calls) == 1
+
+
+def test_each_react_request_is_counted_and_hard_limit_stops_before_send() -> None:
+    material = fragment()
+    search_result = SearchResponse("异化劳动", (material,), "digest")
+    client = FakeClient(
+        [
+            tool_response(),
+            [
+                final_delta(
+                    "劳动的对象是人的类生活的对象化。",
+                    [
+                        {
+                            "claim_text": "劳动的对象是人的类生活的对象化。",
+                            "type": "direct",
+                            "fragment_ids": [material.fragment_id],
+                        }
+                    ],
+                )
+            ],
+        ]
+    )
+
+    AgentRunner(client, FakeSearch([search_result])).run(
+        [{"role": "user", "content": "解释异化劳动"}]
+    )
+
+    assert len(client.counted_requests) == 2
+    assert any(
+        message.get("role") == "tool"
+        for message in client.counted_requests[1][0]
+    )
+
+    class OversizeClient(FakeClient):
+        def count_stream_input(self, messages, tools) -> int:
+            return 100
+
+    oversize = OversizeClient([[final_delta("不应发送", [])]])
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(
+            oversize,
+            FakeSearch([]),
+            context_window=100,
+            max_output_tokens=10,
+        ).run([{"role": "user", "content": "问题"}])
+    assert caught.value.code == AgentErrorCode.CONTEXT_ERROR
+    assert oversize.calls == []

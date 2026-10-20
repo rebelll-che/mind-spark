@@ -60,7 +60,7 @@ class ModelSettings:
 
     @property
     def context_window(self) -> int:
-        return 1_000_000
+        return 1_048_576
 
     @property
     def max_output_tokens(self) -> int:

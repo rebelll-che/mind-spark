@@ -46,6 +46,8 @@ def _default_turn(
         on_status=on_status,
         is_cancelled=is_cancelled,
         max_iterations=settings.max_agent_iterations,
+        context_window=settings.context_window,
+        max_output_tokens=settings.max_output_tokens,
         redact_values=(api_key,),
     )
     context = ContextBuilder(
@@ -54,6 +56,8 @@ def _default_turn(
         context_window=settings.context_window,
         max_output_tokens=settings.max_output_tokens,
         redact_values=(api_key,),
+        retry_waiter=runner.wait_for_retry,
+        is_cancelled=is_cancelled,
     )
     return AgentTurn(context, runner), runner
 

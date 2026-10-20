@@ -5,6 +5,7 @@ from PySide6.QtGui import QIcon
 import pytest
 
 from persona_atlas import main as app_main
+from persona_atlas.corpus.deployment import is_corpus_ready
 from persona_atlas.paths import resolve_app_paths
 from persona_atlas.storage.database import DatabaseMigrationError
 from persona_atlas.ui.style import APP_STYLE
@@ -12,9 +13,11 @@ from persona_atlas.ui.style import APP_STYLE
 
 def test_create_main_window_initializes_storage_and_window(
     qtbot,
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     paths = resolve_app_paths(tmp_path)
+    monkeypatch.setattr(app_main, "ensure_bundled_corpus_installed", lambda _paths: None)
 
     window = app_main.create_main_window(paths)
     qtbot.addWidget(window)
@@ -43,6 +46,7 @@ def test_database_upgrade_failure_stops_before_window_creation(
 ) -> None:
     paths = resolve_app_paths(tmp_path)
     window_was_created = False
+    monkeypatch.setattr(app_main, "ensure_bundled_corpus_installed", lambda _paths: None)
 
     def fail_database_upgrade(_paths) -> None:
         raise DatabaseMigrationError("deliberate upgrade failure")
@@ -58,6 +62,25 @@ def test_database_upgrade_failure_stops_before_window_creation(
         app_main.create_main_window(paths)
 
     assert not window_was_created
+
+
+def test_create_main_window_installs_bundled_corpus_before_database(
+    qtbot,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from tests.integration.corpus.test_deployment import create_complete_package
+
+    paths = resolve_app_paths(tmp_path / "user-data")
+    package = tmp_path / "package"
+    create_complete_package(package)
+    monkeypatch.setattr(app_main, "bundled_corpus_directory", lambda: package)
+
+    window = app_main.create_main_window(paths)
+    qtbot.addWidget(window)
+
+    assert is_corpus_ready(paths.corpus)
+    assert paths.user_db.is_file()
 
 
 def test_main_shows_a_log_independent_error_when_data_directory_is_unwritable(

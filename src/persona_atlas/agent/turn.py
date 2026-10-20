@@ -9,6 +9,7 @@ from typing import Any, Protocol
 from persona_atlas.agent.context import (
     ContextTooLongError,
     ConversationSummary,
+    SummaryAttempt,
     SummaryCallError,
 )
 from persona_atlas.agent.final_response import FinalResponse
@@ -78,6 +79,61 @@ def _append_event(
     )
 
 
+def _append_summary_attempt(
+    events: list[TraceEvent],
+    attempt: SummaryAttempt,
+) -> None:
+    _append_event(
+        events,
+        TraceKind.MODEL_REQUEST,
+        {
+            "purpose": "context_compression",
+            "attempt": attempt.attempt,
+            "request": attempt.request,
+        },
+    )
+    if attempt.response is not None:
+        _append_event(
+            events,
+            TraceKind.MODEL_RESPONSE,
+            {
+                "purpose": "context_compression",
+                "content": attempt.response.content,
+                "response_id": attempt.response.response_id,
+                "model": attempt.response.model,
+                "reasoning_content": attempt.response.reasoning_content,
+                "tool_calls": list(attempt.response.tool_calls),
+                "finish_reason": attempt.response.finish_reason,
+                "usage": (
+                    asdict(attempt.response.usage)
+                    if attempt.response.usage
+                    else None
+                ),
+                "completed": attempt.error_type is None,
+                "error_type": attempt.error_type,
+            },
+            attempt.response.elapsed_ms,
+            attempt.response.elapsed_ms / 1000,
+        )
+    if attempt.error_type is not None:
+        _append_event(
+            events,
+            TraceKind.ERROR,
+            {
+                "stage": "context_compression",
+                "code": AgentErrorCode.PROVIDER_ERROR.value,
+                "message": f"conversation summary failed ({attempt.error_type})",
+                "details": dict(attempt.details or {}),
+            },
+            attempt.elapsed_ms,
+            (
+                attempt.elapsed_ms / 1000
+                if attempt.response is None
+                else None
+            ),
+        )
+
+
 class AgentTurn:
     """Produce data that the UI thread can save in one short transaction."""
 
@@ -103,55 +159,51 @@ class AgentTurn:
                 summary,
             )
         except SummaryCallError as error:
-            _append_event(
-                trace,
-                TraceKind.MODEL_REQUEST,
-                {
-                    "purpose": "context_compression",
-                    "request": error.request,
-                },
-            )
-            if error.response is not None:
-                _append_event(
-                    trace,
-                    TraceKind.MODEL_RESPONSE,
-                    {
-                        "purpose": "context_compression",
-                        "content": error.response.content,
-                        "response_id": error.response.response_id,
-                        "model": error.response.model,
-                        "reasoning_content": error.response.reasoning_content,
-                        "tool_calls": list(error.response.tool_calls),
-                        "finish_reason": error.response.finish_reason,
-                        "usage": (
-                            asdict(error.response.usage)
-                            if error.response.usage
-                            else None
+            if error.attempts:
+                for attempt in error.attempts:
+                    _append_summary_attempt(trace, attempt)
+            else:
+                if error.response is not None:
+                    _append_summary_attempt(
+                        trace,
+                        SummaryAttempt(
+                            error.request,
+                            1,
+                            error.elapsed_ms,
+                            response=error.response,
+                            error_type=error.error_type,
+                            details=error.details,
                         ),
-                        "completed": False,
-                        "error_type": error.error_type,
-                    },
-                    error.response.elapsed_ms,
-                    error.response.elapsed_ms / 1000,
-                )
-            _append_event(
-                trace,
-                TraceKind.ERROR,
-                {
-                    "stage": "context_compression",
-                    "code": AgentErrorCode.PROVIDER_ERROR.value,
-                    "message": str(error),
-                    "details": error.details,
-                },
-                error.elapsed_ms,
-                error.elapsed_ms / 1000 if error.response is None else None,
-            )
+                    )
+                else:
+                    _append_event(
+                        trace,
+                        TraceKind.MODEL_REQUEST,
+                        {
+                            "purpose": "context_compression",
+                            "attempt": 1,
+                            "request": error.request,
+                        },
+                    )
+                    _append_event(
+                        trace,
+                        TraceKind.ERROR,
+                        {
+                            "stage": "context_compression",
+                            "code": AgentErrorCode.PROVIDER_ERROR.value,
+                            "message": str(error),
+                            "details": error.details,
+                        },
+                        error.elapsed_ms,
+                        error.elapsed_ms / 1000,
+                    )
             raise AgentTurnError(
                 str(error),
                 trace,
                 None,
                 code=AgentErrorCode.PROVIDER_ERROR,
                 details=error.details,
+                cancelled=error.cancelled,
             ) from error
         except ContextTooLongError as error:
             _append_event(
@@ -222,41 +274,9 @@ class AgentTurn:
                 details=details,
             ) from error
 
-        if (
-            plan.summary_request is not None
-            and plan.summary_update is not None
-            and plan.summary_response is not None
-        ):
-            _append_event(
-                trace,
-                TraceKind.MODEL_REQUEST,
-                {
-                    "purpose": "context_compression",
-                    "request": plan.summary_request,
-                },
-            )
-            _append_event(
-                trace,
-                TraceKind.MODEL_RESPONSE,
-                {
-                    "purpose": "context_compression",
-                    "content": plan.summary_response.content,
-                    "response_id": plan.summary_response.response_id,
-                    "model": plan.summary_response.model,
-                    "reasoning_content": plan.summary_response.reasoning_content,
-                    "tool_calls": list(plan.summary_response.tool_calls),
-                    "finish_reason": plan.summary_response.finish_reason,
-                    "usage": (
-                        asdict(plan.summary_response.usage)
-                        if plan.summary_response.usage
-                        else None
-                    ),
-                    "completed": True,
-                    "error_type": None,
-                },
-                plan.summary_response.elapsed_ms,
-                plan.summary_response.elapsed_ms / 1000,
-            )
+        if plan.summary_attempts and plan.summary_update is not None:
+            for attempt in plan.summary_attempts:
+                _append_summary_attempt(trace, attempt)
             _append_event(
                 trace,
                 TraceKind.CONTEXT_COMPRESSED,

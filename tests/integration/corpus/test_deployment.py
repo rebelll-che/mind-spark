@@ -5,8 +5,10 @@ import pytest
 
 from persona_atlas.corpus.deployment import (
     CorpusDeploymentError,
+    ensure_corpus_installed,
     is_corpus_ready,
     prepare_corpus,
+    recover_interrupted_corpus_switch,
 )
 from persona_atlas.corpus.indexing import is_index_current
 
@@ -167,3 +169,106 @@ def test_failure_before_old_corpus_moves_leaves_it_untouched(
     assert marker.read_text(encoding="utf-8") == "old corpus"
     assert not target.with_name("corpus.previous").exists()
     assert not target.with_name("corpus.prepare").exists()
+
+
+def test_recovery_keeps_ready_target_and_removes_stale_directories(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "package"
+    target = tmp_path / "PersonaAtlas" / "corpus"
+    create_complete_package(package)
+    prepare_corpus(package, target)
+    prepare_directory = target.with_name("corpus.prepare")
+    previous_directory = target.with_name("corpus.previous")
+    prepare_directory.mkdir()
+    previous_directory.mkdir()
+
+    assert recover_interrupted_corpus_switch(target)
+
+    assert is_corpus_ready(target)
+    assert not prepare_directory.exists()
+    assert not previous_directory.exists()
+
+
+def test_recovery_prefers_ready_previous_over_ready_candidate(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "package"
+    target = tmp_path / "PersonaAtlas" / "corpus"
+    create_complete_package(package)
+    prepare_corpus(package, target)
+    previous_directory = target.with_name("corpus.previous")
+    target.rename(previous_directory)
+    prepare_directory = target.with_name("corpus.prepare")
+    prepare_corpus(package, prepare_directory)
+    (previous_directory / "selected.txt").write_text("previous", encoding="utf-8")
+
+    assert recover_interrupted_corpus_switch(target)
+
+    assert (target / "selected.txt").read_text(encoding="utf-8") == "previous"
+    assert is_corpus_ready(target)
+    assert not prepare_directory.exists()
+    assert not previous_directory.exists()
+
+
+def test_recovery_promotes_ready_candidate_when_no_ready_previous(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "package"
+    target = tmp_path / "PersonaAtlas" / "corpus"
+    create_complete_package(package)
+    prepare_directory = target.with_name("corpus.prepare")
+    prepare_corpus(package, prepare_directory)
+    target.mkdir(parents=True)
+    (target / "broken.txt").write_text("broken", encoding="utf-8")
+    previous_directory = target.with_name("corpus.previous")
+    previous_directory.mkdir()
+    (prepare_directory / "selected.txt").write_text("candidate", encoding="utf-8")
+
+    assert recover_interrupted_corpus_switch(target)
+
+    assert (target / "selected.txt").read_text(encoding="utf-8") == "candidate"
+    assert is_corpus_ready(target)
+    assert not prepare_directory.exists()
+    assert not previous_directory.exists()
+
+
+def test_ensure_corpus_rebuilds_when_all_directories_are_incomplete(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "package"
+    target = tmp_path / "PersonaAtlas" / "corpus"
+    create_complete_package(package)
+    for directory in (
+        target,
+        target.with_name("corpus.prepare"),
+        target.with_name("corpus.previous"),
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "broken.txt").write_text("broken", encoding="utf-8")
+
+    result = ensure_corpus_installed(package, target)
+
+    assert result is not None
+    assert is_corpus_ready(target)
+    assert not target.with_name("corpus.prepare").exists()
+    assert not target.with_name("corpus.previous").exists()
+
+
+def test_ensure_corpus_does_not_rebuild_a_ready_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from persona_atlas.corpus import deployment
+
+    package = tmp_path / "package"
+    target = tmp_path / "PersonaAtlas" / "corpus"
+    create_complete_package(package)
+    prepare_corpus(package, target)
+
+    def unexpected_prepare(_package: Path, _target: Path):
+        raise AssertionError("ready corpus must not be rebuilt")
+
+    monkeypatch.setattr(deployment, "prepare_corpus", unexpected_prepare)
+
+    assert ensure_corpus_installed(package, target) is None
