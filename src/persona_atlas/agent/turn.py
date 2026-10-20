@@ -148,6 +148,17 @@ def _context_run_error(error: Exception) -> AgentRunError:
         if error.attempts:
             for attempt in error.attempts:
                 _append_summary_attempt(trace, attempt)
+            if error.cancelled:
+                _append_event(
+                    trace,
+                    TraceKind.ERROR,
+                    {
+                        "stage": "context_compression",
+                        "code": AgentErrorCode.PROVIDER_ERROR.value,
+                        "message": "conversation summary cancelled",
+                        "details": error.details,
+                    },
+                )
         elif error.response is not None:
             _append_summary_attempt(
                 trace,

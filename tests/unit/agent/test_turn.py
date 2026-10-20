@@ -423,6 +423,54 @@ def test_summary_failure_keeps_request_and_safe_error_in_trace() -> None:
         raise AssertionError("AgentTurnError was not raised")
 
 
+def test_cancelled_summary_retry_ends_trace_with_the_cancellation() -> None:
+    request = {
+        "model": "deepseek-flash",
+        "messages": [{"role": "user", "content": "旧对话"}],
+    }
+    first_attempt = SummaryAttempt(
+        request,
+        1,
+        12,
+        error_type="APIStatusError",
+        details={
+            "source": "provider_exception",
+            "error_type": "APIStatusError",
+            "status_code": 503,
+        },
+    )
+    builder = RaisingContextBuilder(
+        SummaryCallError(
+            request,
+            "CancelledError",
+            12,
+            {"error_type": "CancelledError"},
+            attempts=(first_attempt,),
+            cancelled=True,
+        )
+    )
+
+    with pytest.raises(AgentTurnError) as caught:
+        AgentTurn(builder, FakeRunner()).execute(
+            [],
+            {"role": "user", "content": "当前问题"},
+        )
+
+    error = caught.value
+    assert error.cancelled is True
+    assert [event.kind for event in error.trace] == [
+        TraceKind.MODEL_REQUEST,
+        TraceKind.ERROR,
+        TraceKind.ERROR,
+    ]
+    assert error.trace[-1].payload == {
+        "stage": "context_compression",
+        "code": "provider_error",
+        "message": "conversation summary cancelled",
+        "details": {"error_type": "CancelledError"},
+    }
+
+
 def test_invalid_summary_response_keeps_complete_response_before_error() -> None:
     turn = AgentTurn(InvalidSummaryResponseBuilder(), FakeRunner())
 

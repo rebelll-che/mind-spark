@@ -242,6 +242,36 @@ def test_run_outcome_and_new_summary_are_saved_in_one_transaction(
     store.close()
 
 
+def test_complete_run_saves_multiple_compressions_and_the_latest_summary(
+    tmp_path: Path,
+) -> None:
+    store = create_store(tmp_path)
+    conversation = store.create_conversation()
+    started = store.start_run(conversation.id, "同一轮发生两次压缩")
+    trace = (
+        TraceEvent(0, "context_compressed", 1, {"through_sequence": 1}),
+        TraceEvent(1, "context_compressed", 2, {"through_sequence": 3}),
+    )
+
+    store.complete_run(
+        started.run_id,
+        [{"role": "assistant", "content": '{"answer":"回答","evidence":[]}'}],
+        FinalResponse("回答", ()),
+        trace,
+        summary_update=ConversationSummary("包含两次压缩后的最新摘要", 3),
+    )
+
+    saved = store.load_summary(conversation.id)
+    assert saved is not None
+    assert (saved.content, saved.through_sequence) == (
+        "包含两次压缩后的最新摘要",
+        3,
+    )
+    assert store.load_trace(started.run_id) == trace
+    assert store.get_run(started.run_id).status == "completed"
+    store.close()
+
+
 def test_complete_run_rolls_back_summary_answer_and_status_together(
     tmp_path: Path,
     monkeypatch,

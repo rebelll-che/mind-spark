@@ -362,11 +362,11 @@ class ConversationStore:
                     "context_compressed requires the matching summary update"
                 )
             return
-        if len(compressed) != 1:
+        if not compressed:
             raise ValueError(
-                "summary update requires exactly one context_compressed event"
+                "summary update requires at least one context_compressed event"
             )
-        if compressed[0].payload.get("through_sequence") != (
+        if compressed[-1].payload.get("through_sequence") != (
             summary_update.through_sequence
         ):
             raise ValueError(
