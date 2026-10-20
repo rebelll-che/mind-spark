@@ -373,12 +373,9 @@ def test_checker_retry_can_return_to_agent_and_search_material() -> None:
         checker_response("pass", tool_calls=({"id": "unexpected"},)),
         checker_response("unknown"),
         checker_response("retry", ""),
-        checker_response("pass", "不应携带反馈"),
-        checker_response("pass", content='{"decision":"pass"}'),
-        checker_response(
-            "pass",
-            content='{"decision":"pass","feedback":"","extra":true}',
-        ),
+        raw_checker_response('{"decision":[],"feedback":""}'),
+        raw_checker_response('{"decision":{},"feedback":""}'),
+        raw_checker_response('{"decision":"retry","feedback":42}'),
         raw_checker_response(None),
         raw_checker_response("   "),
     ],
@@ -397,7 +394,50 @@ def test_invalid_checker_response_fails_without_saving_candidate(response) -> No
 
     assert caught.value.code == AgentErrorCode.INVALID_MODEL_RESPONSE
     assert caught.value.trace[-1].payload["stage"] == "empty_evidence_checker"
+    assert [
+        event.payload.get("purpose")
+        for event in caught.value.trace
+        if event.kind == TraceKind.MODEL_RESPONSE
+    ] == ["agent", "empty_evidence_checker"]
     assert resets == [True]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"decision":"pass"}',
+        '{"decision":"pass","feedback":"可以通过"}',
+        '{"decision":"pass","feedback":null,"extra":true}',
+    ],
+)
+def test_checker_pass_does_not_require_or_read_feedback(content) -> None:
+    result = AgentRunner(
+        FakeClient(
+            [[final_delta("你好。", [])]],
+            [raw_checker_response(content)],
+        ),
+        FakeSearch([]),
+    ).run([{"role": "user", "content": "你好"}])
+
+    assert result.response.answer == "你好。"
+    assert result.messages[-1]["role"] == "assistant"
+
+
+def test_checker_retry_ignores_extra_fields_and_returns_feedback_to_agent() -> None:
+    client = FakeClient(
+        [[final_delta("我曾经历过。", [])], [final_delta("我们可以聊聊。", [])]],
+        [
+            raw_checker_response(
+                '{"decision":"retry","feedback":"经历需要材料","extra":true}'
+            ),
+            raw_checker_response('{"decision":"pass"}'),
+        ],
+    )
+    result = AgentRunner(client, FakeSearch([])).run(
+        [{"role": "user", "content": "你好"}]
+    )
+    assert result.response.answer == "我们可以聊聊。"
+    assert "经历需要材料" in client.calls[1][0][-1]["content"]
 
 
 def test_checker_abnormal_finish_reason_is_a_provider_error() -> None:

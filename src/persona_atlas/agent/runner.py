@@ -724,17 +724,17 @@ class AgentRunner:
             value = json.loads(content)
         except json.JSONDecodeError as error:
             raise ValueError("checker response is not valid JSON") from error
-        if not isinstance(value, dict) or set(value) != {"decision", "feedback"}:
+        if not isinstance(value, dict):
             raise ValueError("checker response fields are invalid")
-        decision = value["decision"]
-        feedback = value["feedback"]
-        if decision not in {"pass", "retry"} or not isinstance(feedback, str):
-            raise ValueError("checker response values are invalid")
-        if decision == "pass" and feedback:
-            raise ValueError("checker pass feedback must be empty")
-        if decision == "retry" and not feedback.strip():
-            raise ValueError("checker retry feedback must be non-empty")
-        return _CheckerDecision(decision, feedback.strip())
+        decision = value.get("decision")
+        if decision == "pass":
+            return _CheckerDecision("pass", "")
+        if decision == "retry":
+            feedback = value.get("feedback")
+            if isinstance(feedback, str) and feedback.strip():
+                return _CheckerDecision("retry", feedback.strip())
+            raise ValueError("checker retry feedback must be non-empty text")
+        raise ValueError("checker decision must be pass or retry")
 
     def _check_empty_evidence(
         self,
