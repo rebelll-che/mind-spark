@@ -287,8 +287,11 @@ def test_recovery_preserves_corpus_when_index_cannot_be_read(
     marker = target / "unique-retained-original.txt"
     marker.write_text("must survive", encoding="utf-8")
 
+    class LockedIndexError(indexing.sqlite3.OperationalError):
+        sqlite_errorcode = indexing.sqlite3.SQLITE_BUSY
+
     def locked_index(*_args, **_kwargs):
-        raise PermissionError("index is temporarily locked")
+        raise LockedIndexError("index is temporarily locked")
 
     monkeypatch.setattr(indexing.sqlite3, "connect", locked_index)
 
@@ -297,3 +300,16 @@ def test_recovery_preserves_corpus_when_index_cannot_be_read(
 
     assert marker.read_text(encoding="utf-8") == "must survive"
     assert target.is_dir()
+
+
+def test_ensure_corpus_rebuilds_a_corrupt_index(tmp_path: Path) -> None:
+    package = tmp_path / "package"
+    target = tmp_path / "PersonaAtlas" / "corpus"
+    create_complete_package(package)
+    prepare_corpus(package, target)
+    (target / "index.db").write_bytes(b"this is not a SQLite database")
+
+    result = ensure_corpus_installed(package, target)
+
+    assert result is not None
+    assert is_corpus_ready(target)

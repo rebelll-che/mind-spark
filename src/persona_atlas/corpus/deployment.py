@@ -106,12 +106,32 @@ def _verify_required_works(candidate: Path) -> None:
         raise CorpusDeploymentError(f"unexpected works: {', '.join(unexpected)}")
 
 
+_SQLITE_ACCESS_ERROR_CODES = {
+    sqlite3.SQLITE_AUTH,
+    sqlite3.SQLITE_BUSY,
+    sqlite3.SQLITE_CANTOPEN,
+    sqlite3.SQLITE_IOERR,
+    sqlite3.SQLITE_LOCKED,
+    sqlite3.SQLITE_PERM,
+    sqlite3.SQLITE_PROTOCOL,
+    sqlite3.SQLITE_READONLY,
+}
+
+
+def _is_sqlite_access_error(error: sqlite3.DatabaseError) -> bool:
+    code = getattr(error, "sqlite_errorcode", None)
+    return isinstance(code, int) and (code & 0xFF) in _SQLITE_ACCESS_ERROR_CODES
+
+
 def _caused_by_access_error(error: BaseException) -> bool:
     current: BaseException | None = error
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if isinstance(current, (OSError, sqlite3.DatabaseError)):
+        if isinstance(current, OSError) or (
+            isinstance(current, sqlite3.DatabaseError)
+            and _is_sqlite_access_error(current)
+        ):
             return True
         current = current.__cause__ or current.__context__
     return False
@@ -145,7 +165,13 @@ def _check_corpus_ready(corpus_directory: Path) -> bool:
         raise CorpusDeploymentError(
             f"corpus could not be verified: {corpus_directory}: {error}"
         ) from error
-    except (OSError, sqlite3.DatabaseError) as error:
+    except sqlite3.DatabaseError as error:
+        if not _is_sqlite_access_error(error):
+            return False
+        raise CorpusDeploymentError(
+            f"corpus could not be verified: {corpus_directory}: {error}"
+        ) from error
+    except OSError as error:
         raise CorpusDeploymentError(
             f"corpus could not be verified: {corpus_directory}: {error}"
         ) from error
