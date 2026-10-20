@@ -206,6 +206,8 @@ class AgentTurn:
                 cancelled=error.cancelled,
             ) from error
         except ContextTooLongError as error:
+            for attempt in error.summary_attempts:
+                _append_summary_attempt(trace, attempt)
             _append_event(
                 trace,
                 TraceKind.ERROR,

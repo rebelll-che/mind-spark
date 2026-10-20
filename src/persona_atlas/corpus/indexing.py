@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 
 import jieba
 
@@ -330,27 +331,41 @@ def build_index(
     )
 
 
+def check_index_current(
+    works_directory: Path,
+    index_path: Path,
+    corpus_root: Path | None = None,
+) -> bool:
+    """Check the index without hiding file or SQLite access failures."""
+
+    try:
+        index_mode = index_path.stat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(index_mode):
+        return False
+    resolved_root = corpus_root or works_directory.parent
+    documents = _load_documents(works_directory, resolved_root)
+    current_digest = _corpus_digest(documents, works_directory, resolved_root)
+    connection = sqlite3.connect(index_path)
+    try:
+        stored = dict(connection.execute("SELECT key, value FROM index_metadata"))
+    finally:
+        connection.close()
+    return (
+        stored.get("schema_version") == str(_INDEX_SCHEMA_VERSION)
+        and stored.get("corpus_digest") == current_digest
+    )
+
+
 def is_index_current(
     works_directory: Path,
     index_path: Path,
     corpus_root: Path | None = None,
 ) -> bool:
-    """Return whether the index matches the current formal works and sources."""
+    """Return whether the index matches, treating unreadable data as unavailable."""
 
-    if not index_path.is_file():
-        return False
-    resolved_root = corpus_root or works_directory.parent
     try:
-        documents = _load_documents(works_directory, resolved_root)
-        current_digest = _corpus_digest(documents, works_directory, resolved_root)
-        connection = sqlite3.connect(index_path)
-        try:
-            stored = dict(connection.execute("SELECT key, value FROM index_metadata"))
-        finally:
-            connection.close()
-        return (
-            stored.get("schema_version") == str(_INDEX_SCHEMA_VERSION)
-            and stored.get("corpus_digest") == current_digest
-        )
+        return check_index_current(works_directory, index_path, corpus_root)
     except (IndexBuildError, OSError, sqlite3.DatabaseError):
         return False

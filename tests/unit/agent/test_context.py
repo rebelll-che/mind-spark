@@ -726,3 +726,43 @@ def test_summary_retries_the_same_request_and_keeps_each_attempt() -> None:
     assert len(plan.summary_attempts) == 2
     assert plan.summary_attempts[0].error_type == "RetryableError"
     assert plan.summary_attempts[1].response is not None
+
+
+def test_context_error_after_summary_keeps_the_completed_attempt() -> None:
+    class OversizedSummary(FakeSummarizer):
+        def count_stream_input(self, messages, tools) -> int:
+            if any(
+                str(message.get("content", "")).startswith("此前会话摘要")
+                for message in messages
+            ):
+                return 650
+            if any(message.get("content") == "旧问题" for message in messages):
+                return 800
+            return 300
+
+        def count_summary_input(self, messages) -> int:
+            return 200
+
+    summarizer = OversizedSummary("摘要仍然太长")
+    history = [
+        stored(0, "user", {"role": "user", "content": "旧问题"}),
+        stored(1, "assistant_final", {"role": "assistant", "content": "旧回答"}),
+        stored(2, "user", {"role": "user", "content": "最近问题"}),
+        stored(3, "assistant_final", {"role": "assistant", "content": "最近回答"}),
+    ]
+    builder = ContextBuilder(
+        Path("unused.db"),
+        summarizer,
+        context_window=1000,
+        max_output_tokens=50,
+        system_prompt="规则",
+        tools=(),
+        corpus_digest_reader=lambda _path: "digest",
+        fragment_loader=lambda _path, _ids: {},
+    )
+
+    with pytest.raises(ContextTooLongError) as caught:
+        builder.build(history, {"role": "user", "content": "当前问题"})
+
+    assert len(caught.value.summary_attempts) == 1
+    assert caught.value.summary_attempts[0].response is not None

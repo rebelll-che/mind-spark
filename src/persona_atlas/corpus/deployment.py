@@ -7,13 +7,15 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
+import stat
 import sys
 
 from persona_atlas.corpus.indexing import (
+    check_index_current,
     IndexBuildError,
     IndexBuildResult,
     build_index,
-    is_index_current,
 )
 from persona_atlas.corpus.work_document import WorkDocumentError, load_work_document
 
@@ -104,19 +106,58 @@ def _verify_required_works(candidate: Path) -> None:
         raise CorpusDeploymentError(f"unexpected works: {', '.join(unexpected)}")
 
 
+def _caused_by_access_error(error: BaseException) -> bool:
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (OSError, sqlite3.DatabaseError)):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _check_corpus_ready(corpus_directory: Path) -> bool:
+    """Check one corpus, preserving the difference between invalid and unreadable."""
+
+    try:
+        for directory in (
+            corpus_directory,
+            corpus_directory / "works",
+            corpus_directory / "originals",
+        ):
+            try:
+                mode = directory.stat().st_mode
+            except FileNotFoundError:
+                return False
+            if not stat.S_ISDIR(mode):
+                return False
+        _verify_required_works(corpus_directory)
+        _verify_original_files(corpus_directory / "originals")
+        return check_index_current(
+            corpus_directory / "works",
+            corpus_directory / "index.db",
+            corpus_directory,
+        )
+    except (CorpusDeploymentError, IndexBuildError) as error:
+        if not _caused_by_access_error(error):
+            return False
+        raise CorpusDeploymentError(
+            f"corpus could not be verified: {corpus_directory}: {error}"
+        ) from error
+    except (OSError, sqlite3.DatabaseError) as error:
+        raise CorpusDeploymentError(
+            f"corpus could not be verified: {corpus_directory}: {error}"
+        ) from error
+
+
 def is_corpus_ready(corpus_directory: Path) -> bool:
     """Return whether the fixed nine-work corpus and its index agree."""
 
     try:
-        _verify_required_works(corpus_directory)
-        _verify_original_files(corpus_directory / "originals")
-    except (CorpusDeploymentError, OSError):
+        return _check_corpus_ready(corpus_directory)
+    except CorpusDeploymentError:
         return False
-    return is_index_current(
-        corpus_directory / "works",
-        corpus_directory / "index.db",
-        corpus_directory,
-    )
 
 
 def _remove_directory(path: Path) -> None:
@@ -139,12 +180,12 @@ def recover_interrupted_corpus_switch(target_corpus: Path) -> bool:
     prepare_directory = target_corpus.with_name(f"{target_corpus.name}.prepare")
     previous_directory = target_corpus.with_name(f"{target_corpus.name}.previous")
 
-    if is_corpus_ready(target_corpus):
+    if _check_corpus_ready(target_corpus):
         _remove_directory(prepare_directory)
         _remove_directory(previous_directory)
         return True
 
-    if is_corpus_ready(previous_directory):
+    if _check_corpus_ready(previous_directory):
         _remove_directory(target_corpus)
         try:
             _replace_directory(previous_directory, target_corpus)
@@ -152,14 +193,14 @@ def recover_interrupted_corpus_switch(target_corpus: Path) -> bool:
             raise CorpusDeploymentError(
                 f"corpus recovery failed while restoring previous data: {error}"
             ) from error
-        if not is_corpus_ready(target_corpus):
+        if not _check_corpus_ready(target_corpus):
             raise CorpusDeploymentError(
                 "restored corpus did not pass validation"
             )
         _remove_directory(prepare_directory)
         return True
 
-    if is_corpus_ready(prepare_directory):
+    if _check_corpus_ready(prepare_directory):
         _remove_directory(target_corpus)
         _remove_directory(previous_directory)
         try:
@@ -168,7 +209,7 @@ def recover_interrupted_corpus_switch(target_corpus: Path) -> bool:
             raise CorpusDeploymentError(
                 f"corpus recovery failed while promoting prepared data: {error}"
             ) from error
-        if not is_corpus_ready(target_corpus):
+        if not _check_corpus_ready(target_corpus):
             raise CorpusDeploymentError(
                 "promoted corpus did not pass validation"
             )

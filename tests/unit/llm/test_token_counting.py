@@ -10,8 +10,12 @@ from persona_atlas.llm.token_counting import DeepSeekV41TokenCounter
 
 def test_pinned_renderer_and_tokenizer_match_the_fixed_offline_sample() -> None:
     resources = Path(__file__).parents[3] / "src" / "persona_atlas" / "llm" / "deepseek_v41"
+    renderer_path = resources / "encoding.py"
     tokenizer_path = resources / "tokenizer.json"
 
+    assert sha256(renderer_path.read_bytes()).hexdigest() == (
+        "13231c592e958fb39e2af6001dae69d90e7a36b265702b9b390236fb387599e2"
+    )
     assert tokenizer_path.stat().st_size == 6_367_257
     assert sha256(tokenizer_path.read_bytes()).hexdigest() == (
         "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b"

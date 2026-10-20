@@ -272,3 +272,28 @@ def test_ensure_corpus_does_not_rebuild_a_ready_target(
     monkeypatch.setattr(deployment, "prepare_corpus", unexpected_prepare)
 
     assert ensure_corpus_installed(package, target) is None
+
+
+def test_recovery_preserves_corpus_when_index_cannot_be_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from persona_atlas.corpus import indexing
+
+    package = tmp_path / "package"
+    target = tmp_path / "PersonaAtlas" / "corpus"
+    create_complete_package(package)
+    prepare_corpus(package, target)
+    marker = target / "unique-retained-original.txt"
+    marker.write_text("must survive", encoding="utf-8")
+
+    def locked_index(*_args, **_kwargs):
+        raise PermissionError("index is temporarily locked")
+
+    monkeypatch.setattr(indexing.sqlite3, "connect", locked_index)
+
+    with pytest.raises(CorpusDeploymentError, match="could not be verified"):
+        ensure_corpus_installed(package, target)
+
+    assert marker.read_text(encoding="utf-8") == "must survive"
+    assert target.is_dir()

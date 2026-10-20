@@ -468,3 +468,35 @@ def test_context_failures_keep_distinct_error_categories() -> None:
             assert error.trace[-1].payload["code"] == expected.value
         else:
             raise AssertionError("AgentTurnError was not raised")
+
+
+def test_context_failure_keeps_completed_summary_call_in_trace() -> None:
+    response = SummaryResult(
+        content="摘要仍然太长",
+        response_id="summary-too-large",
+        model="deepseek-flash",
+        usage=None,
+        elapsed_ms=22,
+        finish_reason="stop",
+    )
+    request = {
+        "model": "deepseek-flash",
+        "messages": [{"role": "user", "content": "旧对话"}],
+    }
+    failure = ContextTooLongError(
+        "necessary context is still too long",
+        summary_attempts=(SummaryAttempt(request, 1, 22, response=response),),
+    )
+    turn = AgentTurn(RaisingContextBuilder(failure), FakeRunner())
+
+    with pytest.raises(AgentTurnError) as caught:
+        turn.execute([], {"role": "user", "content": "当前问题"})
+
+    error = caught.value
+    assert error.code == AgentErrorCode.CONTEXT_ERROR
+    assert [event.kind for event in error.trace] == [
+        TraceKind.MODEL_REQUEST,
+        TraceKind.MODEL_RESPONSE,
+        TraceKind.ERROR,
+    ]
+    assert error.trace[1].payload["response_id"] == "summary-too-large"

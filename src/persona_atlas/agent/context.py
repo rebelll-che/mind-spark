@@ -29,6 +29,15 @@ from persona_atlas.storage.conversations import StoredMessage
 class ContextTooLongError(RuntimeError):
     """Raised when necessary context cannot fit without silent data loss."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        summary_attempts: Sequence[SummaryAttempt] = (),
+    ) -> None:
+        super().__init__(message)
+        self.summary_attempts = tuple(summary_attempts)
+
 
 @dataclass(frozen=True, slots=True)
 class SummaryAttempt:
@@ -482,7 +491,10 @@ class ContextBuilder:
             )
         new_summary_text = summary_result.content.strip()
         if not new_summary_text:
-            raise ContextTooLongError("conversation summary was empty")
+            raise ContextTooLongError(
+                "conversation summary was empty",
+                summary_attempts=summary_attempts,
+            )
         new_summary = ConversationSummary(
             new_summary_text,
             max(message.sequence for message in removed),
@@ -493,7 +505,8 @@ class ContextBuilder:
         final_tokens = self._count_stream_input(final_messages)
         if final_tokens > target or final_tokens > available_input:
             raise ContextTooLongError(
-                "necessary context is still too long; ask the user to shorten the question"
+                "necessary context is still too long; ask the user to shorten the question",
+                summary_attempts=summary_attempts,
             )
         remaining_ids = {message.id for message in remaining}
         final_visible: dict[str, CorpusFragment] = {}
