@@ -179,6 +179,16 @@ class AgentRunResult:
     trace: tuple[TraceEvent, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedAgentRequest:
+    """A compressed request plus the Trace produced while preparing it."""
+
+    messages: tuple[dict[str, Any], ...]
+    visible_fragments: dict[str, CorpusFragment]
+    input_tokens: int
+    trace: tuple[TraceEvent, ...]
+
+
 @dataclass(slots=True)
 class _RunMessage:
     """One Agent message plus whether it belongs in future turns."""
@@ -822,6 +832,10 @@ class AgentRunner:
         messages: Sequence[dict[str, Any]],
         *,
         visible_fragments: Mapping[str, CorpusFragment] | None = None,
+        prepare_request: Callable[
+            [Sequence[dict[str, Any]]], PreparedAgentRequest
+        ]
+        | None = None,
     ) -> AgentRunResult:
         self._trace = []
         self._started = self._clock()
@@ -837,7 +851,9 @@ class AgentRunner:
         working_messages = [
             _RunMessage(deepcopy(message), {}) for message in messages
         ]
+        initial_message_count = len(working_messages)
         available = dict(visible_fragments or {})
+        current_run_fragments: dict[str, CorpusFragment] = {}
         internal_identifiers: set[str] = set()
         for item in working_messages:
             message = item.api_message
@@ -860,14 +876,6 @@ class AgentRunner:
                 deepcopy(item.api_message) for item in working_messages
             ]
             request_tools = deepcopy(tools)
-            request_builder = getattr(self._client, "build_stream_request", None)
-            if callable(request_builder):
-                request_payload = request_builder(request_messages, request_tools)
-            else:
-                request_payload = {
-                    "messages": request_messages,
-                    "tools": request_tools,
-                }
             counter = getattr(self._client, "count_stream_input", None)
             if callable(counter):
                 try:
@@ -882,6 +890,54 @@ class AgentRunner:
                             "message": str(error),
                         },
                     ) from error
+                if (
+                    request_number > 1
+                    and input_tokens >= int(self._context_window * 0.75)
+                    and prepare_request is not None
+                ):
+                    pending_start = max(initial_message_count - 1, 0)
+                    pending_messages = [
+                        deepcopy(item.api_message)
+                        for item in working_messages[pending_start:]
+                    ]
+                    try:
+                        prepared = prepare_request(pending_messages)
+                    except AgentRunError as error:
+                        for event in error.trace:
+                            self._record(
+                                event.kind,
+                                event.payload,
+                                duration_seconds=event.duration_seconds,
+                            )
+                        raise AgentRunError(
+                            str(error),
+                            tuple(self._trace),
+                            code=error.code,
+                            details=error.details,
+                            cancelled=error.cancelled,
+                        ) from error
+                    except Exception as error:
+                        raise self._fail(
+                            "unexpected context preparation failure",
+                            stage="context_preparation",
+                            code=AgentErrorCode.UNEXPECTED_ERROR,
+                            details={
+                                "error_type": type(error).__name__,
+                                "message": str(error),
+                            },
+                        ) from error
+                    request_messages = [
+                        deepcopy(message) for message in prepared.messages
+                    ]
+                    input_tokens = prepared.input_tokens
+                    available = dict(prepared.visible_fragments)
+                    available.update(current_run_fragments)
+                    for event in prepared.trace:
+                        self._record(
+                            event.kind,
+                            event.payload,
+                            duration_seconds=event.duration_seconds,
+                        )
                 if input_tokens + self._max_output_tokens > self._context_window:
                     raise self._fail(
                         "current Agent context exceeds the model limit",
@@ -895,6 +951,15 @@ class AgentRunner:
                     )
             else:
                 input_tokens = None
+
+            request_builder = getattr(self._client, "build_stream_request", None)
+            if callable(request_builder):
+                request_payload = request_builder(request_messages, request_tools)
+            else:
+                request_payload = {
+                    "messages": request_messages,
+                    "tools": request_tools,
+                }
 
             for attempt in range(1, 4):
                 self._record(
@@ -1006,6 +1071,7 @@ class AgentRunner:
                         ) from error
                     for fragment in search_result.fragments:
                         available[fragment.fragment_id] = fragment
+                        current_run_fragments[fragment.fragment_id] = fragment
                     tool_payload = search_result.to_tool_dict()
                     internal_identifiers.add(str(call.id))
                     self._record(
@@ -1140,9 +1206,17 @@ class AgentRunner:
         messages: Sequence[dict[str, Any]],
         *,
         visible_fragments: Mapping[str, CorpusFragment] | None = None,
+        prepare_request: Callable[
+            [Sequence[dict[str, Any]]], PreparedAgentRequest
+        ]
+        | None = None,
     ) -> AgentRunResult:
         try:
-            return self._run(messages, visible_fragments=visible_fragments)
+            return self._run(
+                messages,
+                visible_fragments=visible_fragments,
+                prepare_request=prepare_request,
+            )
         except AgentRunError:
             self._on_answer_reset()
             raise

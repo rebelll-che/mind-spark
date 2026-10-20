@@ -297,14 +297,14 @@ class ContextBuilder:
     def _messages(
         self,
         history: Sequence[StoredMessage],
-        current_user_message: dict[str, Any],
+        pending_messages: Sequence[dict[str, Any]],
         summary: ConversationSummary | None,
     ) -> list[dict[str, Any]]:
         return [
             {"role": "system", "content": self._system_prompt},
             *self._summary_message(summary),
             *(message.api_message for message in history),
-            current_user_message,
+            *pending_messages,
         ]
 
     def build(
@@ -313,13 +313,25 @@ class ContextBuilder:
         current_user_message: dict[str, Any],
         summary: ConversationSummary | None = None,
     ) -> ContextPlan:
+        return self.build_for_request(
+            history,
+            (current_user_message,),
+            summary,
+        )
+
+    def build_for_request(
+        self,
+        history: Sequence[StoredMessage],
+        pending_messages: Sequence[dict[str, Any]],
+        summary: ConversationSummary | None = None,
+    ) -> ContextPlan:
         active_history = [
             message
             for message in history
             if summary is None or message.sequence > summary.through_sequence
         ]
         active_history, visible = self._valid_history(active_history)
-        messages = self._messages(active_history, current_user_message, summary)
+        messages = self._messages(active_history, pending_messages, summary)
         available_input = self._context_window - self._max_output_tokens
         trigger = int(self._context_window * 0.75)
         target = int(self._context_window * 0.60)
@@ -355,7 +367,7 @@ class ContextBuilder:
                 message for message in active_history if message.id not in removed_ids
             ]
             without_new_summary = self._messages(
-                remaining, current_user_message, summary
+                remaining, pending_messages, summary
             )
             if (
                 self._count_stream_input(without_new_summary)
@@ -364,7 +376,7 @@ class ContextBuilder:
                 break
         else:
             without_new_summary = self._messages(
-                remaining, current_user_message, summary
+                remaining, pending_messages, summary
             )
         if (
             self._count_stream_input(without_new_summary)
@@ -500,7 +512,7 @@ class ContextBuilder:
             max(message.sequence for message in removed),
         )
         final_messages = self._messages(
-            remaining, current_user_message, new_summary
+            remaining, pending_messages, new_summary
         )
         final_tokens = self._count_stream_input(final_messages)
         if final_tokens > target or final_tokens > available_input:

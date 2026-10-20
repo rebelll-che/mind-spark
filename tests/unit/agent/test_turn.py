@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from persona_atlas.agent.context import (
+    ContextBuilder,
     ContextPlan,
     ContextTooLongError,
     ConversationSummary,
@@ -21,10 +22,10 @@ from persona_atlas.agent.runner import (
     TraceKind,
 )
 from persona_atlas.agent.turn import AgentTurn, AgentTurnError
-from persona_atlas.llm.client import ModelDelta, SummaryResult
+from persona_atlas.llm.client import ModelDelta, SummaryResult, ToolCallDelta
 from persona_atlas.paths import resolve_app_paths
 from persona_atlas.retrieval.search import RetrievalError, SearchResponse
-from persona_atlas.storage.conversations import ConversationStore
+from persona_atlas.storage.conversations import ConversationStore, StoredMessage
 from persona_atlas.storage.database import initialize_user_database
 
 
@@ -500,3 +501,144 @@ def test_context_failure_keeps_completed_summary_call_in_trace() -> None:
         TraceKind.ERROR,
     ]
     assert error.trace[1].payload["response_id"] == "summary-too-large"
+
+
+def test_turn_compresses_again_when_tool_results_cross_the_threshold() -> None:
+    class LoopClient:
+        def __init__(self) -> None:
+            self.responses = [
+                [
+                    ModelDelta(
+                        response_id="tool-response",
+                        model="deepseek-flash",
+                        tool_calls=(
+                            ToolCallDelta(
+                                index=0,
+                                id="call-1",
+                                type="function",
+                                name="search_corpus",
+                                arguments='{"query":"异化劳动"}',
+                            ),
+                        ),
+                        finish_reason="tool_calls",
+                    )
+                ],
+                [
+                    ModelDelta(
+                        response_id="final-response",
+                        model="deepseek-flash",
+                        content='{"answer":"目前没有找到足够材料。","evidence":[]}',
+                        finish_reason="stop",
+                    )
+                ],
+            ]
+            self.calls: list[list[dict[str, object]]] = []
+
+        def count_stream_input(self, messages, tools) -> int:
+            has_tool_result = any(message.get("role") == "tool" for message in messages)
+            has_oldest_turn = any(
+                message.get("content") == "最早问题" for message in messages
+            )
+            has_summary = any(
+                str(message.get("content", "")).startswith("此前会话摘要：")
+                for message in messages
+            )
+            if has_tool_result and has_oldest_turn:
+                return 800
+            if has_tool_result and has_summary:
+                return 500
+            if has_tool_result:
+                return 450
+            return 500
+
+        def count_summary_input(self, messages) -> int:
+            return 100
+
+        def build_summary_request(self, messages):
+            return {"messages": list(messages), "max_tokens": 100}
+
+        def summarize(self, messages) -> SummaryResult:
+            return SummaryResult(
+                content="最早一轮已完成。",
+                response_id="summary-response",
+                model="deepseek-flash",
+                usage=None,
+                elapsed_ms=9,
+                finish_reason="stop",
+            )
+
+        def build_stream_request(self, messages, tools):
+            return {"messages": list(messages), "tools": list(tools)}
+
+        def stream(self, messages, tools):
+            self.calls.append(list(messages))
+            return self.responses.pop(0)
+
+        def build_checker_request(self, original_user_content, candidate_answer):
+            return {"messages": []}
+
+        def check_empty_evidence(self, original_user_content, candidate_answer):
+            return SimpleNamespace(
+                content='{"decision":"pass","feedback":""}',
+                response_id="checker-response",
+                model="deepseek-flash",
+                usage=None,
+                elapsed_ms=3,
+                finish_reason="stop",
+                reasoning_content=None,
+                tool_calls=(),
+            )
+
+    class EmptySearch:
+        def search(self, query):
+            return SearchResponse(query, ())
+
+    def history_message(sequence: int, kind: str, role: str, content: str):
+        return StoredMessage(
+            id=f"message-{sequence}",
+            run_id=f"run-{sequence}",
+            sequence=sequence,
+            kind=kind,
+            api_message={"role": role, "content": content},
+            display_text=content,
+            created_at="2026-10-20T00:00:00+00:00",
+            metadata={},
+        )
+
+    history = [
+        history_message(0, "user", "user", "最早问题"),
+        history_message(1, "assistant_final", "assistant", "最早回答"),
+        history_message(2, "user", "user", "最近问题"),
+        history_message(3, "assistant_final", "assistant", "最近回答"),
+    ]
+    current_user = {"role": "user", "content": "当前问题"}
+    client = LoopClient()
+    turn = AgentTurn(
+        ContextBuilder(
+            Path("unused-index.db"),
+            client,
+            context_window=1000,
+            max_output_tokens=100,
+            system_prompt="规则",
+        ),
+        AgentRunner(
+            client,
+            EmptySearch(),
+            context_window=1000,
+            max_output_tokens=100,
+        ),
+    )
+
+    result = turn.execute(history, current_user)
+
+    assert result.summary_update == ConversationSummary("最早一轮已完成。", 1)
+    assert len(client.calls) == 2
+    assert any(
+        str(message.get("content", "")).startswith("此前会话摘要：")
+        for message in client.calls[1]
+    )
+    assert all(message.get("content") != "最早问题" for message in client.calls[1])
+    assert any(message.get("role") == "tool" for message in client.calls[1])
+    assert [event.kind for event in result.trace].count(
+        TraceKind.CONTEXT_COMPRESSED
+    ) == 1

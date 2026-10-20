@@ -17,6 +17,7 @@ from persona_atlas.agent.runner import (
     AgentErrorCode,
     AgentRunError,
     AgentRunner,
+    PreparedAgentRequest,
     TraceEvent,
     TraceKind,
 )
@@ -29,6 +30,13 @@ class ContextPreparer(Protocol):
         self,
         history: Sequence[StoredMessage],
         current_user_message: dict[str, Any],
+        summary: ConversationSummary | None = None,
+    ): ...
+
+    def build_for_request(
+        self,
+        history: Sequence[StoredMessage],
+        pending_messages: Sequence[dict[str, Any]],
         summary: ConversationSummary | None = None,
     ): ...
 
@@ -134,6 +142,89 @@ def _append_summary_attempt(
         )
 
 
+def _context_run_error(error: Exception) -> AgentRunError:
+    trace: list[TraceEvent] = []
+    if isinstance(error, SummaryCallError):
+        if error.attempts:
+            for attempt in error.attempts:
+                _append_summary_attempt(trace, attempt)
+        elif error.response is not None:
+            _append_summary_attempt(
+                trace,
+                SummaryAttempt(
+                    error.request,
+                    1,
+                    error.elapsed_ms,
+                    response=error.response,
+                    error_type=error.error_type,
+                    details=error.details,
+                ),
+            )
+        else:
+            _append_event(
+                trace,
+                TraceKind.MODEL_REQUEST,
+                {
+                    "purpose": "context_compression",
+                    "attempt": 1,
+                    "request": error.request,
+                },
+            )
+            _append_event(
+                trace,
+                TraceKind.ERROR,
+                {
+                    "stage": "context_compression",
+                    "code": AgentErrorCode.PROVIDER_ERROR.value,
+                    "message": str(error),
+                    "details": error.details,
+                },
+                error.elapsed_ms,
+                error.elapsed_ms / 1000,
+            )
+        return AgentRunError(
+            str(error),
+            trace,
+            code=AgentErrorCode.PROVIDER_ERROR,
+            details=error.details,
+            cancelled=error.cancelled,
+        )
+    if isinstance(error, ContextTooLongError):
+        for attempt in error.summary_attempts:
+            _append_summary_attempt(trace, attempt)
+        details = {
+            "error_type": type(error).__name__,
+            "message": str(error),
+        }
+        message = "context preparation failed"
+        code = AgentErrorCode.CONTEXT_ERROR
+    elif isinstance(error, RetrievalError):
+        details = {
+            "error_type": type(error).__name__,
+            "message": str(error),
+        }
+        message = "material context could not be prepared"
+        code = AgentErrorCode.MATERIAL_ERROR
+    else:
+        details = {
+            "error_type": type(error).__name__,
+            "message": str(error),
+        }
+        message = "unexpected context preparation failure"
+        code = AgentErrorCode.UNEXPECTED_ERROR
+    _append_event(
+        trace,
+        TraceKind.ERROR,
+        {
+            "stage": "context_preparation",
+            "code": code.value,
+            "message": message,
+            "details": details,
+        },
+    )
+    return AgentRunError(message, trace, code=code, details=details)
+
+
 class AgentTurn:
     """Produce data that the UI thread can save in one short transaction."""
 
@@ -158,122 +249,15 @@ class AgentTurn:
                 current_user_message,
                 summary,
             )
-        except SummaryCallError as error:
-            if error.attempts:
-                for attempt in error.attempts:
-                    _append_summary_attempt(trace, attempt)
-            else:
-                if error.response is not None:
-                    _append_summary_attempt(
-                        trace,
-                        SummaryAttempt(
-                            error.request,
-                            1,
-                            error.elapsed_ms,
-                            response=error.response,
-                            error_type=error.error_type,
-                            details=error.details,
-                        ),
-                    )
-                else:
-                    _append_event(
-                        trace,
-                        TraceKind.MODEL_REQUEST,
-                        {
-                            "purpose": "context_compression",
-                            "attempt": 1,
-                            "request": error.request,
-                        },
-                    )
-                    _append_event(
-                        trace,
-                        TraceKind.ERROR,
-                        {
-                            "stage": "context_compression",
-                            "code": AgentErrorCode.PROVIDER_ERROR.value,
-                            "message": str(error),
-                            "details": error.details,
-                        },
-                        error.elapsed_ms,
-                        error.elapsed_ms / 1000,
-                    )
-            raise AgentTurnError(
-                str(error),
-                trace,
-                None,
-                code=AgentErrorCode.PROVIDER_ERROR,
-                details=error.details,
-                cancelled=error.cancelled,
-            ) from error
-        except ContextTooLongError as error:
-            for attempt in error.summary_attempts:
-                _append_summary_attempt(trace, attempt)
-            _append_event(
-                trace,
-                TraceKind.ERROR,
-                {
-                    "stage": "context_preparation",
-                    "code": AgentErrorCode.CONTEXT_ERROR.value,
-                    "message": "context preparation failed",
-                    "details": {
-                        "error_type": type(error).__name__,
-                        "message": str(error),
-                    },
-                },
-            )
-            raise AgentTurnError(
-                "context preparation failed",
-                trace,
-                None,
-                code=AgentErrorCode.CONTEXT_ERROR,
-                details={
-                    "error_type": type(error).__name__,
-                    "message": str(error),
-                },
-            ) from error
-        except RetrievalError as error:
-            details = {
-                "error_type": type(error).__name__,
-                "message": str(error),
-            }
-            _append_event(
-                trace,
-                TraceKind.ERROR,
-                {
-                    "stage": "context_preparation",
-                    "code": AgentErrorCode.MATERIAL_ERROR.value,
-                    "message": "material context could not be prepared",
-                    "details": details,
-                },
-            )
-            raise AgentTurnError(
-                "material context could not be prepared",
-                trace,
-                None,
-                code=AgentErrorCode.MATERIAL_ERROR,
-                details=details,
-            ) from error
         except Exception as error:
-            details = {
-                "error_type": type(error).__name__,
-                "message": str(error),
-            }
-            _append_event(
-                trace,
-                TraceKind.ERROR,
-                {
-                    "stage": "context_preparation",
-                    "code": AgentErrorCode.UNEXPECTED_ERROR.value,
-                    "message": "unexpected context preparation failure",
-                    "details": details,
-                },
-            )
+            run_error = _context_run_error(error)
             raise AgentTurnError(
-                "unexpected context preparation failure",
-                trace,
+                str(run_error),
+                run_error.trace,
                 None,
-                code=AgentErrorCode.UNEXPECTED_ERROR,
-                details=details,
+                code=run_error.code,
+                details=run_error.details,
+                cancelled=run_error.cancelled,
             ) from error
 
         if plan.summary_attempts and plan.summary_update is not None:
@@ -285,11 +269,61 @@ class AgentTurn:
                 {"through_sequence": plan.summary_update.through_sequence},
             )
 
+        latest_summary_update = plan.summary_update
+        current_summary = plan.summary_update or summary
+        build_for_request = getattr(
+            self._context_builder,
+            "build_for_request",
+            None,
+        )
+        prepare_request = None
+        if callable(build_for_request):
+
+            def prepare_request(
+                pending_messages: Sequence[dict[str, Any]],
+            ) -> PreparedAgentRequest:
+                nonlocal current_summary, latest_summary_update
+                preparation_trace: list[TraceEvent] = []
+                try:
+                    next_plan = build_for_request(
+                        history,
+                        pending_messages,
+                        current_summary,
+                    )
+                except Exception as error:
+                    raise _context_run_error(error) from error
+
+                if (
+                    next_plan.summary_attempts
+                    and next_plan.summary_update is not None
+                ):
+                    for attempt in next_plan.summary_attempts:
+                        _append_summary_attempt(preparation_trace, attempt)
+                    _append_event(
+                        preparation_trace,
+                        TraceKind.CONTEXT_COMPRESSED,
+                        {
+                            "through_sequence": (
+                                next_plan.summary_update.through_sequence
+                            )
+                        },
+                    )
+                    current_summary = next_plan.summary_update
+                    latest_summary_update = next_plan.summary_update
+                return PreparedAgentRequest(
+                    messages=next_plan.messages,
+                    visible_fragments=next_plan.visible_fragments,
+                    input_tokens=next_plan.input_tokens,
+                    trace=tuple(preparation_trace),
+                )
+
         try:
-            result = self._runner.run(
-                plan.messages,
-                visible_fragments=plan.visible_fragments,
-            )
+            runner_arguments = {
+                "visible_fragments": plan.visible_fragments,
+            }
+            if prepare_request is not None:
+                runner_arguments["prepare_request"] = prepare_request
+            result = self._runner.run(plan.messages, **runner_arguments)
         except AgentRunError as error:
             for event in error.trace:
                 _append_event(
@@ -302,7 +336,7 @@ class AgentTurn:
             raise AgentTurnError(
                 str(error),
                 trace,
-                plan.summary_update,
+                latest_summary_update,
                 code=error.code,
                 details=error.details,
                 cancelled=error.cancelled,
@@ -322,6 +356,6 @@ class AgentTurn:
             response=result.response,
             api_messages=new_messages,
             message_metadata=new_metadata,
-            summary_update=plan.summary_update,
+            summary_update=latest_summary_update,
             trace=tuple(trace),
         )
