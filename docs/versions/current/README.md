@@ -1,7 +1,7 @@
 # Persona Atlas v0.1.0
 
 > 状态：In acceptance
-> 当前阶段：版本基线已经批准；运行边界和思考展示修正已实现、独立复核并集成。最新包已替换到 `dist/PersonaAtlas`，启动和历史恢复已核对；人工验收仍未完成，尚未发布。
+> 当前阶段：版本基线已经批准；运行边界和思考展示修正已实现、独立复核并集成。最新包已替换到 `dist/PersonaAtlas`，启动和历史恢复已核对；耗时与过程入口合并的局部界面提案正在评审，尚未实施。人工验收仍未完成，尚未发布。
 
 ## 版本目标
 
@@ -33,7 +33,7 @@
 
 ## 当前文档
 
-- [`design.md`](design.md)：当前批准的产品行为和交互设计。
+- [`design.md`](design.md)：产品行为和交互设计；页头说明批准或审查状态。
 - [`implementation.md`](implementation.md)：当前技术方案和实现边界；页头说明批准或审查状态。
 - [`acceptance.md`](acceptance.md)：当前验收标准、最近一次整体验证结果和未完成项目；页头说明批准或审查状态。
 - [`development-log.md`](development-log.md)：本版本重要的产品与开发变化、审查结果和人工批准证据。
