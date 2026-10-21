@@ -137,6 +137,8 @@ def test_stream_check_retry_and_reopen_use_same_reasoning(tmp_path: Path, qtbot)
     assert answers[0].visible_text() == "正式回答"
     assert answers[0].reasoning_panel.text_label.isHidden()
     assert answers[0].reasoning_panel.text_label.text() == expected
+    duration_heading = answers[0].reasoning_panel.toggle.text()
+    assert duration_heading.startswith("用时 ")
     conversation_id = window.current_conversation_id
     run = store.list_runs(conversation_id)[-1]
     trace = store.load_trace(run.id)
@@ -151,6 +153,7 @@ def test_stream_check_retry_and_reopen_use_same_reasoning(tmp_path: Path, qtbot)
     restored = displayed_widgets(reopened, AssistantMessage)[0]
     assert restored.reasoning_panel.text_label.text() == expected
     assert restored.reasoning_panel.text_label.isHidden()
+    assert restored.reasoning_panel.toggle.text() == duration_heading
     restored.reasoning_panel.toggle.click()
     assert not restored.reasoning_panel.text_label.isHidden()
     assert restored.visible_text() == "正式回答"

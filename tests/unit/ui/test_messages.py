@@ -5,7 +5,7 @@ import pytest
 from persona_atlas.agent.runner import TraceEvent
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QKeySequence, QPaintEvent
-from PySide6.QtWidgets import QApplication, QPlainTextEdit
+from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QToolButton
 
 from persona_atlas.ui.messages import AssistantMessage, ReasoningPanel, RunStateMessage, TraceDialog
 
@@ -41,20 +41,64 @@ def test_assistant_message_shows_answer_and_folded_evidence_without_ids(qtbot) -
 @pytest.mark.parametrize(
     ("duration_seconds", "expected"),
     [
+        (0, "用时 0 秒"),
         (12.4, "用时 12 秒"),
         (12.5, "用时 13 秒"),
+        (59.4, "用时 59 秒"),
+        (59.5, "用时 1 分钟 0 秒"),
+        (65, "用时 1 分钟 5 秒"),
+        (3599.4, "用时 59 分钟 59 秒"),
+        (3599.5, "用时 1 小时 0 分钟 0 秒"),
+        (3661, "用时 1 小时 1 分钟 1 秒"),
     ],
 )
-def test_assistant_message_rounds_duration_half_up_to_whole_seconds(
+def test_assistant_message_formats_rounded_duration_in_process_toggle(
     qtbot,
     duration_seconds,
     expected,
 ) -> None:
-    message = AssistantMessage("回答", duration_seconds=duration_seconds)
+    message = AssistantMessage("回答", reasoning="思考文字", duration_seconds=duration_seconds)
     qtbot.addWidget(message)
 
-    assert message.duration_label is not None
-    assert message.duration_label.text() == expected
+    assert message.reasoning_panel.toggle.text() == expected
+
+
+def test_duration_is_the_only_process_heading_above_answer(qtbot) -> None:
+    message = AssistantMessage("正式回答", reasoning="中间过程", duration_seconds=65)
+    qtbot.addWidget(message)
+    message.show()
+    panel = message.reasoning_panel
+    assert panel is not None
+    assert message.layout().indexOf(panel) < message.layout().indexOf(message.answer_label)
+    headings = [
+        widget.text()
+        for widget in message.findChildren(QLabel) + message.findChildren(QToolButton)
+        if widget.isVisible() and (widget.text().startswith("用时") or widget.text() == "思考过程")
+    ]
+    assert headings == ["用时 1 分钟 5 秒"]
+    assert panel.toggle.text() == headings[0]
+    assert panel.text_label.isHidden()
+    assert panel.toggle.arrowType() == Qt.ArrowType.RightArrow
+    qtbot.mouseClick(panel.toggle, Qt.MouseButton.LeftButton)
+    assert not panel.text_label.isHidden()
+    assert panel.toggle.arrowType() == Qt.ArrowType.DownArrow
+    qtbot.mouseClick(panel.toggle, Qt.MouseButton.LeftButton)
+    assert panel.text_label.isHidden()
+    assert panel.toggle.arrowType() == Qt.ArrowType.RightArrow
+    assert message.visible_text() == "正式回答"
+
+
+def test_duration_without_reasoning_is_text_above_answer_not_empty_toggle(qtbot) -> None:
+    message = AssistantMessage("直接回答", duration_seconds=65)
+    qtbot.addWidget(message)
+    message.show()
+    panel = message.reasoning_panel
+    assert panel is not None
+    assert message.layout().indexOf(panel) < message.layout().indexOf(message.answer_label)
+    assert panel.findChildren(QToolButton) == []
+    assert [label.text() for label in panel.findChildren(QLabel) if label.isVisible()] == [
+        "用时 1 分钟 5 秒",
+    ]
 
 
 def test_live_reasoning_expands_on_first_delta_and_can_roll_back(qtbot) -> None:
@@ -62,6 +106,7 @@ def test_live_reasoning_expands_on_first_delta_and_can_roll_back(qtbot) -> None:
     qtbot.addWidget(panel)
     assert panel.isHidden()
     panel.append_text("先考虑 frag_1234567890abcdef。")
+    assert panel.toggle.text() == "思考过程"
     assert not panel.isHidden()
     assert not panel.text_label.isHidden()
     assert panel.toggle.arrowType() == Qt.ArrowType.DownArrow
@@ -78,6 +123,7 @@ def test_saved_reasoning_is_collapsed_and_plain_text(qtbot) -> None:
     qtbot.addWidget(message)
     panel = message.reasoning_panel
     assert panel is not None
+    assert panel.toggle.text() == "思考过程"
     assert panel.text_label.isHidden()
     assert panel.toggle.arrowType() == Qt.ArrowType.RightArrow
     panel.toggle.click()

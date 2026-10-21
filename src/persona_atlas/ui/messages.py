@@ -161,39 +161,60 @@ class ContextCompressedMessage(QFrame):
         layout.addStretch(1)
 
 
+def _format_duration(seconds: float) -> str:
+    rounded_seconds = math.floor(max(0.0, seconds) + 0.5)
+    hours, remaining = divmod(rounded_seconds, 3600)
+    minutes, seconds = divmod(remaining, 60)
+    if hours:
+        return f"用时 {hours} 小时 {minutes} 分钟 {seconds} 秒"
+    if minutes:
+        return f"用时 {minutes} 分钟 {seconds} 秒"
+    return f"用时 {seconds} 秒"
+
+
 class ReasoningPanel(QFrame):
     """Model-authored thinking text; tools and Checker output stay in Trace."""
 
     def __init__(
-        self, text: str = "", *, expanded: bool = True, parent: QWidget | None = None,
+        self, text: str = "", *, expanded: bool = True,
+        duration_seconds: float | None = None, parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("reasoningPanel")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 8)
-        self.toggle = QToolButton(self)
-        self.toggle.setObjectName("reasoningToggle")
-        self.toggle.setText("思考过程")
-        self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.toggle.setCheckable(True)
-        self.toggle.setChecked(expanded)
+        title = _format_duration(duration_seconds) if duration_seconds is not None else "思考过程"
+        self.toggle: QToolButton | None = None
+        if text or duration_seconds is None:
+            self.toggle = QToolButton(self)
+            self.toggle.setObjectName("reasoningToggle")
+            self.toggle.setText(title)
+            self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            self.toggle.setCheckable(True)
+            self.toggle.setChecked(expanded)
+            self.toggle.toggled.connect(self._set_expanded)
+            layout.addWidget(self.toggle, alignment=Qt.AlignmentFlag.AlignLeft)
+        else:
+            label = QLabel(title, self)
+            label.setObjectName("subtleLabel")
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            layout.addWidget(label)
         self.text_label = QLabel(text, self)
         self.text_label.setObjectName("reasoningText")
         self.text_label.setTextFormat(Qt.TextFormat.PlainText)
         self.text_label.setWordWrap(True)
         self.text_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.text_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.toggle, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.text_label)
-        self.toggle.toggled.connect(self._set_expanded)
         self._set_expanded(expanded)
-        self.setVisible(bool(text))
+        self.setVisible(bool(text) or duration_seconds is not None)
 
     def _set_expanded(self, expanded: bool) -> None:
-        self.toggle.setArrowType(
-            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
-        )
-        self.text_label.setVisible(expanded)
+        if self.toggle is not None:
+            self.toggle.setArrowType(
+                Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+            )
+        self.text_label.setVisible(self.toggle is not None and expanded)
 
     def append_text(self, text: str) -> None:
         self.text_label.setText(self.text_label.text() + text)
@@ -221,8 +242,10 @@ class AssistantMessage(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.reasoning_panel: ReasoningPanel | None = None
-        if reasoning:
-            self.reasoning_panel = ReasoningPanel(reasoning, expanded=False, parent=self)
+        if reasoning or duration_seconds is not None:
+            self.reasoning_panel = ReasoningPanel(
+                reasoning, expanded=False, duration_seconds=duration_seconds, parent=self,
+            )
             layout.addWidget(self.reasoning_panel)
         self.answer_label = QLabel(answer, self)
         self.answer_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -232,13 +255,6 @@ class AssistantMessage(QFrame):
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         layout.addWidget(self.answer_label)
-        self.duration_label: QLabel | None = None
-        if duration_seconds is not None:
-            rounded_seconds = math.floor(max(0.0, duration_seconds) + 0.5)
-            self.duration_label = QLabel(f"用时 {rounded_seconds} 秒", self)
-            self.duration_label.setObjectName("subtleLabel")
-            self.duration_label.setTextFormat(Qt.TextFormat.PlainText)
-            layout.addWidget(self.duration_label)
         self.evidence_panel = EvidencePanel(
             evidence,
             on_open_reader=on_open_reader,

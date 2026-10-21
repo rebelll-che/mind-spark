@@ -868,8 +868,11 @@ def test_completed_answer_duration_is_restored_from_saved_run(
         if message.isVisible()
     ]
     assert len(answers) == 1
-    assert answers[0].duration_label is not None
-    assert answers[0].duration_label.text() == "用时 13 秒"
+    panel = answers[0].reasoning_panel
+    assert panel is not None
+    assert [label.text() for label in panel.findChildren(QLabel) if label.isVisible()] == [
+        "用时 13 秒",
+    ]
 
 
 def test_cancelled_turn_keeps_question_but_no_temporary_answer(tmp_path: Path, qtbot) -> None:
