@@ -4,9 +4,10 @@ import pytest
 
 from persona_atlas.agent.context import ConversationSummary
 from persona_atlas.agent.final_response import EvidenceClaim, FinalResponse
-from persona_atlas.agent.runner import LegacyTraceEvent, TraceEvent, TraceKind
+from persona_atlas.agent.runner import AgentRunner, LegacyTraceEvent, TraceEvent, TraceKind
 from persona_atlas.paths import resolve_app_paths
 from persona_atlas.llm.settings import ModelSettings
+from persona_atlas.llm.client import ModelDelta
 from persona_atlas.retrieval.search import CorpusFragment
 from persona_atlas.storage.conversations import ConversationStore
 from persona_atlas.storage import conversations
@@ -128,6 +129,50 @@ def test_successful_run_preserves_api_messages_evidence_and_trace(
     assert store.get_run(started.run_id).status == "completed"
     assert store.get_run(started.run_id).final_message_id == final_message_id
     store.close()
+
+
+def test_multiline_model_json_survives_runner_save_and_reopen(tmp_path: Path) -> None:
+    raw = (
+        '{"answer":"第一行\n第二行","evidence":[{"claim_text":"第一行\n第二行",'
+        '"type":"direct","fragment_ids":["frag_1234567890abcdef"]}]}'
+    )
+
+    class RecordedClient:
+        def stream(self, messages, tools):
+            yield ModelDelta("response-multiline", "test", content=raw[:18])
+            yield ModelDelta(
+                "response-multiline", "test", content=raw[18:], finish_reason="stop",
+            )
+
+    store = create_store(tmp_path)
+    database_path = resolve_app_paths(tmp_path).user_db
+    conversation = store.create_conversation()
+    started = store.start_run(conversation.id, "解释材料")
+    material = fragment()
+    result = AgentRunner(RecordedClient(), search=None).run(
+        [{"role": "user", "content": "解释材料"}],
+        visible_fragments={material.fragment_id: material},
+    )
+    final_id = store.complete_run(
+        started.run_id, result.messages[1:], result.response, result.trace,
+        message_metadata=result.message_metadata[1:],
+    )
+    store.close()
+
+    reopened = ConversationStore(database_path)
+    try:
+        saved = reopened.load_messages(conversation.id)
+        assert saved[-1].display_text == "第一行\n第二行"
+        assert saved[-1].api_message["content"] == raw
+        evidence = reopened.load_evidence(final_id)
+        assert evidence[0].claim_text == "第一行\n第二行"
+        assert evidence[0].fragments[0].fragment_id == material.fragment_id
+        trace = reopened.load_trace(started.run_id)
+        response_event = next(event for event in trace if event.kind == TraceKind.MODEL_RESPONSE)
+        assert response_event.payload["content"] == raw
+        assert reopened.get_run(started.run_id).status == "completed"
+    finally:
+        reopened.close()
 
 
 def test_completed_run_exposes_total_duration_from_saved_timestamps(

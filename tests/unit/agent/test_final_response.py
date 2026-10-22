@@ -55,6 +55,50 @@ def test_parse_final_response_accepts_answer_and_visible_evidence() -> None:
 
 
 @pytest.mark.parametrize(
+    ("wire_text", "expected"),
+    [
+        ("第一行\n第二行", "第一行\n第二行"),
+        ("第一行\r\n第二行\t末尾", "第一行\r\n第二行\t末尾"),
+        ("前\x00后", "前\x00后"),
+        (r"第一行\n第二行", "第一行\n第二行"),
+        (r"第一行\\n第二行", r"第一行\n第二行"),
+    ],
+)
+def test_final_response_preserves_control_characters_and_escape_meanings(
+    wire_text: str, expected: str,
+) -> None:
+    item = fragment("frag_1234567890abcdef", "材料原文")
+    # Deliberately build model output without json.dumps escaping the characters.
+    raw = (
+        '{"answer":"' + wire_text + '","evidence":[{"claim_text":"'
+        + wire_text + '","type":"direct","fragment_ids":["'
+        + item.fragment_id + '"]}]}'
+    )
+
+    response = parse_final_response(raw, {item.fragment_id: item})
+
+    assert response.answer == expected
+    assert response.evidence[0].claim_text == expected
+    assert response.evidence[0].fragments == (item,)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"answer":"第一行\n第二行","evidence":[]',
+        '{"answer":"第一行\n第二行"其他文字","evidence":[]}',
+        r'{"answer":"错误\q转义","evidence":[]}',
+        " " * 356,
+    ],
+)
+def test_control_character_compatibility_does_not_repair_other_json_errors(
+    raw: str,
+) -> None:
+    with pytest.raises(FinalResponseError, match="not valid JSON"):
+        parse_final_response(raw, {})
+
+
+@pytest.mark.parametrize(
     ("payload", "message"),
     [
         ({"answer": "你好"}, "evidence"),

@@ -42,7 +42,8 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _decode(raw: str) -> dict[str, Any]:
     try:
-        value = json.loads(raw, object_pairs_hook=_unique_object)
+        # Some model responses contain literal newlines inside JSON strings.
+        value = json.loads(raw, strict=False, object_pairs_hook=_unique_object)
     except json.JSONDecodeError as error:
         raise FinalResponseError("final content is not valid JSON") from error
     if not isinstance(value, dict):
