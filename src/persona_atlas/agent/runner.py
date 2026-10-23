@@ -117,6 +117,7 @@ class AgentErrorCode(StrEnum):
     REACT_ITERATION_LIMIT = "react_iteration_limit"
     MATERIAL_ERROR = "material_error"
     CONTEXT_ERROR = "context_error"
+    CANCELLED = "cancelled"
     UNEXPECTED_ERROR = "unexpected_error"
 
 
@@ -499,7 +500,7 @@ class AgentRunner:
             raise self._fail(
                 "Agent run was cancelled",
                 stage="run_control",
-                code=AgentErrorCode.UNEXPECTED_ERROR,
+                code=AgentErrorCode.CANCELLED,
                 details={"error_type": "CancelledError"},
                 cancelled=True,
             )
@@ -667,7 +668,7 @@ class AgentRunner:
                 raise self._fail(
                     "Agent run was cancelled",
                     stage="model_request",
-                    code=AgentErrorCode.UNEXPECTED_ERROR,
+                    code=AgentErrorCode.CANCELLED,
                     details={"error_type": "CancelledError"},
                     cancelled=True,
                     duration_seconds=(
@@ -771,7 +772,7 @@ class AgentRunner:
                     raise self._fail(
                         "Agent run was cancelled",
                         stage="empty_evidence_checker",
-                        code=AgentErrorCode.UNEXPECTED_ERROR,
+                        code=AgentErrorCode.CANCELLED,
                         details={"error_type": "CancelledError"},
                         cancelled=True,
                         duration_seconds=self._clock() - started,

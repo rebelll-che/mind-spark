@@ -182,6 +182,7 @@ class AgentWorker(QObject):
                     error.summary_update,
                 )
         except Exception as error:
+            cancelled = self._cancelled.is_set()
             trace = (
                 TraceEvent(
                     0,
@@ -189,13 +190,16 @@ class AgentWorker(QObject):
                     int((monotonic() - started) * 1000),
                     {
                         "stage": stage,
-                        "code": AgentErrorCode.UNEXPECTED_ERROR.value,
-                        "message": "回答没有完整生成，可以重试。",
+                        "code": (
+                            AgentErrorCode.CANCELLED.value
+                            if cancelled else AgentErrorCode.UNEXPECTED_ERROR.value
+                        ),
+                        "message": "运行已取消。" if cancelled else "回答没有完整生成，可以重试。",
                         "details": {"error_type": type(error).__name__},
                     },
                 ),
             )
-            if self._cancelled.is_set():
+            if cancelled:
                 self.cancelled.emit(trace, None)
             else:
                 self.failed.emit(

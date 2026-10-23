@@ -145,19 +145,26 @@ def _append_summary_attempt(
 def _context_run_error(error: Exception) -> AgentRunError:
     trace: list[TraceEvent] = []
     if isinstance(error, SummaryCallError):
+        code = AgentErrorCode.CANCELLED if error.cancelled else AgentErrorCode.PROVIDER_ERROR
         if error.attempts:
             for attempt in error.attempts:
                 _append_summary_attempt(trace, attempt)
             if error.cancelled:
+                last_attempt = error.attempts[-1]
+                cancelled_request = (
+                    last_attempt.response is None and last_attempt.error_type is None
+                )
                 _append_event(
                     trace,
                     TraceKind.ERROR,
                     {
                         "stage": "context_compression",
-                        "code": AgentErrorCode.PROVIDER_ERROR.value,
+                        "code": code.value,
                         "message": "conversation summary cancelled",
                         "details": error.details,
                     },
+                    elapsed_ms=error.elapsed_ms if cancelled_request else 0,
+                    duration_seconds=error.elapsed_ms / 1000 if cancelled_request else None,
                 )
         elif error.response is not None:
             _append_summary_attempt(
@@ -186,7 +193,7 @@ def _context_run_error(error: Exception) -> AgentRunError:
                 TraceKind.ERROR,
                 {
                     "stage": "context_compression",
-                    "code": AgentErrorCode.PROVIDER_ERROR.value,
+                    "code": code.value,
                     "message": str(error),
                     "details": error.details,
                 },
@@ -196,7 +203,7 @@ def _context_run_error(error: Exception) -> AgentRunError:
         return AgentRunError(
             str(error),
             trace,
-            code=AgentErrorCode.PROVIDER_ERROR,
+            code=code,
             details=error.details,
             cancelled=error.cancelled,
         )

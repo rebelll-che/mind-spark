@@ -599,7 +599,8 @@ def test_checker_cancellation_is_not_misreported_as_provider_failure() -> None:
         ).run([{"role": "user", "content": "问题"}])
 
     assert caught.value.cancelled is True
-    assert caught.value.code == AgentErrorCode.UNEXPECTED_ERROR
+    assert caught.value.code == "cancelled"
+    assert caught.value.trace[-1].payload["code"] == "cancelled"
     assert caught.value.trace[-1].payload["stage"] == "empty_evidence_checker"
 
 
@@ -1044,6 +1045,8 @@ def test_cancelled_run_does_not_start_a_paid_request() -> None:
 
     assert client.calls == []
     assert caught.value.trace[-1].kind == "error"
+    assert caught.value.code == "cancelled"
+    assert caught.value.trace[-1].payload["code"] == "cancelled"
 
 
 def test_cancel_just_before_worker_starts_is_not_lost() -> None:
@@ -1244,6 +1247,12 @@ def test_cancel_actively_closes_a_blocked_stream_and_clears_output() -> None:
     assert len(caught) == 1
     assert isinstance(caught[0], AgentRunError)
     assert "cancelled" in str(caught[0])
+    assert caught[0].code == "cancelled"
+    assert caught[0].trace[-1].payload["code"] == "cancelled"
+    response = caught[0].trace[-2]
+    assert response.kind == "model_response"
+    assert response.payload["completed"] is False
+    assert response.payload["content"] == '{"answer":"临时内容'
     assert resets == [0]
 
 

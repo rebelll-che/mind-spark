@@ -16,7 +16,7 @@ from persona_atlas.agent.runner import (
     provider_retry_delay,
     provider_error_details,
 )
-from persona_atlas.llm.client import SummaryResult
+from persona_atlas.llm.client import ModelRequestCancelled, SummaryResult
 from persona_atlas.retrieval.search import (
     CorpusFragment,
     RetrievalError,
@@ -426,6 +426,25 @@ class ContextBuilder:
                 summary_result = self._summarizer.summarize(summary_request)
             except Exception as error:
                 elapsed_ms = int((self._clock() - summary_started) * 1000)
+                if (
+                    self._is_cancelled()
+                    or isinstance(error, ModelRequestCancelled)
+                ):
+                    # Keep the request; the terminal cancellation records its outcome.
+                    summary_attempts.append(
+                        SummaryAttempt(
+                            deepcopy(summary_request_payload), attempt, elapsed_ms,
+                        )
+                    )
+                    cancelled_details = {"error_type": "CancelledError"}
+                    raise SummaryCallError(
+                        summary_request_payload,
+                        "CancelledError",
+                        elapsed_ms,
+                        cancelled_details,
+                        attempts=summary_attempts,
+                        cancelled=True,
+                    ) from error
                 details = provider_error_details(error, self._redact_values)
                 summary_attempts.append(
                     SummaryAttempt(
@@ -436,19 +455,6 @@ class ContextBuilder:
                         details=details,
                     )
                 )
-                if (
-                    self._is_cancelled()
-                    or type(error).__name__ == "ModelRequestCancelled"
-                ):
-                    cancelled_details = {"error_type": "CancelledError"}
-                    raise SummaryCallError(
-                        summary_request_payload,
-                        "CancelledError",
-                        elapsed_ms,
-                        cancelled_details,
-                        attempts=summary_attempts,
-                        cancelled=True,
-                    ) from error
                 delay = provider_retry_delay(details, attempt)
                 if delay is None:
                     raise SummaryCallError(

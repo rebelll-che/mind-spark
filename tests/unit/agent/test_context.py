@@ -11,7 +11,8 @@ from persona_atlas.agent.context import (
     SummaryCallError,
 )
 from persona_atlas.agent.runner import SEARCH_TOOL
-from persona_atlas.llm.client import SummaryResult
+from persona_atlas.agent.turn import _context_run_error
+from persona_atlas.llm.client import ModelRequestCancelled, SummaryResult
 from persona_atlas.corpus.indexing import build_index
 from persona_atlas.retrieval.search import SearchResponse, SearchSession
 from persona_atlas.storage.conversations import StoredMessage
@@ -637,7 +638,16 @@ def test_summary_request_is_counted_before_it_is_sent() -> None:
     assert summarizer.calls == []
 
 
-def test_summary_failure_reports_actual_elapsed_time() -> None:
+@pytest.mark.parametrize(
+    "failure, expected_code",
+    [
+        (RuntimeError("network failed"), "provider_error"),
+        (ModelRequestCancelled("request closed"), "cancelled"),
+    ],
+)
+def test_summary_failure_keeps_elapsed_time_and_cancellation_classification(
+    failure: Exception, expected_code: str,
+) -> None:
     class FailingSummarizer:
         def count_stream_input(self, messages, tools):
             return 400 if len(messages) > 4 else 150
@@ -649,7 +659,7 @@ def test_summary_failure_reports_actual_elapsed_time() -> None:
             return {"messages": list(messages), "max_tokens": 20}
 
         def summarize(self, messages):
-            raise RuntimeError("network failed")
+            raise failure
 
     times = iter((10.0, 10.05))
     builder = ContextBuilder(
@@ -682,6 +692,11 @@ def test_summary_failure_reports_actual_elapsed_time() -> None:
         builder.build(history, {"role": "user", "content": "继续"})
 
     assert getattr(caught.value, "elapsed_ms") == 50
+    run_error = _context_run_error(caught.value)
+    assert run_error.code == expected_code
+    assert [event.kind for event in run_error.trace] == ["model_request", "error"]
+    assert run_error.trace[-1].payload["code"] == expected_code
+    assert run_error.trace[-1].duration_seconds == 0.05
 
 
 def test_summary_retries_the_same_request_and_keeps_each_attempt() -> None:

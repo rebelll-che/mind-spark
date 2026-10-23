@@ -117,6 +117,33 @@ def test_worker_initialization_failure_has_a_safe_trace_event(tmp_path: Path, qt
     assert "secret setup detail" not in str(trace[0].payload)
 
 
+def test_worker_cancel_during_initialization_is_not_a_program_failure(tmp_path: Path, qtbot) -> None:
+    def cancel_during_setup(*_args, **_kwargs):
+        worker.cancel()
+        raise RuntimeError("setup interrupted")
+
+    worker = AgentWorker(
+        resolve_app_paths(tmp_path),
+        ModelSettings(enabled=True),
+        "key",
+        (),
+        {"role": "user", "content": "问题"},
+        None,
+        turn_factory=cancel_during_setup,
+    )
+    cancellations = []
+    failures = []
+    worker.cancelled.connect(lambda trace, summary: cancellations.append(trace))
+    worker.failed.connect(lambda *args: failures.append(args))
+
+    worker.run()
+
+    assert failures == []
+    assert len(cancellations) == 1
+    assert cancellations[0][-1].payload["code"] == "cancelled"
+    assert cancellations[0][-1].payload["details"]["error_type"] == "RuntimeError"
+
+
 def test_model_failures_explain_whether_settings_can_help() -> None:
     authentication = {
         "source": "provider_exception",

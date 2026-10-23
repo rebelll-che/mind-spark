@@ -512,6 +512,7 @@ def test_cancelled_summary_retry_ends_trace_with_the_cancellation() -> None:
 
     error = caught.value
     assert error.cancelled is True
+    assert error.code == "cancelled"
     assert [event.kind for event in error.trace] == [
         TraceKind.MODEL_REQUEST,
         TraceKind.ERROR,
@@ -519,10 +520,11 @@ def test_cancelled_summary_retry_ends_trace_with_the_cancellation() -> None:
     ]
     assert error.trace[-1].payload == {
         "stage": "context_compression",
-        "code": "provider_error",
+        "code": "cancelled",
         "message": "conversation summary cancelled",
         "details": {"error_type": "CancelledError"},
     }
+    assert error.trace[1].payload["code"] == "provider_error"
 
 
 def test_invalid_summary_response_keeps_complete_response_before_error() -> None:
