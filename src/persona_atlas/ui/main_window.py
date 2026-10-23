@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from persona_atlas.paths import AppPaths, resolve_app_paths
+from persona_atlas.agent.context import ConversationSummary
 from persona_atlas.agent.runner import TraceEvent
 from persona_atlas.agent.turn import AgentTurnResult
 from persona_atlas.corpus.deployment import is_corpus_ready

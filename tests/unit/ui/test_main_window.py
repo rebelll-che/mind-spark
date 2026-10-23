@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from threading import Event
 
@@ -927,6 +928,87 @@ def test_retry_reuses_question_without_duplicate_history(tmp_path: Path, qtbot) 
     messages = store.load_messages(conversation.id)
     assert [message.kind for message in messages] == ["user", "assistant_final"]
     assert len(window.findChildren(UserMessage)) == 1
+
+
+def test_reopened_summary_is_used_when_sending_and_retrying(
+    tmp_path: Path, qtbot, monkeypatch,
+) -> None:
+    from persona_atlas.ui import worker as worker_module
+    from tests.unit.agent.test_runner import FakeClient, final_delta
+    from tests.unit.retrieval.test_search import build_small_index
+
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    build_small_index(paths.corpus)
+    store = ConversationStore(paths.user_db)
+    conversation = store.create_conversation()
+    for question, answer in [("早先的问题", "早先的回答"), ("近期的问题", "近期的回答")]:
+        started = store.start_run(conversation.id, question)
+        store.complete_run(
+            started.run_id,
+            [{"role": "assistant", "content": json.dumps({"answer": answer, "evidence": []})}],
+            FinalResponse(answer, ()),
+            ([TraceEvent(0, "context_compressed", 0, {"through_sequence": 1})]
+             if question == "近期的问题" else []),
+            summary_update=(ConversationSummary("用户先前讨论了劳动问题。", 1)
+                            if question == "近期的问题" else None),
+        )
+    old_messages = store.load_messages(conversation.id)
+    old_summary = store.load_summary(conversation.id)
+    original = MainWindow(paths, store, connection_manager=ReadyConnection())
+    qtbot.addWidget(original)
+    original.close()
+
+    class AuthenticationFailure(RuntimeError):
+        status_code = 401
+        body = {"error": {"message": "offline authentication failure"}}
+
+    client = FakeClient([
+        AuthenticationFailure("offline authentication failure"),
+        [final_delta("我们可以接着聊。", [])],
+    ])
+    monkeypatch.setattr(worker_module, "DeepSeekClient", lambda *_args: client)
+    reopened = ConversationStore(paths.user_db)
+    window = MainWindow(paths, reopened, connection_manager=ReadyConnection())
+    qtbot.addWidget(window)
+    window.reload_conversations(select_id=conversation.id)
+
+    window.send_message("继续刚才的话题")
+    qtbot.waitUntil(lambda: window._worker_thread is None, timeout=10000)
+    failed = reopened.list_runs(conversation.id)[-1]
+    assert failed.status == "failed"
+    assert failed.failure_code == "provider_error"
+    assert failed.failure_details["status_code"] == 401
+    assert failed.final_message_id is None
+    assert reopened.load_trace(failed.id)[-1].payload["code"] == "provider_error"
+
+    retry_button = next(button for button in window.findChildren(QPushButton)
+                        if button.text() == "重试")
+    retry_button.click()
+    qtbot.waitUntil(lambda: window._worker_thread is None, timeout=10000)
+    completed = reopened.list_runs(conversation.id)[-1]
+    assert completed.status == "completed"
+    assert completed.user_message_id == failed.user_message_id
+    assert all(run.status != "running" for run in reopened.list_runs(conversation.id))
+    assert reopened.load_trace(completed.id)
+    assert len(client.calls) == 2
+    for request, _tools in client.calls:
+        # Check the real context sent to the model, not just a fake worker's input.
+        assert {"role": "system", "content": "此前会话摘要：\n用户先前讨论了劳动问题。"} in request
+        assert not any(message.get("content") == "早先的问题" for message in request)
+        assert {"role": "user", "content": "近期的问题"} in request
+        assert request[-1] == {"role": "user", "content": "继续刚才的话题"}
+    messages = reopened.load_messages(conversation.id)
+    assert messages[:len(old_messages)] == old_messages
+    assert [message.kind for message in messages[len(old_messages):]] == ["user", "assistant_final"]
+    assert messages[-1].display_text == "我们可以接着聊。"
+    assert reopened.load_summary(conversation.id) == old_summary
+    window.close()
+    restored = ConversationStore(paths.user_db)
+    assert restored.load_messages(conversation.id) == messages
+    assert restored.load_summary(conversation.id) == old_summary
+    assert restored.get_run(completed.id).status == "completed"
+    restored.close()
 
 
 def test_unsaved_completed_answer_stays_visible_as_retryable_failure(
