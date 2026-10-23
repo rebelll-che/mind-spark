@@ -76,7 +76,7 @@ def test_stream_sends_minimal_approved_parameters_and_exposes_deltas() -> None:
     assert request["messages"] == messages
     assert request["tools"] == tools
     assert request["stream"] is True
-    assert request["response_format"] == {"type": "json_object"}
+    assert "response_format" not in request
     assert request["max_tokens"] == 8192
     assert request["reasoning_effort"] == "high"
     assert request["extra_body"] == {"thinking": {"type": "enabled"}}
@@ -208,7 +208,7 @@ def test_empty_evidence_checker_uses_small_json_request_without_tools_or_thinkin
         "我年轻时也经常熬夜写作。",
     )
     assert request["stream"] is False
-    assert request["response_format"] == {"type": "json_object"}
+    assert "response_format" not in request
     assert request["max_tokens"] == 512
     assert request["extra_body"] == {"thinking": {"type": "disabled"}}
     assert "tools" not in request

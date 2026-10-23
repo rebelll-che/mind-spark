@@ -79,7 +79,6 @@ class FakeClient:
             "tools": list(tools),
             "stream": True,
             "stream_options": {"include_usage": True},
-            "response_format": {"type": "json_object"},
             "max_tokens": 8192,
             "extra_body": {"thinking": {"type": "disabled"}},
         }
@@ -98,7 +97,6 @@ class FakeClient:
                 },
             ],
             "stream": False,
-            "response_format": {"type": "json_object"},
             "max_tokens": 512,
             "extra_body": {"thinking": {"type": "disabled"}},
         }
@@ -244,7 +242,6 @@ def test_ordinary_conversation_finishes_without_search() -> None:
             "tools": result.trace[0].payload["request"]["tools"],
             "stream": True,
             "stream_options": {"include_usage": True},
-            "response_format": {"type": "json_object"},
             "max_tokens": 8192,
             "extra_body": {"thinking": {"type": "disabled"}},
         },

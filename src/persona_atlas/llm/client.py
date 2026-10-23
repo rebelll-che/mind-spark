@@ -174,7 +174,6 @@ class DeepSeekClient:
             "tools": deepcopy(list(tools)),
             "stream": True,
             "stream_options": {"include_usage": True},
-            "response_format": {"type": "json_object"},
             "max_tokens": self.settings.max_output_tokens,
         }
         if self.settings.reasoning_effort == "none":
@@ -213,7 +212,9 @@ class DeepSeekClient:
 普通寒暄、产品用法、澄清问题，以及只回应用户当前所述情况的文字可以返回 pass。
 不要因为语气像人物就拒绝；只有需要人物材料才能成立的具体内容才拒绝。
 
-只返回 json：
+只返回一个合法 JSON 对象，顶层字段为 decision 和 feedback，两个字段值都是字符串。
+不要输出 Markdown 代码围栏、普通文字或 JSON 前后的说明，也不要把整个对象包成字符串。
+字符串内的换行写成 \\n，英文双引号和反斜杠按 JSON 规则转义。
 通过时：{"decision":"pass","feedback":""}
 不通过时：{"decision":"retry","feedback":"指出候选回答中哪句话为什么需要人物材料"}
 """
@@ -229,7 +230,6 @@ class DeepSeekClient:
                 {"role": "user", "content": user_content},
             ],
             "stream": False,
-            "response_format": {"type": "json_object"},
             "max_tokens": 512,
             "extra_body": {"thinking": {"type": "disabled"}},
         }

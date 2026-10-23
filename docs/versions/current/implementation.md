@@ -1,8 +1,8 @@
 # Persona Atlas v0.1.0 技术方案
 
-> 状态：In review
+> 状态：Approved
 >
-> 基于最近批准修订 `9fa2a90`；当前草案落实用户于 2026-10-23 选择的关闭 JSON Output、依靠格式提示与既有宽松解析的方案，记录见 `development-log.md`。产品行为和输出字段不变。
+> 用户 2026-10-23 的明确实施决定对应已独立复核的方案快照 `12bbb2f`：关闭 JSON Output，依靠格式提示与既有宽松解析，记录见 `development-log.md`。产品行为和输出字段不变。
 
 ## 1. 目标和最小工作方式
 
