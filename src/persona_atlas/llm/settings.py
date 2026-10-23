@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import hashlib
+import json
+import math
+import os
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 
@@ -42,6 +46,13 @@ class ModelSettings:
     reasoning_effort: str = "high"
     max_agent_iterations: int = 10
     enabled: bool = False
+    max_auto_retries: int = 5
+    connect_timeout_seconds: float = 15.0
+    read_timeout_seconds: float = 180.0
+    run_timeout_seconds: float = 600.0
+    max_output_tokens: int = 8192
+    checker_max_output_tokens: int = 512
+    summary_max_output_tokens: int = 4096
 
     def __post_init__(self) -> None:
         if self.provider != "deepseek":
@@ -56,15 +67,22 @@ class ModelSettings:
             or self.max_agent_iterations < 1
         ):
             raise SettingsError("max agent iterations must be a positive integer")
+        for name in ("max_auto_retries", "max_output_tokens", "checker_max_output_tokens", "summary_max_output_tokens"):
+            value = getattr(self, name)
+            minimum = 0 if name == "max_auto_retries" else 1
+            if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+                raise SettingsError(f"{name} must be an integer >= {minimum}")
+        for name in ("connect_timeout_seconds", "read_timeout_seconds", "run_timeout_seconds"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise SettingsError(f"{name} must be a finite positive number")
+        if not isinstance(self.enabled, bool):
+            raise SettingsError("enabled must be true or false")
         object.__setattr__(self, "base_url", _normalize_base_url(self.base_url))
 
     @property
     def context_window(self) -> int:
         return 1_048_576
-
-    @property
-    def max_output_tokens(self) -> int:
-        return 8192
 
     def connection_signature(self, key_revision: int) -> str:
         """Identify a tested connection without exposing its API key."""
@@ -77,4 +95,29 @@ class ModelSettings:
             str(key_revision),
         )
         return hashlib.sha256("\0".join(fields).encode("utf-8")).hexdigest()
+
+
+def read_settings(path: Path) -> ModelSettings:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict) or not set(asdict(ModelSettings())).issubset(value):
+            raise SettingsError("缺少必要配置字段")
+        return ModelSettings(**value)
+    except (ValueError, TypeError) as error:
+        raise SettingsError(f"配置文件 {path} 无效：{error}") from error
+
+
+def write_settings(path: Path, settings: ModelSettings) -> None:
+    """Replace one file atomically; never write the credential or DB state here."""
+    temporary = path.with_suffix(".json.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(asdict(settings), stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        read_settings(temporary)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 

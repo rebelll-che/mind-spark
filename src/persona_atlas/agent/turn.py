@@ -145,11 +145,11 @@ def _append_summary_attempt(
 def _context_run_error(error: Exception) -> AgentRunError:
     trace: list[TraceEvent] = []
     if isinstance(error, SummaryCallError):
-        code = AgentErrorCode.CANCELLED if error.cancelled else AgentErrorCode.PROVIDER_ERROR
+        code = error.control_code or (AgentErrorCode.CANCELLED if error.cancelled else AgentErrorCode.PROVIDER_ERROR)
         if error.attempts:
             for attempt in error.attempts:
                 _append_summary_attempt(trace, attempt)
-            if error.cancelled:
+            if error.cancelled or error.control_code is not None:
                 last_attempt = error.attempts[-1]
                 cancelled_request = (
                     last_attempt.response is None and last_attempt.error_type is None
@@ -160,7 +160,8 @@ def _context_run_error(error: Exception) -> AgentRunError:
                     {
                         "stage": "context_compression",
                         "code": code.value,
-                        "message": "conversation summary cancelled",
+                        "message": ("conversation summary cancelled" if error.cancelled
+                                    else "conversation summary stopped by run control"),
                         "details": error.details,
                     },
                     elapsed_ms=error.elapsed_ms if cancelled_request else 0,

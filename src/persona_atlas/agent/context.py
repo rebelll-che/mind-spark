@@ -11,6 +11,8 @@ from time import monotonic, sleep
 from typing import Any, Protocol
 
 from persona_atlas.agent.runner import (
+    AgentErrorCode,
+    AgentRunError,
     SEARCH_TOOL,
     SYSTEM_PROMPT,
     provider_retry_delay,
@@ -62,6 +64,7 @@ class SummaryCallError(RuntimeError):
         response: SummaryResult | None = None,
         attempts: Sequence[SummaryAttempt] = (),
         cancelled: bool = False,
+        control_code: AgentErrorCode | None = None,
     ) -> None:
         super().__init__(f"conversation summary failed ({error_type})")
         self.request = deepcopy(request)
@@ -71,6 +74,7 @@ class SummaryCallError(RuntimeError):
         self.response = response
         self.attempts = tuple(attempts)
         self.cancelled = cancelled
+        self.control_code = control_code
 
 
 class Summarizer(Protocol):
@@ -121,6 +125,8 @@ class ContextBuilder:
         *,
         context_window: int = 1_048_576,
         max_output_tokens: int = 8192,
+        summary_max_output_tokens: int = 4096,
+        max_auto_retries: int = 5,
         system_prompt: str = SYSTEM_PROMPT,
         tools: Sequence[dict[str, Any]] = (SEARCH_TOOL,),
         clock: Callable[[], float] = monotonic,
@@ -131,6 +137,7 @@ class ContextBuilder:
         redact_values: Sequence[str] = (),
         retry_waiter: Callable[[float], bool] | None = None,
         is_cancelled: Callable[[], bool] | None = None,
+        check_run_limits: Callable[[], None] | None = None,
     ) -> None:
         if context_window <= max_output_tokens:
             raise ValueError("context window must leave room for input")
@@ -138,6 +145,8 @@ class ContextBuilder:
         self._summarizer = summarizer
         self._context_window = context_window
         self._max_output_tokens = max_output_tokens
+        self._summary_max_output_tokens = summary_max_output_tokens
+        self._max_auto_retries = max_auto_retries
         self._system_prompt = system_prompt
         self._tools = tuple(tools)
         self._clock = clock
@@ -146,6 +155,7 @@ class ContextBuilder:
         self._redact_values = tuple(value for value in redact_values if value)
         self._retry_waiter = retry_waiter or self._default_retry_wait
         self._is_cancelled = is_cancelled or (lambda: False)
+        self._check_run_limits = check_run_limits or (lambda: None)
 
     @staticmethod
     def _default_retry_wait(seconds: float) -> bool:
@@ -359,7 +369,7 @@ class ContextBuilder:
 
         removed: list[StoredMessage] = []
         remaining = list(active_history)
-        summary_max_tokens = min(4096, self._max_output_tokens)
+        summary_max_tokens = self._summary_max_output_tokens
         for turn in candidates:
             removed.extend(turn)
             removed_ids = {message.id for message in removed}
@@ -420,7 +430,15 @@ class ContextBuilder:
             )
         summary_attempts: list[SummaryAttempt] = []
         summary_result: SummaryResult | None = None
-        for attempt in range(1, 4):
+        for attempt in range(1, self._max_auto_retries + 2):
+            try:
+                self._check_run_limits()
+            except AgentRunError as error:
+                raise SummaryCallError(
+                    summary_request_payload, error.details.get("error_type", "RunStopped"),
+                    0, error.details, attempts=summary_attempts,
+                    cancelled=error.cancelled, control_code=error.code,
+                ) from error
             summary_started = self._clock()
             try:
                 summary_result = self._summarizer.summarize(summary_request)
@@ -455,7 +473,7 @@ class ContextBuilder:
                         details=details,
                     )
                 )
-                delay = provider_retry_delay(details, attempt)
+                delay = provider_retry_delay(details, attempt, self._max_auto_retries)
                 if delay is None:
                     raise SummaryCallError(
                         summary_request_payload,

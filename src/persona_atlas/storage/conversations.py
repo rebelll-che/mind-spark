@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 import json
 from pathlib import Path
@@ -16,8 +16,9 @@ from persona_atlas.agent.runner import (
     TraceEvent,
     TraceKind,
     TraceRecord,
+    execution_limit_notice,
 )
-from persona_atlas.llm.settings import ModelSettings
+from persona_atlas.llm.settings import ModelSettings, SettingsError, read_settings, write_settings
 
 if TYPE_CHECKING:
     from persona_atlas.agent.context import ConversationSummary
@@ -148,12 +149,26 @@ class ConversationStore:
     """Own one SQLite connection; callers must keep it on the UI thread."""
 
     def __init__(self, database_path: Path) -> None:
+        self._database_path = database_path
+        self.settings_path = database_path.parent / "settings.json"
         self._connection = sqlite3.connect(database_path)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
 
     def close(self) -> None:
         self._connection.close()
+
+    def load_execution_limit_notice(self, run_id: str, *, completed: bool) -> str:
+        row = self._connection.execute(
+            """SELECT payload_json FROM trace_events WHERE run_id=? AND kind='error'
+               AND json_extract(payload_json, '$.code')='react_iteration_limit' LIMIT 1""",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            return ""
+        return execution_limit_notice(
+            (TraceEvent(0, TraceKind.ERROR, 0, json.loads(row[0])),), completed=completed,
+        )
 
     def create_conversation(self, title: str = "新对话") -> Conversation:
         timestamp = _now()
@@ -765,25 +780,34 @@ class ConversationStore:
         row = self._connection.execute(
             "SELECT value FROM settings WHERE key = 'model_connection'"
         ).fetchone()
-        if row is None:
-            return StoredModelConfiguration(ModelSettings(), 0, None)
-        value = json.loads(row["value"])
+        value = json.loads(row["value"]) if row is not None else {}
         if not isinstance(value, dict):
             raise ValueError("saved model settings are invalid")
-        settings = ModelSettings(
-            provider=value.get("provider", ""),
-            base_url=value.get("base_url", ""),
-            model=value.get("model", ""),
-            reasoning_effort=value.get("reasoning_effort", ""),
-            max_agent_iterations=value.get("max_agent_iterations", 10),
-            enabled=value.get("enabled", False),
-        )
         key_revision = value.get("key_revision", 0)
         tested_signature = value.get("tested_signature")
         if not isinstance(key_revision, int) or not isinstance(
             tested_signature, (str, type(None))
         ):
             raise ValueError("saved model settings are invalid")
+        legacy = "provider" in value
+        if self.settings_path.exists():
+            settings = read_settings(self.settings_path)
+        elif legacy or row is None:
+            settings = ModelSettings(**{
+                key: value[key] for key in asdict(ModelSettings()) if key in value
+            })
+            if legacy:
+                backup_dir = self._database_path.parent / "backups"
+                backup_dir.mkdir(exist_ok=True)
+                backup_path = backup_dir / f"user-settings-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.db"
+                with sqlite3.connect(backup_path) as backup:
+                    self._connection.backup(backup)
+            write_settings(self.settings_path, settings)
+            settings = read_settings(self.settings_path)
+        else:
+            raise SettingsError(f"配置文件 {self.settings_path} 不存在，请恢复该文件。")
+        if legacy:
+            self._write_connection_state(key_revision, tested_signature)
         return StoredModelConfiguration(
             settings,
             key_revision,
@@ -796,16 +820,19 @@ class ConversationStore:
         key_revision: int,
         tested_signature: str | None,
     ) -> None:
-        value = {
-            "provider": settings.provider,
-            "base_url": settings.base_url,
-            "model": settings.model,
-            "reasoning_effort": settings.reasoning_effort,
-            "max_agent_iterations": settings.max_agent_iterations,
-            "enabled": settings.enabled,
-            "key_revision": key_revision,
-            "tested_signature": tested_signature,
-        }
+        previous = read_settings(self.settings_path)
+        changed = previous != settings
+        if changed:
+            write_settings(self.settings_path, settings)
+        try:
+            self._write_connection_state(key_revision, tested_signature)
+        except Exception:
+            if changed:
+                write_settings(self.settings_path, previous)
+            raise
+
+    def _write_connection_state(self, key_revision: int, tested_signature: str | None) -> None:
+        value = {"key_revision": key_revision, "tested_signature": tested_signature}
         with self._connection:
             self._connection.execute(
                 """

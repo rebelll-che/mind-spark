@@ -723,6 +723,7 @@ def test_turn_compresses_again_when_tool_results_cross_the_threshold() -> None:
             client,
             context_window=1000,
             max_output_tokens=100,
+            summary_max_output_tokens=100,
             system_prompt="规则",
         ),
         AgentRunner(

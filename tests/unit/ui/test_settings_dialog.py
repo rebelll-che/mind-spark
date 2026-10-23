@@ -1,4 +1,5 @@
 from pathlib import Path
+from dataclasses import replace
 from threading import Event
 
 from PySide6.QtWidgets import QCheckBox, QFrame, QLabel
@@ -56,6 +57,17 @@ def test_settings_dialog_saves_only_approved_connection_fields(tmp_path: Path, q
     assert dialog.api_key_edit.text() == ""
     assert "重新测试" not in dialog.feedback_label.text()
     assert not hasattr(dialog, "temperature_edit")
+    dialog.close()
+
+
+def test_settings_dialog_preserves_file_only_runtime_options(tmp_path, qtbot):
+    dialog, store, manager = make_dialog(tmp_path, qtbot)
+    customized = replace(store.load_model_settings().settings, max_auto_retries=2,
+                         max_output_tokens=1234, run_timeout_seconds=321)
+    manager.save_settings(customized)
+    dialog.reasoning_combo.setCurrentText("low")
+    assert dialog._save()
+    assert store.load_model_settings().settings == replace(customized, reasoning_effort="low")
     dialog.close()
 
 

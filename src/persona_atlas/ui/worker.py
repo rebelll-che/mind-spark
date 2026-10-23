@@ -46,6 +46,8 @@ def _default_turn(
         on_status=on_status,
         is_cancelled=is_cancelled,
         max_iterations=settings.max_agent_iterations,
+        max_auto_retries=settings.max_auto_retries,
+        max_run_seconds=settings.run_timeout_seconds,
         context_window=settings.context_window,
         max_output_tokens=settings.max_output_tokens,
         redact_values=(api_key,),
@@ -58,6 +60,9 @@ def _default_turn(
         redact_values=(api_key,),
         retry_waiter=runner.wait_for_retry,
         is_cancelled=is_cancelled,
+        max_auto_retries=settings.max_auto_retries,
+        summary_max_output_tokens=settings.summary_max_output_tokens,
+        check_run_limits=runner.ensure_running,
     )
     return AgentTurn(context, runner), runner
 
@@ -81,12 +86,14 @@ def _safe_failure(
     if code == AgentErrorCode.CONTEXT_ERROR:
         return "当前对话内容过长，请缩短问题后重试。"
     if code == AgentErrorCode.INVALID_MODEL_RESPONSE:
+        if details.get("reason") == "checker_rejected":
+            return "收尾回答仍未通过内容检查，自动重试机会已用完，可以手动重试。"
         return "模型返回的内容格式不完整，可以重试。"
     if code == AgentErrorCode.REACT_ITERATION_LIMIT:
         limit = details.get("max_iterations")
         if isinstance(limit, int):
-            return f"已达到最大迭代次数（{limit} 次），本次回答未能完成。"
-        return "已达到最大迭代次数，本次回答未能完成。"
+            return f"已达到执行迭代上限（{limit} 轮），本次回答未能完成。"
+        return "已达到执行迭代上限，本次回答未能完成。"
     if code == AgentErrorCode.PROVIDER_ERROR:
         status = details.get("status_code")
         suffix = f"（HTTP {status}）" if isinstance(status, int) else ""

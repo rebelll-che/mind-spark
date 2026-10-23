@@ -18,6 +18,10 @@ class FinalResponseError(ValueError):
     """Raised when a final model response is unsafe to save or display."""
 
 
+class ResponseFormatError(FinalResponseError):
+    """JSON syntax or required field shape can be retried without changing facts."""
+
+
 @dataclass(frozen=True, slots=True)
 class EvidenceClaim:
     claim_text: str
@@ -35,7 +39,7 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise FinalResponseError(f"final JSON contains duplicate field: {key}")
+            raise ResponseFormatError(f"final JSON contains duplicate field: {key}")
         result[key] = value
     return result
 
@@ -45,11 +49,11 @@ def _decode(raw: str) -> dict[str, Any]:
         # Some model responses contain literal newlines inside JSON strings.
         value = json.loads(raw, strict=False, object_pairs_hook=_unique_object)
     except json.JSONDecodeError as error:
-        raise FinalResponseError("final content is not valid JSON") from error
+        raise ResponseFormatError("final content is not valid JSON") from error
     if not isinstance(value, dict):
-        raise FinalResponseError("final JSON must be an object")
+        raise ResponseFormatError("final JSON must be an object")
     if not {"answer", "evidence"}.issubset(value):
-        raise FinalResponseError(
+        raise ResponseFormatError(
             "final JSON must contain answer and evidence"
         )
     return value
@@ -62,24 +66,24 @@ def _parse_claim(
     forbidden_identifiers: set[str],
 ) -> EvidenceClaim:
     if not isinstance(value, dict):
-        raise FinalResponseError("each evidence item must be an object")
+        raise ResponseFormatError("each evidence item must be an object")
     if not {"claim_text", "type", "fragment_ids"}.issubset(value):
-        raise FinalResponseError("evidence item fields are invalid")
+        raise ResponseFormatError("evidence item fields are invalid")
 
     claim_text = value["claim_text"]
     kind = value["type"]
     fragment_ids = value["fragment_ids"]
     if not isinstance(claim_text, str) or not claim_text.strip():
-        raise FinalResponseError("claim_text must be non-empty text")
+        raise ResponseFormatError("claim_text must be non-empty text")
     _check_display_identifiers(claim_text, "claim_text", forbidden_identifiers)
     if not isinstance(kind, str) or kind not in _EVIDENCE_KINDS:
-        raise FinalResponseError("evidence type is invalid")
+        raise ResponseFormatError("evidence type is invalid")
     if (
         not isinstance(fragment_ids, list)
         or not fragment_ids
         or any(not isinstance(identifier, str) for identifier in fragment_ids)
     ):
-        raise FinalResponseError("fragment_ids must be a non-empty text array")
+        raise ResponseFormatError("fragment_ids must be a non-empty text array")
     fragment_ids = list(dict.fromkeys(fragment_ids))
 
     fragments: list[CorpusFragment] = []
@@ -115,10 +119,10 @@ def parse_final_response(
     answer = value["answer"]
     evidence = value["evidence"]
     if not isinstance(answer, str) or not answer.strip():
-        raise FinalResponseError("answer must be non-empty text")
+        raise ResponseFormatError("answer must be non-empty text")
     _check_display_identifiers(answer, "answer", forbidden_identifiers or set())
     if not isinstance(evidence, list):
-        raise FinalResponseError("evidence must be an array")
+        raise ResponseFormatError("evidence must be an array")
     claims = tuple(
         _parse_claim(
             item,

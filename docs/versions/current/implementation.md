@@ -1,8 +1,8 @@
 # Persona Atlas v0.1.0 技术方案
 
-> 状态：Draft
+> 状态：Approved
 >
-> 基于最近批准修订 `12bbb2f` 及已交付的 `aa664e6`，整理执行上限收尾、自动重试和配置文件方案；尚未实现，待独立复核和人工批准。历史验证仍见 `acceptance.md`，变化原因见 `development-log.md`。
+> 用户于 2026-10-23 批准独立复核后的方案 `bb4d864`，现开始实施执行上限收尾、自动重试和配置文件迁移。历史验证仍见 `acceptance.md`，变化原因及实现进度见 `development-log.md`。
 
 ## 1. 目标和最小工作方式
 

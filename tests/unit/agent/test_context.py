@@ -185,7 +185,7 @@ def test_default_system_prompt_states_evidence_output_boundaries(
     assert "当前人物是卡尔·马克思" not in prompt
     assert "先写完 answer，再从 answer 中逐字复制 claim_text" in prompt
     assert "在开始输出最终 JSON 前，先决定本次 evidence 是否为空" in prompt
-    assert "evidence 为空时，answer 只能回应当前对话" in prompt
+    assert "明确不归属于马克思的一般分析" in prompt
     assert "可以使用只描述当前对话的第一人称" in prompt
     assert "不能声称自己经历过真实历史事件" in prompt
 
@@ -366,6 +366,7 @@ def test_context_compresses_oldest_complete_turn_only_after_threshold(
         summarizer,
         context_window=500,
         max_output_tokens=50,
+        summary_max_output_tokens=50,
         system_prompt="固定规则",
         tools=(),
     )
@@ -397,6 +398,7 @@ def test_summary_content_is_not_rejected_by_brittle_identifier_matching() -> Non
         summarizer,
         context_window=800,
         max_output_tokens=20,
+        summary_max_output_tokens=20,
         system_prompt="规则",
         corpus_digest_reader=lambda _path: "digest",
         fragment_loader=lambda _path, _ids: {},
@@ -453,6 +455,7 @@ def test_invalid_summary_response_is_rejected_before_history_position_advances(
         summarizer,
         context_window=500,
         max_output_tokens=50,
+        summary_max_output_tokens=50,
         system_prompt="固定规则",
         tools=(),
     )
@@ -489,6 +492,7 @@ def test_context_fails_without_dropping_history_when_it_cannot_fit() -> None:
         FakeSummarizer(),
         context_window=120,
         max_output_tokens=20,
+        summary_max_output_tokens=20,
         system_prompt="规则",
         corpus_digest_reader=lambda _path: "digest",
         fragment_loader=lambda _path, _ids: {},
@@ -554,6 +558,7 @@ def test_context_budget_includes_the_tool_definition() -> None:
         summarizer,
         context_window=1000,
         max_output_tokens=20,
+        summary_max_output_tokens=20,
         system_prompt="规则",
         corpus_digest_reader=lambda _path: "digest",
         fragment_loader=lambda _path, _ids: {},
@@ -583,6 +588,7 @@ def test_context_summarizes_old_failed_request_as_unresolved_and_keeps_recent_tu
         summarizer,
         context_window=550,
         max_output_tokens=50,
+        summary_max_output_tokens=50,
         system_prompt="规则",
         tools=(),
         corpus_digest_reader=lambda _path: "digest",
@@ -626,6 +632,7 @@ def test_summary_request_is_counted_before_it_is_sent() -> None:
         summarizer,
         context_window=1000,
         max_output_tokens=50,
+        summary_max_output_tokens=50,
         system_prompt="规则",
         tools=(),
         corpus_digest_reader=lambda _path: "digest",
@@ -667,6 +674,7 @@ def test_summary_failure_keeps_elapsed_time_and_cancellation_classification(
         FailingSummarizer(),
         context_window=500,
         max_output_tokens=20,
+        summary_max_output_tokens=20,
         system_prompt="规则",
         tools=(),
         clock=lambda: next(times),
@@ -699,18 +707,19 @@ def test_summary_failure_keeps_elapsed_time_and_cancellation_classification(
     assert run_error.trace[-1].duration_seconds == 0.05
 
 
-def test_summary_retries_the_same_request_and_keeps_each_attempt() -> None:
+@pytest.mark.parametrize("failures", [1, 5])
+def test_summary_retries_the_same_request_and_keeps_each_attempt(failures) -> None:
     class RetryableError(RuntimeError):
         status_code = 503
 
     class RetryingSummarizer(FakeSummarizer):
         def __init__(self) -> None:
             super().__init__("压缩完成")
-            self.fail_once = True
+            self.failures = failures
 
         def summarize(self, messages):
-            if self.fail_once:
-                self.fail_once = False
+            if self.failures:
+                self.failures -= 1
                 self.calls.append((None, messages))
                 raise RetryableError("temporary outage")
             return super().summarize(messages)
@@ -728,6 +737,7 @@ def test_summary_retries_the_same_request_and_keeps_each_attempt() -> None:
         summarizer,
         context_window=500,
         max_output_tokens=50,
+        summary_max_output_tokens=50,
         system_prompt="规则",
         tools=(),
         retry_waiter=lambda seconds: waits.append(seconds) or False,
@@ -737,10 +747,42 @@ def test_summary_retries_the_same_request_and_keeps_each_attempt() -> None:
 
     plan = builder.build(history, {"role": "user", "content": "当前问题"})
 
-    assert waits == [0.5]
-    assert len(plan.summary_attempts) == 2
+    assert waits == [0.5, 1, 2, 4, 8][:failures]
+    assert len(plan.summary_attempts) == failures + 1
     assert plan.summary_attempts[0].error_type == "RetryableError"
-    assert plan.summary_attempts[1].response is not None
+    assert plan.summary_attempts[-1].response is not None
+
+
+def test_summary_retry_stops_at_original_run_deadline():
+    from persona_atlas.agent.runner import AgentErrorCode, AgentRunError
+    class TemporaryFailure(RuntimeError):
+        status_code = 503
+    class UnavailableSummarizer(FakeSummarizer):
+        def summarize(self, messages):
+            self.calls.append((None, messages))
+            raise TemporaryFailure("temporary")
+    summarizer = UnavailableSummarizer()
+    checks = []
+    def limits():
+        checks.append(True)
+        if len(checks) > 1:
+            raise AgentRunError("timeout", code=AgentErrorCode.UNEXPECTED_ERROR,
+                                details={"error_type": "TimeoutError"})
+    builder = ContextBuilder(Path("unused.db"), summarizer, context_window=500,
+                             max_output_tokens=50, summary_max_output_tokens=50,
+                             system_prompt="规则", tools=(), retry_waiter=lambda _: False,
+                             check_run_limits=limits)
+    history = [stored(0, "user", {"role": "user", "content": "较早的问题" * 40}),
+               stored(1, "assistant_final", {"role": "assistant", "content": "答"}),
+               stored(2, "user", {"role": "user", "content": "最近问题"}),
+               stored(3, "assistant_final", {"role": "assistant", "content": "最近答"})]
+    with pytest.raises(SummaryCallError) as caught:
+        builder.build(history, {"role": "user", "content": "当前问题"})
+    assert len(summarizer.calls) == 1
+    error = _context_run_error(caught.value)
+    assert error.code == AgentErrorCode.UNEXPECTED_ERROR
+    assert error.trace[-1].payload["details"]["error_type"] == "TimeoutError"
+    assert any(e.payload.get("details", {}).get("status_code") == 503 for e in error.trace)
 
 
 def test_context_error_after_summary_keeps_the_completed_attempt() -> None:
@@ -770,6 +812,7 @@ def test_context_error_after_summary_keeps_the_completed_attempt() -> None:
         summarizer,
         context_window=1000,
         max_output_tokens=50,
+        summary_max_output_tokens=50,
         system_prompt="规则",
         tools=(),
         corpus_digest_reader=lambda _path: "digest",

@@ -39,6 +39,8 @@ from persona_atlas.agent.runner import TraceEvent
 from persona_atlas.agent.turn import AgentTurnResult
 from persona_atlas.corpus.deployment import is_corpus_ready
 from persona_atlas.llm.configuration import ModelConnectionManager
+from persona_atlas.llm.settings import SettingsError
+from persona_atlas.agent.runner import execution_limit_notice
 from persona_atlas.llm.credentials import ApiKeyStore
 from persona_atlas.storage.conversations import Conversation, ConversationStore
 from persona_atlas.ui.evidence import format_dates, format_location, format_people
@@ -434,6 +436,12 @@ class MainWindow(QMainWindow):
                     UserMessage(user_message.display_text, self.message_container)
                 )
             ephemeral = self._ephemeral_failures.get(run.id)
+            limit_notice = (
+                execution_limit_notice(ephemeral.trace, completed=False)
+                if ephemeral is not None else self.store.load_execution_limit_notice(
+                    run.id, completed=run.status == "completed",
+                )
+            )
             if ephemeral is not None:
                 open_settings = (
                     self.open_settings
@@ -446,7 +454,7 @@ class MainWindow(QMainWindow):
                 self.message_layout.addWidget(
                     RunStateMessage(
                         ephemeral.title,
-                        ephemeral.detail,
+                        "\n".join(filter(None, (limit_notice, ephemeral.detail))),
                         on_retry=(
                             lambda _checked=False, value=run.id: self.retry_ephemeral_run(
                                 value
@@ -481,6 +489,7 @@ class MainWindow(QMainWindow):
                                 else None
                             ),
                             duration_seconds=run.duration_seconds,
+                            notice=limit_notice,
                             reasoning=self.store.load_reasoning(run.id),
                             parent=self.message_container,
                         )
@@ -493,6 +502,7 @@ class MainWindow(QMainWindow):
                     else (run.error or "回答没有完成，可以重试。")
                 )
                 retry_text = user_message.display_text if user_message else ""
+                detail = "\n".join(filter(None, (limit_notice, detail)))
                 open_settings = (
                     self.open_settings
                     if failure_needs_settings(
@@ -554,6 +564,9 @@ class MainWindow(QMainWindow):
     def _ready_api_key(self) -> str | None:
         try:
             ready = self.connection_manager.is_ready()
+        except SettingsError as error:
+            self._show_settings_prompt(str(error))
+            return None
         except Exception:
             self._show_settings_prompt("无法读取模型连接设置。")
             return None
@@ -853,14 +866,18 @@ class MainWindow(QMainWindow):
         dialog.show()
         return dialog
 
-    def open_settings(self) -> SettingsDialog:
+    def open_settings(self) -> SettingsDialog | None:
         for existing in self._dialogs:
             if isinstance(existing, SettingsDialog):
                 existing.show()
                 existing.raise_()
                 existing.activateWindow()
                 return existing
-        dialog = SettingsDialog(self.store, self.connection_manager, self)
+        try:
+            dialog = SettingsDialog(self.store, self.connection_manager, self)
+        except (SettingsError, OSError) as error:
+            self._show_settings_prompt(str(error))
+            return None
         self._dialogs.append(dialog)
         dialog.finished.connect(lambda _value, item=dialog: self._forget_dialog(item))
         dialog.show()

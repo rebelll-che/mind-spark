@@ -1,4 +1,7 @@
 from pathlib import Path
+from dataclasses import asdict, replace
+import json
+import sqlite3
 
 import pytest
 
@@ -7,6 +10,7 @@ from persona_atlas.agent.final_response import EvidenceClaim, FinalResponse
 from persona_atlas.agent.runner import AgentRunner, LegacyTraceEvent, TraceEvent, TraceKind
 from persona_atlas.paths import resolve_app_paths
 from persona_atlas.llm.settings import ModelSettings
+from persona_atlas.llm.settings import SettingsError
 from persona_atlas.llm.client import ModelDelta
 from persona_atlas.retrieval.search import CorpusFragment
 from persona_atlas.storage.conversations import ConversationStore
@@ -41,6 +45,83 @@ def create_store(tmp_path: Path) -> ConversationStore:
     paths = resolve_app_paths(tmp_path)
     initialize_user_database(paths)
     return ConversationStore(paths.user_db)
+
+
+def test_model_settings_migrate_to_file_without_losing_history(tmp_path):
+    store = create_store(tmp_path)
+    conversation = store.create_conversation("保留历史")
+    legacy = {"provider": "deepseek", "base_url": "https://api.deepseek.com/v1",
+              "model": "deepseek-flash", "reasoning_effort": "low",
+              "max_agent_iterations": 17, "enabled": True,
+              "key_revision": 4, "tested_signature": None}
+    store._connection.execute("INSERT INTO settings VALUES ('model_connection', ?)",
+                              (json.dumps(legacy),))
+    store._connection.commit()
+    loaded = store.load_model_settings()
+    paths = resolve_app_paths(tmp_path)
+    saved = json.loads((paths.root / "settings.json").read_text(encoding="utf-8"))
+    assert saved["max_agent_iterations"] == 17
+    assert saved["max_auto_retries"] == 5
+    assert "key_revision" not in saved
+    assert loaded.key_revision == 4
+    remaining = json.loads(store._connection.execute(
+        "SELECT value FROM settings WHERE key='model_connection'").fetchone()[0])
+    assert set(remaining) == {"key_revision", "tested_signature"}
+    assert list(paths.backups.glob("user-settings-*.db"))
+    assert store.get_conversation(conversation.id).title == "保留历史"
+    saved["max_auto_retries"] = 0
+    (paths.root / "settings.json").write_text(json.dumps(saved), encoding="utf-8")
+    assert store.load_model_settings().settings.max_auto_retries == 0
+    store.close()
+
+
+def test_invalid_settings_file_does_not_fallback_or_break_history(tmp_path):
+    store = create_store(tmp_path)
+    conversation = store.create_conversation("可阅读")
+    path = resolve_app_paths(tmp_path).root / "settings.json"
+    path.write_text("not json", encoding="utf-8")
+    with pytest.raises(SettingsError, match="settings.json"):
+        store.load_model_settings()
+    assert store.get_conversation(conversation.id).title == "可阅读"
+    assert path.read_text(encoding="utf-8") == "not json"
+    store.close()
+
+
+def test_migration_resumes_after_file_written_but_db_cleanup_failed(tmp_path, monkeypatch):
+    store = create_store(tmp_path)
+    legacy = {**asdict(ModelSettings(max_agent_iterations=16)), "key_revision": 2}
+    store._connection.execute("INSERT INTO settings VALUES ('model_connection', ?)", (json.dumps(legacy),))
+    store._connection.commit()
+    original = store._write_connection_state
+    def fail(*args):
+        raise sqlite3.OperationalError("test failure")
+    monkeypatch.setattr(store, "_write_connection_state", fail)
+    with pytest.raises(sqlite3.OperationalError):
+        store.load_model_settings()
+    assert store.settings_path.exists()
+    monkeypatch.setattr(store, "_write_connection_state", original)
+    assert store.load_model_settings().settings.max_agent_iterations == 16
+    remaining = json.loads(store._connection.execute("SELECT value FROM settings WHERE key='model_connection'").fetchone()[0])
+    assert remaining == {"key_revision": 2, "tested_signature": None}
+    store.close()
+
+
+def test_failed_file_migration_keeps_legacy_configuration(tmp_path, monkeypatch):
+    store = create_store(tmp_path)
+    legacy = {**asdict(ModelSettings(max_agent_iterations=19)), "key_revision": 3}
+    store._connection.execute("INSERT INTO settings VALUES ('model_connection', ?)",
+                              (json.dumps(legacy),))
+    store._connection.commit()
+    from persona_atlas.llm import settings as settings_module
+    def deny_replace(*args):
+        raise PermissionError("locked")
+    monkeypatch.setattr(settings_module.os, "replace", deny_replace)
+    with pytest.raises(OSError):
+        store.load_model_settings()
+    saved = json.loads(store._connection.execute(
+        "SELECT value FROM settings WHERE key='model_connection'").fetchone()[0])
+    assert saved == legacy
+    store.close()
 
 
 def test_successful_run_preserves_api_messages_evidence_and_trace(

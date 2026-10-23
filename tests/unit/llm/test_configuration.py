@@ -1,4 +1,5 @@
 from pathlib import Path
+from dataclasses import replace
 
 import pytest
 
@@ -93,4 +94,18 @@ def test_finished_test_cannot_restore_settings_changed_while_it_was_running(
 
     assert store.load_model_settings().settings == changed
     assert connection.is_ready()
+    store.close()
+
+
+def test_config_save_failure_restores_key_and_previous_file(tmp_path, monkeypatch):
+    connection, store = manager(tmp_path)
+    original = ModelSettings(enabled=True)
+    connection.save_key(original, "old-key")
+    def fail(*args):
+        raise RuntimeError("database unavailable")
+    monkeypatch.setattr(store, "_write_connection_state", fail)
+    with pytest.raises(RuntimeError):
+        connection.save_key(replace(original, max_auto_retries=2), "new-key")
+    assert connection.load_api_key() == "old-key"
+    assert store.load_model_settings().settings == original
     store.close()

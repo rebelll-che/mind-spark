@@ -8,6 +8,28 @@ from persona_atlas.paths import resolve_app_paths
 from persona_atlas.ui.worker import AgentWorker, _safe_failure, failure_needs_settings
 
 
+def test_runtime_file_settings_reach_runner_context_and_client(tmp_path):
+    from persona_atlas.ui.worker import _default_turn
+    settings = ModelSettings(max_agent_iterations=3, max_auto_retries=2, run_timeout_seconds=99,
+                             max_output_tokens=1000, summary_max_output_tokens=300,
+                             checker_max_output_tokens=200, connect_timeout_seconds=7,
+                             read_timeout_seconds=31)
+    turn, runner = _default_turn(resolve_app_paths(tmp_path), settings, "fake-key",
+                                on_reasoning_delta=lambda _: None, on_reasoning_reset=lambda _: None,
+                                on_status=lambda _: None, is_cancelled=lambda: False)
+    assert runner._max_iterations == 3 and runner._max_auto_retries == 2
+    assert runner._max_run_seconds == 99 and runner._max_output_tokens == 1000
+    context = turn._context_builder
+    assert context._summary_max_output_tokens == 300 and context._max_output_tokens == 1000
+    assert context._max_auto_retries == 2
+    client = runner._client
+    assert client._client.timeout.connect == 7 and client._client.timeout.read == 31
+    assert client.build_stream_request([], [])["max_tokens"] == 1000
+    assert client.build_summary_request([])["max_tokens"] == 300
+    assert client.build_checker_request("问", "答")["max_tokens"] == 200
+    client._client.close()
+
+
 class SuccessfulTurn:
     def execute(self, history, current_user_message, summary):
         return AgentTurnResult(

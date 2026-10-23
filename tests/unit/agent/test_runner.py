@@ -119,6 +119,136 @@ class FakeSearch:
         return self.responses.pop(0)
 
 
+def test_last_iteration_executes_tools_then_wraps_up_without_tools():
+    client = FakeClient([
+        tool_response("last-tool"),
+        [final_delta("现有材料不足，无法据此判断。", [])],
+    ])
+    search = FakeSearch([SearchResponse("异化劳动", (), "digest")])
+    result = AgentRunner(client, search, max_iterations=1).run([
+        {"role": "user", "content": "请判断"},
+    ])
+    assert search.queries == ["异化劳动"]
+    assert client.calls[1][1] == []
+    assert any(m.get("tool_call_id") == "last-tool" for m in client.calls[1][0])
+    assert any(e.payload.get("code") == "react_iteration_limit" for e in result.trace)
+    assert [m["role"] for m in result.messages] == ["user", "assistant", "tool", "assistant"]
+    request = [e for e in result.trace if e.kind == TraceKind.MODEL_REQUEST][-2]
+    assert request.payload["phase"] == "wrapup"
+
+
+def test_main_format_and_network_errors_share_five_retry_budget():
+    client = FakeClient([
+        RetryableStatusError(503),
+        [ModelDelta(None, None, content="not json", finish_reason="stop")],
+        [ModelDelta(None, None, content='{"answer": "ok"}', finish_reason="stop")],
+        [ModelDelta(None, None, content='{"answer": "", "evidence": []}', finish_reason="stop")],
+        RetryableStatusError(503),
+        [final_delta("你好。", [])],
+    ])
+    statuses = []
+    result = AgentRunner(client, FakeSearch([]), max_auto_retries=5,
+                         retry_waiter=lambda _: False, on_status=statuses.append).run([
+        {"role": "user", "content": "你好"},
+    ])
+    requests = [e.payload for e in result.trace
+                if e.kind == TraceKind.MODEL_REQUEST and e.payload["purpose"] == "agent"]
+    assert [r["attempt"] for r in requests] == [1, 2, 3, 4, 5, 6]
+    assert {r["request_number"] for r in requests} == {1}
+    assert any("5/5" in s for s in statuses)
+
+
+def test_wrapup_network_format_checker_and_rewrite_share_budget():
+    client = FakeClient([
+        tool_response(), RetryableStatusError(503),
+        [ModelDelta(None, None, content="not json", finish_reason="stop")],
+        [final_delta("未经支持的候选", [])],
+        [final_delta("这里只能提供一般分析。", [])],
+    ], [RetryableStatusError(503), checker_response("retry", "不能虚构人物观点"),
+        checker_response("pass")])
+    result = AgentRunner(client, FakeSearch([SearchResponse("异化劳动", (), "digest")]),
+                         max_iterations=1, max_auto_retries=4,
+                         retry_waiter=lambda _: False).run([
+        {"role": "user", "content": "请解释"},
+    ])
+    assert result.response.answer == "这里只能提供一般分析。"
+    assert len(client.calls) == 5  # one normal iteration plus four closing requests
+    assert len(client.checker_calls) == 3
+    assert all(not tools for _, tools in client.calls[1:])
+    assert any(m.get("content") == "未经支持的候选" for m in client.calls[-1][0])
+    assert not any(m.get("content") == "未经支持的候选" for m in result.messages)
+
+
+def test_wrapup_rejection_does_not_restart_budget():
+    client = FakeClient([tool_response(), [final_delta("候选一", [])],
+                         [final_delta("候选二", [])]],
+                        [checker_response("retry", "需调整"), checker_response("retry", "仍需调整")])
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(client, FakeSearch([SearchResponse("异化劳动", (), "digest")]),
+                    max_iterations=1, max_auto_retries=1).run([
+            {"role": "user", "content": "问题"},
+        ])
+    assert len(client.calls) == 3
+    assert len(client.checker_calls) == 2
+    assert caught.value.details["reason"] == "checker_rejected"
+    assert any(e.payload.get("code") == "react_iteration_limit" for e in caught.value.trace)
+
+
+@pytest.mark.parametrize("content", [" ", '{"decision": []}', '{"decision": "retry"}',
+                                    '{"decision":"retry","decision":"pass"}'])
+def test_checker_format_retry_reuses_candidate_not_generation(content):
+    client = FakeClient([[final_delta("你好。", [])]],
+                        [raw_checker_response(content), checker_response("pass")])
+    AgentRunner(client, FakeSearch([]), max_auto_retries=1).run([
+        {"role": "user", "content": "你好"},
+    ])
+    assert len(client.calls) == 1
+    assert client.checker_calls == [("你好", "你好。"), ("你好", "你好。")]
+
+
+def test_zero_retry_budget_stops_on_first_format_error():
+    client = FakeClient([[ModelDelta(None, None, content=" ", finish_reason="stop")]])
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(client, FakeSearch([]), max_auto_retries=0).run([
+            {"role": "user", "content": "你好"},
+        ])
+    assert caught.value.details["reason"] == "response_format"
+    assert len(client.calls) == 1
+
+
+def test_default_retry_budget_exhausts_after_six_attempts():
+    client = FakeClient([[ModelDelta(None, None, content=" ", finish_reason="stop")] for _ in range(6)])
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(client, FakeSearch([])).run([{"role": "user", "content": "你好"}])
+    assert len(client.calls) == 6
+    assert caught.value.code == AgentErrorCode.INVALID_MODEL_RESPONSE
+
+
+def test_complete_bad_format_reasoning_is_preserved_during_retry():
+    visible, resets = [], []
+    client = FakeClient([
+        [ModelDelta(None, None, content="not json", reasoning_content="第一次思考", finish_reason="stop")],
+        [ModelDelta(None, None, reasoning_content="第二次思考"), final_delta("你好。", [])],
+    ])
+    result = AgentRunner(client, FakeSearch([]), on_reasoning_delta=visible.append,
+                         on_reasoning_reset=resets.append).run([{"role": "user", "content": "你好"}])
+    assert "".join(visible) == "第一次思考\n\n第二次思考"
+    assert resets == []
+    events = [e for e in result.trace if e.kind == TraceKind.MODEL_RESPONSE and e.payload["purpose"] == "agent"]
+    assert all(e.payload["completed"] for e in events)
+
+
+def test_multiple_tools_on_last_iteration_all_return_to_wrapup():
+    calls = tuple(ToolCallDelta(i, f"call-{i}", "function", "search_corpus", json.dumps({"query": f"查询{i}"}))
+                  for i in range(2))
+    client = FakeClient([[ModelDelta(None, None, tool_calls=calls, finish_reason="tool_calls")],
+                         [final_delta("材料不足。", [])]])
+    search = FakeSearch([SearchResponse(f"查询{i}", ()) for i in range(2)])
+    AgentRunner(client, search, max_iterations=1).run([{"role": "user", "content": "问题"}])
+    assert search.queries == ["查询0", "查询1"]
+    assert [m["tool_call_id"] for m in client.calls[-1][0] if m["role"] == "tool"] == ["call-0", "call-1"]
+
+
 class ManualClock:
     def __init__(self) -> None:
         self.value = 0.0
@@ -233,6 +363,7 @@ def test_ordinary_conversation_finishes_without_search() -> None:
     ]
     assert result.trace[0].payload == {
         "purpose": "agent",
+        "phase": "normal",
         "request_number": 1,
         "attempt": 1,
         "input_tokens": result.trace[0].payload["input_tokens"],
@@ -494,6 +625,7 @@ def test_invalid_checker_response_fails_without_saving_candidate(response) -> No
             ),
             FakeSearch([]),
             on_reasoning_reset=resets.append,
+            max_auto_retries=0,
         ).run([{"role": "user", "content": "问题"}])
 
     assert caught.value.code == AgentErrorCode.INVALID_MODEL_RESPONSE
@@ -636,20 +768,19 @@ def test_checker_response_is_traced_before_total_time_limit_error() -> None:
     assert caught.value.trace[-1].duration_seconds is None
 
 
-def test_checker_retry_on_last_iteration_hits_existing_iteration_limit() -> None:
+def test_checker_retry_on_last_iteration_enters_wrapup() -> None:
     client = FakeClient(
-        [[final_delta("我年轻时也这样。", [])]],
-        [checker_response("retry", "人物经历需要材料。")],
+        [[final_delta("我年轻时也这样。", [])], [final_delta("愿意听你说。", [])]],
+        [checker_response("retry", "人物经历需要材料。"), checker_response("pass")],
     )
 
-    with pytest.raises(AgentRunError) as caught:
-        AgentRunner(client, FakeSearch([]), max_iterations=1).run(
-            [{"role": "user", "content": "我很累"}]
-        )
-
-    assert caught.value.code == AgentErrorCode.REACT_ITERATION_LIMIT
-    assert len(client.calls) == 1
-    assert len(client.checker_calls) == 1
+    result = AgentRunner(client, FakeSearch([]), max_iterations=1).run(
+        [{"role": "user", "content": "我很累"}]
+    )
+    assert result.response.answer == "愿意听你说。"
+    assert len(client.calls) == 2
+    assert client.calls[-1][1] == []
+    assert len(client.checker_calls) == 2
 
 
 def test_trace_event_rejects_unknown_new_kind() -> None:
@@ -929,7 +1060,7 @@ def test_invalid_second_tool_call_prevents_every_tool_from_running() -> None:
     assert search.queries == []
 
 
-def test_iteration_limit_rejects_tool_calls_on_last_iteration() -> None:
+def test_iteration_limit_rejects_unexpected_wrapup_tools_without_executing_them() -> None:
     material = fragment()
     responses = [tool_response(f"call-{index}", f"查询{index}") for index in range(3)]
     search_responses = [
@@ -939,17 +1070,19 @@ def test_iteration_limit_rejects_tool_calls_on_last_iteration() -> None:
         )
         for index in range(2)
     ]
+    responses.append(tool_response("forbidden", "不能搜索"))
     client = FakeClient(responses)
     search = FakeSearch(search_responses)
 
-    with pytest.raises(AgentRunError, match="3") as caught:
+    search.responses.append(SearchResponse("查询2", (material,)))
+    with pytest.raises(AgentRunError, match="closing") as caught:
         AgentRunner(client, search, max_iterations=3).run(
             [{"role": "user", "content": "问题"}]
         )
 
-    assert caught.value.code == AgentErrorCode.REACT_ITERATION_LIMIT
-    assert len(client.calls) == 3
-    assert search.queries == ["查询0", "查询1"]
+    assert caught.value.code == AgentErrorCode.INVALID_MODEL_RESPONSE
+    assert len(client.calls) == 4
+    assert search.queries == ["查询0", "查询1", "查询2"]
 
 
 def test_final_answer_on_last_iteration_succeeds() -> None:
@@ -1022,6 +1155,7 @@ def test_invalid_finish_reason_never_becomes_a_final_answer(delta: ModelDelta) -
         AgentRunner(
             FakeClient([[delta]]),
             FakeSearch([]),
+            max_auto_retries=0,
             on_reasoning_reset=resets.append,
         ).run(
             [{"role": "user", "content": "问题"}]
@@ -1149,6 +1283,7 @@ def test_invalid_final_json_never_displays_candidate_answer() -> None:
             FakeSearch([]),
             on_reasoning_delta=visible.append,
             on_reasoning_reset=resets.append,
+            max_auto_retries=0,
         ).run([{"role": "user", "content": "问题"}])
 
     assert visible == []

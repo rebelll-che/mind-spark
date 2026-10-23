@@ -47,3 +47,14 @@ def test_connection_signature_changes_with_connection_or_key_revision() -> None:
     assert original.connection_signature(1) != original.connection_signature(2)
     assert original.connection_signature(1) != changed_path.connection_signature(1)
     assert original.connection_signature(1) == changed_iterations.connection_signature(1)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("max_auto_retries", -1), ("max_auto_retries", True),
+    ("max_output_tokens", 0), ("checker_max_output_tokens", 1.5),
+    ("summary_max_output_tokens", False), ("read_timeout_seconds", 0),
+    ("connect_timeout_seconds", float("inf")), ("run_timeout_seconds", float("nan")),
+])
+def test_runtime_settings_require_valid_numbers(field, value):
+    with pytest.raises(SettingsError):
+        ModelSettings(**{field: value})

@@ -35,6 +35,36 @@ def make_window(tmp_path: Path, qtbot) -> MainWindow:
     return window
 
 
+def test_wrapup_notice_restores_from_trace_on_completed_and_failed_runs(tmp_path, qtbot):
+    window = make_window(tmp_path, qtbot)
+    conversation = window.create_conversation()
+    event = TraceEvent(0, "error", 0, {"code": "react_iteration_limit",
+                       "details": {"max_iterations": 3}})
+    started = window.store.start_run(conversation.id, "问题")
+    window.store.fail_run(started.run_id, "failed", "最后一次请求失败", (event,))
+    window.reload_conversations(select_id=conversation.id)
+    labels = [label.text() for label in window.findChildren(QLabel)]
+    assert any("执行迭代上限（3 轮）" in label for label in labels)
+    new_run = window.store.retry_run(started.run_id)
+    window.store.complete_run(new_run.run_id, [{"role": "assistant", "content": "{}"}],
+                              FinalResponse("材料不足，以下是一般分析。", ()), (event,))
+    window.reload_conversations(select_id=conversation.id)
+    labels = [label.text() for label in window.findChildren(QLabel)]
+    assert any("以下为基于已有信息的收尾回答" in label for label in labels)
+    window.store.close()
+
+
+def test_bad_settings_file_still_allows_history_reading(tmp_path, qtbot):
+    window = make_window(tmp_path, qtbot)
+    conversation = window.create_conversation()
+    (window.paths.root / "settings.json").write_text("bad json", encoding="utf-8")
+    assert window._ready_api_key() is None
+    assert "settings.json" in window.run_status.text()
+    window.reload_conversations(select_id=conversation.id)
+    window.open_settings()
+    assert "settings.json" in window.run_status.text()
+
+
 def test_main_window_matches_approved_desktop_structure(tmp_path: Path, qtbot) -> None:
     window = make_window(tmp_path, qtbot)
 

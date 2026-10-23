@@ -157,7 +157,7 @@ class DeepSeekClient:
         return OpenAI(
             api_key=self._api_key,
             base_url=self.settings.base_url,
-            timeout=httpx.Timeout(180.0, connect=15.0),
+            timeout=httpx.Timeout(self.settings.read_timeout_seconds, connect=self.settings.connect_timeout_seconds),
             max_retries=0,
         )
 
@@ -171,11 +171,12 @@ class DeepSeekClient:
         request: dict[str, Any] = {
             "model": self.settings.model,
             "messages": deepcopy(list(messages)),
-            "tools": deepcopy(list(tools)),
             "stream": True,
             "stream_options": {"include_usage": True},
             "max_tokens": self.settings.max_output_tokens,
         }
+        if tools:
+            request["tools"] = deepcopy(list(tools))
         if self.settings.reasoning_effort == "none":
             request["extra_body"] = {"thinking": {"type": "disabled"}}
         else:
@@ -192,7 +193,7 @@ class DeepSeekClient:
         return {
             "model": self.settings.model,
             "messages": deepcopy(list(messages)),
-            "max_tokens": 4096,
+            "max_tokens": self.settings.summary_max_output_tokens,
             "stream": False,
             "extra_body": {"thinking": {"type": "disabled"}},
         }
@@ -210,6 +211,8 @@ class DeepSeekClient:
 候选回答出现或暗示以下内容时返回 retry：人物的真实经历、行为、身体或心理状态、
 人物关系、作品内容、人物观点、引文，或使用人物思想框架作出的分析。
 普通寒暄、产品用法、澄清问题，以及只回应用户当前所述情况的文字可以返回 pass。
+说明材料不足、提供明确不归属于马克思的一般分析也可以 pass；不能仅因一般分析
+没有人物依据就拒绝。免责声明不能掩盖实际虚构的人物事实、观点、经历或引文。
 不要因为语气像人物就拒绝；只有需要人物材料才能成立的具体内容才拒绝。
 
 只返回一个合法 JSON 对象，顶层字段为 decision 和 feedback，两个字段值都是字符串。
@@ -230,7 +233,7 @@ class DeepSeekClient:
                 {"role": "user", "content": user_content},
             ],
             "stream": False,
-            "max_tokens": 512,
+            "max_tokens": self.settings.checker_max_output_tokens,
             "extra_body": {"thinking": {"type": "disabled"}},
         }
 

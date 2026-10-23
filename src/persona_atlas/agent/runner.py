@@ -17,6 +17,7 @@ from typing import Any, Protocol
 from persona_atlas.agent.final_response import (
     FinalResponse,
     FinalResponseError,
+    ResponseFormatError,
     parse_final_response,
 )
 from persona_atlas.llm.client import ModelDelta, TokenUsage, ToolCallDelta
@@ -34,8 +35,9 @@ SYSTEM_PROMPT = """你是 Persona Atlas 中基于内部材料构建的卡尔·�
 凡是陈述或解释人物事实、观点、作品、经历、引文，或用其思想框架分析问题，都必须
 使用当前上下文中 search_corpus 返回的内部材料。材料够就回答，不够就调用
 search_corpus；一次响应可以按需要调用多次，
-程序会依次执行。没有找到材料时可以换搜索词继续查；仍不足时要如实说明，不能把
-模型自身知识伪装成材料。
+程序会依次执行。没有找到材料时可以换搜索词继续查；相似搜索反复没有新帮助时，
+主动停止，不必耗尽执行迭代上限。说明现有材料不能回答什么，也可以提供明确不代表
+马克思立场的一般分析，但不能把模型自身知识伪装成材料或虚构人物经历和观点。
 
 用自然的现代中文回答，按用户当前要求调整深度，不预先给用户划分知识水平。
 通俗解释先用日常语言讲清意思；必要的陌生术语首次出现时简短解释，不必要的就省去。
@@ -63,9 +65,10 @@ type 只能是 direct、synthesis 或 inference。形成最终回答时，
 如果材料支持前提 A，正文明确从 A 推演到 B，可以只展示 A 的依据，不必为 B 重复建卡；
 必须说清推演关系，不能把 B 说成人物原话。无需逐句建卡，也无需凑齐三种 type。
 
-在开始输出最终 JSON 前，先决定本次 evidence 是否为空。evidence 为空时，answer 只能
-回应当前对话；可以使用只描述当前对话的第一人称，但不能声称自己经历过真实历史事件，
-也不得包含人物事实、经历、观点、作品内容、引文或思想框架分析。如果需要这些内容，
+在开始输出最终 JSON 前，先决定本次 evidence 是否为空。evidence 为空时，可以回应
+当前对话、说明材料不足，或提供明确不归属于马克思的一般分析。可以使用只描述当前
+对话的第一人称，但不能声称自己经历过真实历史事件，也不得包含未经材料支持的人物
+事实、经历、观点、作品内容、引文或归属于人物的思想框架分析。如果需要这些内容，
 就先使用当前已有材料或调用 search_corpus。answer 不得出现 fragment_id、运行编号或
 其他内部控制信息。
 """
@@ -170,6 +173,15 @@ class LegacyTraceEvent:
 TraceRecord = TraceEvent | LegacyTraceEvent
 
 
+def execution_limit_notice(trace: Sequence[TraceRecord], *, completed: bool) -> str:
+    for event in trace:
+        if event.kind == TraceKind.ERROR and event.payload.get("code") == AgentErrorCode.REACT_ITERATION_LIMIT.value:
+            limit = event.payload.get("details", {}).get("max_iterations")
+            prefix = f"已达到执行迭代上限（{limit} 轮）"
+            return prefix + ("，以下为基于已有信息的收尾回答。" if completed else "。")
+    return ""
+
+
 class AgentRunError(RuntimeError):
     """Raised when a model response violates the approved Agent boundary."""
 
@@ -261,6 +273,18 @@ class _CheckerDecision:
     feedback: str
 
 
+@dataclass(slots=True)
+class _RetryBudget:
+    limit: int
+    used: int = 0
+
+    def consume(self) -> bool:
+        if self.used >= self.limit:
+            return False
+        self.used += 1
+        return True
+
+
 _SENSITIVE_FIELD_NAMES = {
     "api_key",
     "apikey",
@@ -350,6 +374,7 @@ def _parse_retry_after(value: Any) -> float | None:
 def provider_retry_delay(
     details: Mapping[str, Any],
     attempt: int,
+    max_retries: int = 5,
 ) -> float | None:
     """Return the approved retry delay, or None when this request must stop."""
 
@@ -372,14 +397,14 @@ def provider_retry_delay(
             "RemoteProtocolError",
         }
     )
-    if not retryable or attempt >= 3:
+    if not retryable or attempt > max_retries:
         return None
     retry_after = details.get("retry_after_seconds")
     if isinstance(retry_after, (int, float)):
         if retry_after > 30:
             return None
         return float(retry_after)
-    return (0.5, 1.0)[attempt - 1]
+    return 0.5 * 2 ** min(max(attempt - 1, 0), 4)
 
 
 class AgentRunner:
@@ -397,6 +422,7 @@ class AgentRunner:
         clock: Callable[[], float] = monotonic,
         max_run_seconds: float = 600.0,
         max_iterations: int = 10,
+        max_auto_retries: int = 5,
         context_window: int = 1_048_576,
         max_output_tokens: int = 8192,
         retry_waiter: Callable[[float], bool] | None = None,
@@ -408,6 +434,8 @@ class AgentRunner:
             or max_iterations < 1
         ):
             raise ValueError("max_iterations must be a positive integer")
+        if isinstance(max_auto_retries, bool) or not isinstance(max_auto_retries, int) or max_auto_retries < 0:
+            raise ValueError("max_auto_retries must be a non-negative integer")
         self._client = client
         self._search = search
         self._on_reasoning_delta = on_reasoning_delta or (lambda _value: None)
@@ -418,6 +446,7 @@ class AgentRunner:
         self._clock = clock
         self._max_run_seconds = max_run_seconds
         self._max_iterations = max_iterations
+        self._max_auto_retries = max_auto_retries
         self._context_window = context_window
         self._max_output_tokens = max_output_tokens
         self._retry_waiter = retry_waiter or self._cancelled_wait
@@ -497,11 +526,18 @@ class AgentRunner:
     def _provider_details(self, error: Exception) -> dict[str, Any]:
         return provider_error_details(error, self._redact_values)
 
-    @staticmethod
-    def _retry_delay(error: AgentRunError, attempt: int) -> float | None:
-        if error.code != AgentErrorCode.PROVIDER_ERROR:
-            return None
-        return provider_retry_delay(error.details, attempt)
+    def _retry_failure(self, error: AgentRunError, budget: _RetryBudget) -> bool:
+        delay = None
+        if error.code == AgentErrorCode.PROVIDER_ERROR:
+            delay = provider_retry_delay(error.details, budget.used + 1, budget.limit)
+        elif (error.code == AgentErrorCode.INVALID_MODEL_RESPONSE
+              and error.details.get("reason") == "response_format"):
+            delay = 0.0
+        if delay is None or not budget.consume():
+            return False
+        self._on_status(f"正在重试（{budget.used}/{budget.limit}）")
+        self._wait_before_retry(delay)
+        return True
 
     def wait_for_retry(self, seconds: float) -> bool:
         """Wait for a retry and report whether cancellation interrupted it."""
@@ -509,16 +545,22 @@ class AgentRunner:
         return self._retry_waiter(seconds)
 
     def _wait_before_retry(self, seconds: float) -> None:
-        self._on_status("连接暂时失败，正在重试")
-        if self._retry_waiter(seconds):
+        if seconds and self._retry_waiter(seconds):
             self._cancelled.set()
         self._check_limits()
 
     def _check_limits(self) -> None:
+        try:
+            self.ensure_running()
+        except AgentRunError as error:
+            raise self._fail(str(error), stage="run_control", code=error.code,
+                             details=error.details, cancelled=error.cancelled) from error
+
+    def ensure_running(self) -> None:
+        """Check the same run deadline during context preparation, without writing Trace."""
         if self._cancelled.is_set() or self._is_cancelled():
-            raise self._fail(
+            raise AgentRunError(
                 "Agent run was cancelled",
-                stage="run_control",
                 code=AgentErrorCode.CANCELLED,
                 details={"error_type": "CancelledError"},
                 cancelled=True,
@@ -527,9 +569,8 @@ class AgentRunner:
             self.begin_run()
         assert self._started is not None
         if self._clock() - self._started >= self._max_run_seconds:
-            raise self._fail(
+            raise AgentRunError(
                 "Agent run exceeded the total time limit",
-                stage="run_control",
                 code=AgentErrorCode.UNEXPECTED_ERROR,
                 details={"error_type": "TimeoutError"},
             )
@@ -741,8 +782,15 @@ class AgentRunner:
     def _parse_checker_decision(content: Any) -> _CheckerDecision:
         if not isinstance(content, str) or not content.strip():
             raise ValueError("checker response content is empty")
+        def unique_fields(pairs):
+            value = {}
+            for key, item in pairs:
+                if key in value:
+                    raise ValueError("checker response contains duplicate fields")
+                value[key] = item
+            return value
         try:
-            value = json.loads(content)
+            value = json.loads(content, object_pairs_hook=unique_fields)
         except json.JSONDecodeError as error:
             raise ValueError("checker response is not valid JSON") from error
         if not isinstance(value, dict):
@@ -761,6 +809,7 @@ class AgentRunner:
         self,
         original_user_content: str,
         candidate_answer: str,
+        budget: _RetryBudget | None = None,
     ) -> _CheckerDecision:
         self._check_limits()
         self._on_status("正在检查回答")
@@ -768,8 +817,11 @@ class AgentRunner:
             original_user_content,
             candidate_answer,
         )
-        response = None
-        for attempt in range(1, 4):
+        budget = budget if budget is not None else _RetryBudget(self._max_auto_retries)
+        attempt = 0
+        while True:
+            self._check_limits()
+            attempt += 1
             self._record(
                 TraceKind.MODEL_REQUEST,
                 {
@@ -803,62 +855,56 @@ class AgentRunner:
                     details=self._provider_details(error),
                     duration_seconds=self._clock() - started,
                 )
-                delay = self._retry_delay(failure, attempt)
-                if delay is None:
+                if not self._retry_failure(failure, budget):
                     raise failure from error
-                self._wait_before_retry(delay)
                 continue
-            break
-        assert response is not None
-
-        self._record(
-            TraceKind.MODEL_RESPONSE,
-            {
-                "purpose": "empty_evidence_checker",
-                "response_id": response.response_id,
-                "model": response.model,
-                "content": response.content,
-                "reasoning_content": response.reasoning_content,
-                "tool_calls": list(response.tool_calls),
-                "finish_reason": response.finish_reason,
-                "usage": asdict(response.usage) if response.usage else None,
-                "completed": True,
-                "error_type": None,
-            },
-            duration_seconds=response.elapsed_ms / 1000,
-        )
-        self._check_limits()
-
-        if response.finish_reason != "stop":
-            raise self._fail(
-                "checker response did not finish normally",
-                stage="empty_evidence_checker",
-                code=AgentErrorCode.PROVIDER_ERROR,
-                details={
-                    "source": "model_response",
+            self._record(
+                TraceKind.MODEL_RESPONSE,
+                {
+                    "purpose": "empty_evidence_checker",
+                    "response_id": response.response_id,
+                    "model": response.model,
+                    "content": response.content,
+                    "reasoning_content": response.reasoning_content,
+                    "tool_calls": list(response.tool_calls),
                     "finish_reason": response.finish_reason,
+                    "usage": asdict(response.usage) if response.usage else None,
+                    "completed": True,
+                    "error_type": None,
                 },
+                duration_seconds=response.elapsed_ms / 1000,
             )
-
-        try:
+            self._check_limits()
+            if response.finish_reason != "stop":
+                raise self._fail(
+                    "checker response did not finish normally",
+                    stage="empty_evidence_checker",
+                    code=AgentErrorCode.PROVIDER_ERROR,
+                    details={"source": "model_response", "finish_reason": response.finish_reason},
+                )
             if response.tool_calls:
-                raise ValueError("checker must not call tools")
-            return self._parse_checker_decision(response.content)
-        except ValueError as error:
-            raise self._fail(
-                str(error),
-                stage="empty_evidence_checker",
-                code=AgentErrorCode.INVALID_MODEL_RESPONSE,
-                details={"error_type": type(error).__name__},
-            ) from error
+                raise self._fail(
+                    "checker must not call tools", stage="empty_evidence_checker",
+                    code=AgentErrorCode.INVALID_MODEL_RESPONSE,
+                )
+            try:
+                return self._parse_checker_decision(response.content)
+            except ValueError as error:
+                failure = self._fail(
+                    str(error), stage="empty_evidence_checker",
+                    code=AgentErrorCode.INVALID_MODEL_RESPONSE,
+                    details={"error_type": type(error).__name__, "reason": "response_format"},
+                )
+                if not self._retry_failure(failure, budget):
+                    raise failure from error
 
     @staticmethod
     def _checker_feedback(feedback: str) -> str:
         return (
             "程序边界检查反馈：上一版回答不能作为最终回答。\n"
             f"具体问题：{feedback}\n"
-            "请重新处理原始问题；需要人物材料就调用 search_corpus，"
-            "不需要人物材料就改写回答。"
+            "请重新处理原始问题；允许搜索时可补查人物材料，否则说明材料不足。"
+            "也可以改为不归属于人物的一般分析，不能虚构人物内容。"
         )
 
     def _run(
@@ -905,12 +951,31 @@ class AgentRunner:
                         internal_identifiers.add(call_id)
         tools = [deepcopy(SEARCH_TOOL)]
 
-        for request_number in range(1, self._max_iterations + 1):
+        request_number = 1
+        wrapup_budget = None
+        while True:
             self._check_limits()
+            wrapup = request_number > self._max_iterations
+            if wrapup and wrapup_budget is None:
+                wrapup_budget = _RetryBudget(self._max_auto_retries)
+                self._record(TraceKind.ERROR, {
+                    "stage": "run_control", "code": AgentErrorCode.REACT_ITERATION_LIMIT.value,
+                    "message": "已达到执行迭代上限，开始根据已有信息收尾。",
+                    "details": {"max_iterations": self._max_iterations},
+                })
+                working_messages.append(_RunMessage({
+                    "role": "user",
+                    "content": (
+                        "程序执行提示：已达到执行迭代上限。现在不能再调用工具，请根据已有信息"
+                        "直接形成最终 JSON 回答；材料不能回答的部分应说明限制，也可以给出明确"
+                        "不代表马克思立场的一般分析，不能虚构人物事实、经历或观点。"
+                    ),
+                }, {}, keep_for_next_turn=False))
+                self._on_status("已达到执行迭代上限，正在整理回答")
             request_messages = [
                 deepcopy(item.api_message) for item in working_messages
             ]
-            request_tools = deepcopy(tools)
+            request_tools = [] if wrapup else deepcopy(tools)
             counter = getattr(self._client, "count_stream_input", None)
             if callable(counter):
                 try:
@@ -964,7 +1029,7 @@ class AgentRunner:
                     request_messages = [
                         deepcopy(message) for message in prepared.messages
                     ]
-                    input_tokens = prepared.input_tokens
+                    input_tokens = counter(request_messages, request_tools)
                     available = dict(prepared.visible_fragments)
                     available.update(current_run_fragments)
                     for event in prepared.trace:
@@ -996,12 +1061,18 @@ class AgentRunner:
                     "tools": request_tools,
                 }
 
-            for attempt in range(1, 4):
+            budget = wrapup_budget if wrapup else _RetryBudget(self._max_auto_retries)
+            assert budget is not None
+            attempt = 0
+            while True:
+                self._check_limits()
+                attempt += 1
                 reasoning_checkpoint = self._reasoning_length
                 self._record(
                     TraceKind.MODEL_REQUEST,
                     {
                         "purpose": "agent",
+                        "phase": "wrapup" if wrapup else "normal",
                         "request_number": request_number,
                         "attempt": attempt,
                         "input_tokens": input_tokens,
@@ -1014,13 +1085,40 @@ class AgentRunner:
                         request_tools,
                     )
                 except AgentRunError as error:
-                    delay = self._retry_delay(error, attempt)
-                    if delay is None:
+                    if not self._retry_failure(error, budget):
                         raise
                     self._reasoning_length = reasoning_checkpoint
                     self._on_reasoning_reset(reasoning_checkpoint)
-                    self._wait_before_retry(delay)
                     continue
+                if response.tool_calls:
+                    if wrapup:
+                        raise self._fail(
+                            "closing response must not call tools", stage="tool_call_validation",
+                            code=AgentErrorCode.INVALID_MODEL_RESPONSE,
+                        )
+                    break
+                if response.finish_reason != "stop":
+                    raise self._fail(
+                        "final response has an invalid finish reason",
+                        stage="final_response_validation", code=AgentErrorCode.PROVIDER_ERROR,
+                        details={"source": "model_response", "finish_reason": response.finish_reason},
+                    )
+                try:
+                    final_response = parse_final_response(
+                        response.content or "", available,
+                        forbidden_identifiers=internal_identifiers,
+                    )
+                except FinalResponseError as error:
+                    failure = self._fail(
+                        str(error), stage="final_response_validation",
+                        code=AgentErrorCode.INVALID_MODEL_RESPONSE,
+                        details={"error_type": type(error).__name__,
+                                 "reason": "response_format" if isinstance(error, ResponseFormatError)
+                                 else "evidence_boundary"},
+                    )
+                    if self._retry_failure(failure, budget):
+                        continue
+                    raise failure from error
                 break
             if response.tool_calls:
                 if response.finish_reason not in {"tool_calls", "stop"}:
@@ -1049,13 +1147,6 @@ class AgentRunner:
                         code=AgentErrorCode.INVALID_MODEL_RESPONSE,
                         details={"error_type": type(error).__name__},
                     ) from error
-                if request_number == self._max_iterations:
-                    raise self._fail(
-                        f"已达到最大迭代次数（{self._max_iterations} 次），本次回答未能完成。",
-                        stage="run_control",
-                        code=AgentErrorCode.REACT_ITERATION_LIMIT,
-                        details={"max_iterations": self._max_iterations},
-                    )
                 self._on_status("正在查找材料")
                 assistant_message: dict[str, Any] = {
                     "role": "assistant",
@@ -1068,6 +1159,7 @@ class AgentRunner:
                     assistant_message["reasoning_content"] = response.reasoning_content
                 working_messages.append(_RunMessage(assistant_message, {}))
                 for call, query in queries:
+                    self._check_limits()
                     tool_started = self._clock()
                     try:
                         search_result = self._search.search(query)
@@ -1130,50 +1222,22 @@ class AgentRunner:
                             ),
                         }, {"corpus_digest": search_result.corpus_digest})
                     )
+                request_number += 1
                 continue
-
-            if response.finish_reason != "stop":
-                raise self._fail(
-                    "final response has an invalid finish reason",
-                    stage="final_response_validation",
-                    code=AgentErrorCode.PROVIDER_ERROR,
-                    details={
-                        "source": "model_response",
-                        "finish_reason": response.finish_reason,
-                    },
-                )
-            if not response.content:
-                raise self._fail(
-                    "final response content is empty",
-                    stage="final_response_validation",
-                    code=AgentErrorCode.INVALID_MODEL_RESPONSE,
-                )
-            try:
-                final_response = parse_final_response(
-                    response.content,
-                    available,
-                    forbidden_identifiers=internal_identifiers,
-                )
-            except FinalResponseError as error:
-                raise self._fail(
-                    str(error),
-                    stage="final_response_validation",
-                    code=AgentErrorCode.INVALID_MODEL_RESPONSE,
-                    details={"error_type": type(error).__name__},
-                ) from error
 
             if not final_response.evidence:
                 decision = self._check_empty_evidence(
                     original_user_content,
                     final_response.answer,
+                    budget=wrapup_budget if wrapup else None,
                 )
                 if decision.decision == "retry":
-                    if request_number == self._max_iterations:
+                    if wrapup and not budget.consume():
                         raise self._fail(
-                            f"已达到最大迭代次数（{self._max_iterations} 次），本次回答未能完成。",
-                            stage="run_control",
-                            code=AgentErrorCode.REACT_ITERATION_LIMIT,
-                            details={"max_iterations": self._max_iterations},
+                            "收尾回答仍未通过检查，自动重试机会已用完。",
+                            stage="empty_evidence_checker",
+                            code=AgentErrorCode.INVALID_MODEL_RESPONSE,
+                            details={"reason": "checker_rejected", "feedback": decision.feedback},
                         )
                     working_messages.extend(
                         (
@@ -1197,6 +1261,11 @@ class AgentRunner:
                             ),
                         )
                     )
+                    self._on_status(
+                        f"正在调整回答（{budget.used}/{budget.limit}）" if wrapup else "正在调整回答"
+                    )
+                    if not wrapup:
+                        request_number += 1
                     continue
 
             final_message: dict[str, Any] = {
@@ -1216,13 +1285,6 @@ class AgentRunner:
                 visible_fragments=available,
                 trace=tuple(self._trace),
             )
-
-        raise self._fail(
-            f"已达到最大迭代次数（{self._max_iterations} 次），本次回答未能完成。",
-            stage="run_control",
-            code=AgentErrorCode.REACT_ITERATION_LIMIT,
-            details={"max_iterations": self._max_iterations},
-        )
 
     def run(
         self,

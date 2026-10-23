@@ -235,12 +235,18 @@ class AssistantMessage(QFrame):
         on_open_trace: Callable[[], object] | None = None,
         reasoning: str = "",
         duration_seconds: float | None = None,
+        notice: str = "",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("assistantMessage")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        if notice:
+            notice_label = QLabel(notice, self)
+            notice_label.setObjectName("subtleLabel")
+            notice_label.setWordWrap(True)
+            layout.addWidget(notice_label)
         self.reasoning_panel: ReasoningPanel | None = None
         if reasoning or duration_seconds is not None:
             self.reasoning_panel = ReasoningPanel(

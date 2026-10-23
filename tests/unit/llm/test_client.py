@@ -114,6 +114,18 @@ def test_none_effort_disables_thinking_and_connection_test_is_small() -> None:
     assert "tools" not in test_request
 
 
+def test_custom_output_limits_and_closing_request_are_used():
+    completions = FakeCompletions([])
+    client = DeepSeekClient(ModelSettings(max_output_tokens=2345,
+                           checker_max_output_tokens=123, summary_max_output_tokens=456),
+                           "fake-key", client=FakeOpenAI(completions))
+    request = client.build_stream_request([{"role": "user", "content": "收尾"}], [])
+    assert "tools" not in request and "tool_choice" not in request
+    assert request["max_tokens"] == 2345
+    assert client.build_checker_request("问", "答")["max_tokens"] == 123
+    assert client.build_summary_request([])["max_tokens"] == 456
+
+
 def test_summary_call_has_no_tools_or_thinking() -> None:
     tool_call = SimpleNamespace(
         id="unexpected-tool",
