@@ -559,7 +559,7 @@ AI 验收者逐项给出“通过”“不通过”或“需要用户判断”�
 
 修复后完整套件为 `311 passed in 12.23s`，八项补测为 `8 passed in 4.50s`。红绿回归及完整报告在 `.tmp/summary-resume-red-confirmed.xml`、`.tmp/summary-resume-green.xml`、`.tmp/summary-resume-full.xml`；八项报告为 `.tmp/closeout-extra-20261023/result-bbf512f674d64b31957c1925f56c867d.xml`。这些是实际 Qt/后台组件配合假模型的离线验证，不是新一轮 EXE 付费会话或真实长上下文压缩测试。
 
-修复包构建成功，候选 EXE 为 `.tmp/summary-resume-package/dist/PersonaAtlas/PersonaAtlas.exe`，SHA-256 为 `af8399a6fd9380fb7c782131548784011f317b84e9414f73b81e5c257b8b4967`；其中 `main_window` 代码对象与当前源码完全一致。替换时发现旧程序仍占用 DLL：受限环境的进程查询未返回该进程，桌面权限查询确认进程 19196。已将移动的 43 个旧文件全部复制恢复并逐一核对哈希，`dist` 恢复为 325 个文件、EXE 哈希仍为本节开头的旧值。等待用户关闭后再更新，不把源码修复说成正在运行的旧程序已经修复；会话和配置未改。
+修复包构建成功，候选 EXE 为 `.tmp/summary-resume-package/dist/PersonaAtlas/PersonaAtlas.exe`，SHA-256 为 `af8399a6fd9380fb7c782131548784011f317b84e9414f73b81e5c257b8b4967`；其中 `main_window` 代码对象与当前源码完全一致。首次替换发现旧程序仍占用 DLL：受限环境的进程查询未返回该进程，桌面权限查询确认进程 19196。已恢复移动的 43 个旧文件，并确认完整 325 个文件与上一构建包逐项哈希一致。用户随后确认关闭，使用桌面权限核对进程已退出后完成更新：`dist/PersonaAtlas` 全部 325 个文件与新包一致，EXE 哈希为上述新值；完整旧包留在 `.tmp/summary-resume-package/previous-package-complete/` 供回退。没有重开 EXE 或新增真实模型调用；会话和配置未改。
 
 #### 桌面、删除和当前结论
 
