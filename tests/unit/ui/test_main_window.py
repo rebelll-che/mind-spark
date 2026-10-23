@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 from threading import Event
+from dataclasses import asdict
+import pytest
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtCore import QSize
@@ -54,10 +56,12 @@ def test_wrapup_notice_restores_from_trace_on_completed_and_failed_runs(tmp_path
     window.store.close()
 
 
-def test_bad_settings_file_still_allows_history_reading(tmp_path, qtbot):
+@pytest.mark.parametrize("bad_value", ["invalid_json", None, 7, [], {}])
+def test_bad_settings_file_still_allows_history_reading(tmp_path, qtbot, bad_value):
     window = make_window(tmp_path, qtbot)
     conversation = window.create_conversation()
-    (window.paths.root / "settings.json").write_text("bad json", encoding="utf-8")
+    raw = "bad json" if bad_value == "invalid_json" else json.dumps({**asdict(ModelSettings()), "base_url": bad_value})
+    (window.paths.root / "settings.json").write_text(raw, encoding="utf-8")
     assert window._ready_api_key() is None
     assert "settings.json" in window.run_status.text()
     window.reload_conversations(select_id=conversation.id)

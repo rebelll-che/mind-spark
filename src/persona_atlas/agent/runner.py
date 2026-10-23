@@ -1029,7 +1029,6 @@ class AgentRunner:
                     request_messages = [
                         deepcopy(message) for message in prepared.messages
                     ]
-                    input_tokens = counter(request_messages, request_tools)
                     available = dict(prepared.visible_fragments)
                     available.update(current_run_fragments)
                     for event in prepared.trace:
@@ -1038,6 +1037,14 @@ class AgentRunner:
                             event.payload,
                             duration_seconds=event.duration_seconds,
                         )
+                    try:
+                        input_tokens = counter(request_messages, request_tools)
+                    except Exception as error:
+                        raise self._fail(
+                            "model input token counting failed",
+                            stage="context_preparation", code=AgentErrorCode.CONTEXT_ERROR,
+                            details={"error_type": type(error).__name__, "message": str(error)},
+                        ) from error
                 if input_tokens + self._max_output_tokens > self._context_window:
                     raise self._fail(
                         "current Agent context exceeds the model limit",

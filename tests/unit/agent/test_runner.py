@@ -9,6 +9,7 @@ from persona_atlas.agent.runner import (
     AgentErrorCode,
     AgentRunError,
     AgentRunner,
+    PreparedAgentRequest,
     TraceEvent,
     TraceKind,
 )
@@ -247,6 +248,27 @@ def test_multiple_tools_on_last_iteration_all_return_to_wrapup():
     AgentRunner(client, search, max_iterations=1).run([{"role": "user", "content": "问题"}])
     assert search.queries == ["查询0", "查询1"]
     assert [m["tool_call_id"] for m in client.calls[-1][0] if m["role"] == "tool"] == ["call-0", "call-1"]
+
+
+def test_recount_failure_preserves_preparation_trace():
+    class FailingCounter(FakeClient):
+        counts = 0
+        def count_stream_input(self, messages, tools):
+            self.counts += 1
+            if self.counts == 3:
+                raise ValueError("counter failed")
+            return 1 if self.counts == 1 else 400
+    client = FailingCounter([tool_response()])
+    def prepare(messages):
+        return PreparedAgentRequest(tuple(messages), {}, 50,
+                                    (TraceEvent(0, TraceKind.CONTEXT_COMPRESSED, 0, {"through_sequence": 2}),))
+    with pytest.raises(AgentRunError) as caught:
+        AgentRunner(client, FakeSearch([SearchResponse("异化劳动", ())]), max_iterations=1,
+                    context_window=500, max_output_tokens=10).run(
+                        [{"role": "user", "content": "问题"}], prepare_request=prepare)
+    assert caught.value.code == AgentErrorCode.CONTEXT_ERROR
+    assert any(e.kind == TraceKind.CONTEXT_COMPRESSED for e in caught.value.trace)
+    assert len(client.calls) == 1
 
 
 class ManualClock:

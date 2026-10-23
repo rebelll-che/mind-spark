@@ -71,6 +71,16 @@ def test_settings_dialog_preserves_file_only_runtime_options(tmp_path, qtbot):
     dialog.close()
 
 
+def test_delete_key_does_not_overwrite_runtime_file_edits(tmp_path, qtbot):
+    dialog, store, manager = make_dialog(tmp_path, qtbot)
+    changed = replace(store.load_model_settings().settings, max_auto_retries=1, max_output_tokens=2048)
+    manager.save_key(changed, "fake-key")
+    dialog._delete_key()
+    assert store.load_model_settings().settings == changed
+    assert manager.load_api_key() is None
+    dialog.close()
+
+
 def test_settings_dialog_uses_the_approved_visual_structure(tmp_path: Path, qtbot) -> None:
     dialog, _store, _manager = make_dialog(tmp_path, qtbot)
 

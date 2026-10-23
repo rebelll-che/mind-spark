@@ -250,7 +250,7 @@ class SettingsDialog(QDialog):
     @Slot()
     def _delete_key(self) -> None:
         try:
-            self._manager.delete_key(self._loaded.settings)
+            self._manager.delete_key(self._store.load_model_settings().settings)
         except Exception:
             self.feedback_label.setText("删除 Key 失败，请检查 Windows 凭据管理器。")
             return

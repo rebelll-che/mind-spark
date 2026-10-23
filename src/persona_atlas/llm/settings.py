@@ -16,6 +16,8 @@ class SettingsError(ValueError):
 
 
 def _normalize_base_url(value: str) -> str:
+    if not isinstance(value, str):
+        raise SettingsError("API 地址必须是字符串")
     try:
         parts = urlsplit(value.strip())
         port = parts.port
