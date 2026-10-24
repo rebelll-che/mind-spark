@@ -9,6 +9,8 @@ import sys
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QWidget
 
+from persona_atlas.ui.icons import ASSET_DIRECTORY
+
 
 DWMWA_BORDER_COLOR = 34
 DWMWA_CAPTION_COLOR = 35
@@ -118,6 +120,8 @@ QPlainTextEdit#traceViewer { background: #f0ece4; border: 1px solid #cec5b7; bor
 QPlainTextEdit#traceViewer:focus { border: 1px solid #6f2f2c; }
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { color: #91897f; background: #eee9e0; }
 QComboBox::drop-down { border: none; width: 24px; }
+QComboBox { padding-right: 28px; }
+QComboBox::down-arrow { image: url("__COMBO_ARROW__"); width: 12px; height: 8px; }
 QComboBox QAbstractItemView { background: #fffdf8; border: 1px solid #cfc6b8; selection-background-color: #ded6c8; selection-color: #272521; }
 QCheckBox { spacing: 8px; }
 QTextEdit#composer { background: #fffdf8; border: 1px solid #cec5b7; border-radius: 10px; padding: 8px; }
@@ -137,4 +141,4 @@ QLabel#runStateTitle { color: #7b302d; font-weight: 600; }
 QPushButton#traceButton { border: none; background: transparent; color: #726b61; padding: 2px 0; font-size: 12px; }
 QToolButton#reasoningToggle { border: none; background: transparent; color: #726b61; padding: 4px 0; }
 QLabel#reasoningText { color: #706b62; background: #eee8de; border-left: 2px solid #c9bdab; padding: 10px; }
-"""
+""".replace("__COMBO_ARROW__", (ASSET_DIRECTORY / "chevron-down.svg").as_posix())

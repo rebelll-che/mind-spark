@@ -41,6 +41,7 @@ where = ["src"]
 persona_atlas = [
   "assets/*.png",
   "assets/*.ico",
+  "assets/*.svg",
   "llm/deepseek_v41/tokenizer.json",
   "llm/deepseek_v41/LICENSE",
 ]

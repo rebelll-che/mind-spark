@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 import hashlib
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -42,7 +44,7 @@ def _normalize_base_url(value: str) -> str:
 class ModelSettings:
     """User-editable connection settings plus fixed DeepSeek limits."""
 
-    provider: str = "deepseek"
+    api_format: str = "openai"
     base_url: str = "https://api.deepseek.com"
     model: str = "deepseek-flash"
     reasoning_effort: str = "high"
@@ -57,8 +59,8 @@ class ModelSettings:
     summary_max_output_tokens: int = 4096
 
     def __post_init__(self) -> None:
-        if self.provider != "deepseek":
-            raise SettingsError("provider is not supported")
+        if self.api_format != "openai":
+            raise SettingsError("暂不支持此 API 格式，目前仅支持 OpenAI 兼容格式")
         if self.model != "deepseek-flash":
             raise SettingsError("model is not supported")
         if self.reasoning_effort not in {"none", "low", "high", "max"}:
@@ -90,7 +92,7 @@ class ModelSettings:
         """Identify a tested connection without exposing its API key."""
 
         fields = (
-            self.provider,
+            self.api_format,
             self.base_url,
             self.model,
             self.reasoning_effort,
@@ -102,11 +104,24 @@ class ModelSettings:
 def read_settings(path: Path) -> ModelSettings:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(value, dict) or not set(asdict(ModelSettings())).issubset(value):
+        if not isinstance(value, dict):
+            raise SettingsError("配置必须是 JSON 对象")
+        legacy = "provider" in value
+        if legacy:
+            if value.pop("provider") != "deepseek":
+                raise SettingsError("旧配置中的供应商不受支持")
+            value.setdefault("api_format", "openai")
+        if not set(asdict(ModelSettings())).issubset(value):
             raise SettingsError("缺少必要配置字段")
-        return ModelSettings(**value)
+        settings = ModelSettings(**value)
     except (ValueError, TypeError) as error:
         raise SettingsError(f"配置文件 {path} 无效：{error}") from error
+    if legacy:
+        backup_dir = path.parent / "backups"
+        backup_dir.mkdir(exist_ok=True)
+        shutil.copy2(path, backup_dir / f"settings-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.json")
+        write_settings(path, settings)
+    return settings
 
 
 def write_settings(path: Path, settings: ModelSettings) -> None:

@@ -793,6 +793,8 @@ class ConversationStore:
         if self.settings_path.exists():
             settings = read_settings(self.settings_path)
         elif legacy or row is None:
+            if legacy and value["provider"] != "deepseek":
+                raise SettingsError("旧配置中的供应商不受支持")
             settings = ModelSettings(**{
                 key: value[key] for key in asdict(ModelSettings()) if key in value
             })

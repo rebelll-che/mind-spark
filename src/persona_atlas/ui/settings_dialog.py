@@ -121,9 +121,14 @@ class SettingsDialog(QDialog):
         form.setContentsMargins(20, 18, 20, 18)
         form.setHorizontalSpacing(22)
         form.setVerticalSpacing(14)
-        self.provider_label = QLabel("DeepSeek", self)
-        self.provider_label.setObjectName("readOnlyValue")
-        form.addRow("供应商", self.provider_label)
+        self.api_format_combo = QComboBox(self)
+        self.api_format_combo.addItem("OpenAI 兼容", "openai")
+        self.api_format_combo.addItem("Anthropic 兼容（暂不支持）", "anthropic")
+        self.api_format_combo.model().item(1).setEnabled(False)
+        self.api_format_combo.setCurrentIndex(
+            self.api_format_combo.findData(self._loaded.settings.api_format)
+        )
+        form.addRow("API 格式", self.api_format_combo)
         self.base_url_edit = QLineEdit(self._loaded.settings.base_url, self)
         form.addRow("API 地址", self.base_url_edit)
         self.model_label = QLabel("deepseek-flash", self)
@@ -140,8 +145,11 @@ class SettingsDialog(QDialog):
         key_row.addWidget(self.key_status)
         form.addRow("API Key", key_row)
         self.reasoning_combo = QComboBox(self)
-        self.reasoning_combo.addItems(["none", "low", "high", "max"])
-        self.reasoning_combo.setCurrentText(self._loaded.settings.reasoning_effort)
+        for label, value in (("关闭思考", "none"), ("低", "low"), ("高", "high"), ("最高", "max")):
+            self.reasoning_combo.addItem(label, value)
+        self.reasoning_combo.setCurrentIndex(
+            self.reasoning_combo.findData(self._loaded.settings.reasoning_effort)
+        )
         form.addRow("推理强度", self.reasoning_combo)
         self.max_iterations_spin = QSpinBox(self)
         self.max_iterations_spin.setRange(1, 2_147_483_647)
@@ -170,31 +178,48 @@ class SettingsDialog(QDialog):
 
         buttons = QHBoxLayout()
         self.delete_key_button = QPushButton("删除 Key", self)
+        self.delete_key_button.setAutoDefault(False)
         self.delete_key_button.setObjectName("dangerButton")
         self.delete_key_button.clicked.connect(self._delete_key)
         buttons.addWidget(self.delete_key_button)
         buttons.addStretch(1)
         self.test_button = QPushButton("测试连接", self)
+        self.test_button.setAutoDefault(False)
         self.test_button.setObjectName("secondaryButton")
         self.test_button.clicked.connect(self._test_connection)
         buttons.addWidget(self.test_button)
         self.save_button = QPushButton("保存", self)
+        self.save_button.setDefault(True)
         self.save_button.setObjectName("primaryButton")
         self.save_button.clicked.connect(self._save)
         buttons.addWidget(self.save_button)
         layout.addLayout(buttons)
+        self.base_url_edit.textChanged.connect(self._refresh_key_status)
         self._refresh_key_status()
 
     def _settings_from_form(self) -> ModelSettings:
         return replace(
             self._store.load_model_settings().settings,
+            api_format=self.api_format_combo.currentData(),
             base_url=self.base_url_edit.text(),
-            reasoning_effort=self.reasoning_combo.currentText(),
+            reasoning_effort=self.reasoning_combo.currentData(),
             max_agent_iterations=self.max_iterations_spin.value(),
             enabled=self.enabled_checkbox.isChecked(),
         )
 
+    def _address_is_saved(self) -> bool:
+        try:
+            saved = self._store.load_model_settings().settings
+            return replace(saved, base_url=self.base_url_edit.text()).base_url == saved.base_url
+        except (SettingsError, OSError):
+            return False
+
     def _refresh_key_status(self) -> None:
+        self.delete_key_button.setEnabled(False)
+        if not self._address_is_saved():
+            self.key_status.setText("请先保存 API 地址")
+            self.api_key_edit.setPlaceholderText("输入新地址的 Key，或留空保留该地址已存的 Key")
+            return
         try:
             saved = self._manager.load_api_key() is not None
         except Exception:
@@ -202,6 +227,7 @@ class SettingsDialog(QDialog):
             self.api_key_edit.setPlaceholderText("无法读取已保存的 API Key")
             return
         self.key_status.setText("已保存" if saved else "未保存")
+        self.delete_key_button.setEnabled(saved and self._thread is None)
         self.api_key_edit.setPlaceholderText(
             "已保存的 Key 不会回显；留空表示保持不变"
             if saved
@@ -210,6 +236,7 @@ class SettingsDialog(QDialog):
 
     def _set_form_enabled(self, enabled: bool) -> None:
         for widget in (
+            self.api_format_combo,
             self.base_url_edit,
             self.api_key_edit,
             self.reasoning_combo,
@@ -222,6 +249,8 @@ class SettingsDialog(QDialog):
 
     @Slot()
     def _save(self) -> bool:
+        if self._thread is not None:
+            return False
         try:
             settings = self._settings_from_form()
             api_key = self.api_key_edit.text().strip()
@@ -239,6 +268,9 @@ class SettingsDialog(QDialog):
             self.feedback_label.setText("设置保存失败，请检查 Windows 凭据管理器。")
             return False
         self._refresh_key_status()
+        if self.key_status.text() == "凭据管理器不可用":
+            self.feedback_label.setText("设置已保存，但无法读取或迁移 API Key，请检查 Windows 凭据管理器。")
+            return False
         if self.key_status.text() == "已保存":
             self.feedback_label.setText(
                 "设置已保存。API Key 已安全保存，不会在输入框中回显。"
@@ -249,6 +281,12 @@ class SettingsDialog(QDialog):
 
     @Slot()
     def _delete_key(self) -> None:
+        if self._thread is not None:
+            return
+        if not self._address_is_saved():
+            self.feedback_label.setText("请先保存 API 地址，再删除该地址的 Key。")
+            self._refresh_key_status()
+            return
         try:
             self._manager.delete_key(self._store.load_model_settings().settings)
         except Exception:

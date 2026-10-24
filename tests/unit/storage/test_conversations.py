@@ -62,6 +62,8 @@ def test_model_settings_migrate_to_file_without_losing_history(tmp_path):
     saved = json.loads((paths.root / "settings.json").read_text(encoding="utf-8"))
     assert saved["max_agent_iterations"] == 17
     assert saved["max_auto_retries"] == 5
+    assert saved["api_format"] == "openai"
+    assert "provider" not in saved
     assert "key_revision" not in saved
     assert loaded.key_revision == 4
     remaining = json.loads(store._connection.execute(
@@ -90,6 +92,8 @@ def test_invalid_settings_file_does_not_fallback_or_break_history(tmp_path):
 def test_migration_resumes_after_file_written_but_db_cleanup_failed(tmp_path, monkeypatch):
     store = create_store(tmp_path)
     legacy = {**asdict(ModelSettings(max_agent_iterations=16)), "key_revision": 2}
+    legacy.pop("api_format", None)
+    legacy["provider"] = "deepseek"
     store._connection.execute("INSERT INTO settings VALUES ('model_connection', ?)", (json.dumps(legacy),))
     store._connection.commit()
     original = store._write_connection_state
@@ -109,6 +113,8 @@ def test_migration_resumes_after_file_written_but_db_cleanup_failed(tmp_path, mo
 def test_failed_file_migration_keeps_legacy_configuration(tmp_path, monkeypatch):
     store = create_store(tmp_path)
     legacy = {**asdict(ModelSettings(max_agent_iterations=19)), "key_revision": 3}
+    legacy.pop("api_format", None)
+    legacy["provider"] = "deepseek"
     store._connection.execute("INSERT INTO settings VALUES ('model_connection', ?)",
                               (json.dumps(legacy),))
     store._connection.commit()

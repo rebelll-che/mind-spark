@@ -22,7 +22,7 @@ class CredentialStoreError(RuntimeError):
 
 
 class ApiKeyStore:
-    """Keep one API key per provider and complete base URL."""
+    """Keep one API key per complete base URL, upgrading the old name on use."""
 
     _USERNAME = "api-key"
 
@@ -31,13 +31,30 @@ class ApiKeyStore:
 
     @staticmethod
     def _service(settings: ModelSettings) -> str:
-        return f"PersonaAtlas:{settings.provider}:{settings.base_url}"
+        return f"PersonaAtlas:{settings.base_url}"
+
+    @staticmethod
+    def _legacy_service(settings: ModelSettings) -> str:
+        return f"PersonaAtlas:deepseek:{settings.base_url}"
+
+    def _delete_legacy(self, settings: ModelSettings) -> None:
+        service = self._legacy_service(settings)
+        if self._backend.get_password(service, self._USERNAME) is not None:
+            self._backend.delete_password(service, self._USERNAME)
 
     def load(self, settings: ModelSettings) -> str | None:
         try:
-            return self._backend.get_password(
-                self._service(settings), self._USERNAME
-            )
+            service = self._service(settings)
+            current = self._backend.get_password(service, self._USERNAME)
+            if current is None:
+                current = self._backend.get_password(self._legacy_service(settings), self._USERNAME)
+                if current is None:
+                    return None
+                self._backend.set_password(service, self._USERNAME, current)
+                if self._backend.get_password(service, self._USERNAME) != current:
+                    raise RuntimeError("credential migration verification failed")
+            self._delete_legacy(settings)
+            return current
         except Exception as error:
             raise CredentialStoreError("credential backend could not read API key") from error
 
@@ -48,12 +65,15 @@ class ApiKeyStore:
             self._backend.set_password(
                 self._service(settings), self._USERNAME, api_key
             )
+            self._delete_legacy(settings)
         except Exception as error:
             raise CredentialStoreError("credential backend could not save API key") from error
 
     def delete(self, settings: ModelSettings) -> None:
         try:
-            if self.load(settings) is not None:
+            # Clear the fallback first so a partial delete cannot revive an old key.
+            self._delete_legacy(settings)
+            if self._backend.get_password(self._service(settings), self._USERNAME) is not None:
                 self._backend.delete_password(
                     self._service(settings), self._USERNAME
                 )
