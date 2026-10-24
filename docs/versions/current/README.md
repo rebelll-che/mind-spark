@@ -38,4 +38,4 @@
 - [`implementation.md`](implementation.md)：当前技术方案和实现边界；页头说明批准或审查状态。
 - [`acceptance.md`](acceptance.md)：当前验收标准、最近一次整体验证结果和未完成项目；页头说明批准或审查状态。
 - [`development-log.md`](development-log.md)：本版本重要的产品与开发变化、审查结果和人工批准证据。
-- [v0.1.0 版本总结](../../retrospectives/2026.md#v010-版本总结)：本版成果、技术取舍、经验、验证边界和后续问题。
+- [v0.1.0 版本总结](../../retrospectives.md#v010-版本收尾阶段总结与复盘)：本版成果、技术取舍、经验、验证边界和后续问题。

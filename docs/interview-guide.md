@@ -10,11 +10,11 @@
 - 当前实际技术结构以 [`architecture.md`](architecture.md) 为准；
 - 当前版本方案和结果以 [`versions/current/`](versions/current/README.md) 为准；
 - 项目管理规则以 [`AGENTS.md`](../AGENTS.md) 为准；
-- 重要决定、变化原因和复盘分别以 [`project-decisions.md`](project-decisions.md)、版本变更记录和 [`retrospectives/`](retrospectives/2026.md) 为准。
+- 重要决定、变化原因和复盘分别以 [`project-decisions.md`](project-decisions.md)、版本变更记录和 [`retrospectives.md`](retrospectives.md) 为准。
 
 本文只负责把这些已经存在的事实组织成容易讲解的项目故事。事实发生变化时，先修改相应的标准来源，再同步本文。
 
-准备介绍首版成果和经验时，可以先读 [v0.1.0 版本总结](retrospectives/2026.md#v010-版本总结)，再按本文展开技术细节；总结同时说明了哪些问题已接受延期、哪些范围尚未验证，避免只介绍成功部分。
+准备介绍首版成果和经验时，可以先读 [v0.1.0 版本总结](retrospectives.md#v010-版本收尾阶段总结与复盘)，再按本文展开技术细节；总结同时说明了哪些问题已接受延期、哪些范围尚未验证，避免只介绍成功部分。
 
 ## 2. 一分钟项目介绍
 
@@ -315,4 +315,4 @@ AI 参与材料分析、方案起草、代码实现、测试、独立审查和�
 - 当前版本技术方案：[`implementation.md`](versions/current/implementation.md)
 - 验收标准与当前结果：[`acceptance.md`](versions/current/acceptance.md)
 - 重要问题和返工：[`development-log.md`](versions/current/development-log.md)
-- 数据目录问题复盘：[`retrospectives/2026.md`](retrospectives/2026.md)
+- 数据目录问题复盘：[实现与验收阶段案例](retrospectives.md#同一个程序因启动环境不同而使用了两套数据)
