@@ -123,6 +123,7 @@ QComboBox::drop-down { border: none; width: 24px; }
 QComboBox { padding-right: 28px; }
 QComboBox::down-arrow { image: url("__COMBO_ARROW__"); width: 12px; height: 8px; }
 QComboBox QAbstractItemView { background: #fffdf8; border: 1px solid #cfc6b8; selection-background-color: #ded6c8; selection-color: #272521; }
+QComboBox QAbstractItemView::item:disabled { color: #9b9489; }
 QCheckBox { spacing: 8px; }
 QTextEdit#composer { background: #fffdf8; border: 1px solid #cec5b7; border-radius: 10px; padding: 8px; }
 QScrollArea, QScrollArea > QWidget > QWidget { border: none; background: #f6f2ea; }
