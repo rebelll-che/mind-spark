@@ -4,8 +4,8 @@ import sqlite3
 
 import pytest
 
-from persona_atlas.paths import resolve_app_paths
-from persona_atlas.storage import database
+from mind_spark.paths import resolve_app_paths
+from mind_spark.storage import database
 
 
 def read_schema_version(database_path: Path) -> int:

@@ -1,7 +1,7 @@
 import pytest
 
-from persona_atlas.llm.credentials import ApiKeyStore, CredentialStoreError
-from persona_atlas.llm.settings import ModelSettings
+from mind_spark.llm.credentials import ApiKeyStore, CredentialStoreError
+from mind_spark.llm.settings import ModelSettings
 
 
 class FakeBackend:
@@ -35,7 +35,7 @@ def test_api_key_is_scoped_only_to_complete_normalized_base_url() -> None:
 
     assert store.load(root) == "secret-root"
     assert store.load(path) is None
-    assert backend.values == {("PersonaAtlas:https://api.deepseek.com", "api-key"): "secret-root"}
+    assert backend.values == {("MindSpark:https://api.deepseek.com", "api-key"): "secret-root"}
     assert store.load(ModelSettings(base_url="HTTPS://API.DeepSeek.com/")) == "secret-root"
     assert store.load(ModelSettings(base_url="https://api.deepseek.com:443")) is None
     assert store.load(ModelSettings(base_url="https://other.example")) is None
@@ -60,13 +60,15 @@ def test_api_key_can_be_replaced_deleted_and_backend_errors_do_not_fallback() ->
 
 
 OLD = ("PersonaAtlas:deepseek:https://api.deepseek.com", "api-key")
-NEW = ("PersonaAtlas:https://api.deepseek.com", "api-key")
+PREVIOUS = ("PersonaAtlas:https://api.deepseek.com", "api-key")
+NEW = ("MindSpark:https://api.deepseek.com", "api-key")
 
 
 @pytest.mark.parametrize("existing_new", [None, "newer"])
-def test_legacy_key_migrates_without_overwriting_newer_key(existing_new):
+@pytest.mark.parametrize("legacy", [OLD, PREVIOUS])
+def test_legacy_key_migrates_without_overwriting_newer_key(existing_new, legacy):
     backend = FakeBackend()
-    backend.values[OLD] = "legacy"
+    backend.values[legacy] = "legacy"
     if existing_new:
         backend.values[NEW] = existing_new
     store = ApiKeyStore(backend)
@@ -78,9 +80,10 @@ def test_legacy_key_migrates_without_overwriting_newer_key(existing_new):
 
 
 @pytest.mark.parametrize("failure", ["write", "verify", "cleanup"])
-def test_interrupted_key_migration_can_resume_without_losing_key(monkeypatch, failure):
+@pytest.mark.parametrize("legacy", [OLD, PREVIOUS])
+def test_interrupted_key_migration_can_resume_without_losing_key(monkeypatch, failure, legacy):
     backend = FakeBackend()
-    backend.values[OLD] = "legacy"
+    backend.values[legacy] = "legacy"
     store = ApiKeyStore(backend)
     with monkeypatch.context() as patch:
         def deny(*args):
@@ -93,7 +96,7 @@ def test_interrupted_key_migration_can_resume_without_losing_key(monkeypatch, fa
             patch.setattr(backend, "delete_password", deny)
         with pytest.raises(CredentialStoreError):
             store.load(ModelSettings())
-        assert backend.values[OLD] == "legacy"
+        assert backend.values[legacy] == "legacy"
     assert store.load(ModelSettings()) == "legacy"
     assert backend.values == {NEW: "legacy"}
 
@@ -108,3 +111,40 @@ def test_save_and_delete_clean_legacy_without_reviving_it():
     store.delete(ModelSettings())
     assert store.load(ModelSettings()) is None
     assert not backend.values
+
+
+def test_previous_brand_key_wins_over_older_provider_key_and_cleans_both():
+    backend = FakeBackend()
+    backend.values.update({OLD: "older", PREVIOUS: "latest"})
+    assert ApiKeyStore(backend).load(ModelSettings()) == "latest"
+    assert backend.values == {NEW: "latest"}
+
+
+def test_save_verifies_new_value_before_removing_legacy_keys(monkeypatch):
+    backend = FakeBackend()
+    backend.values.update({OLD: "older", PREVIOUS: "latest"})
+    monkeypatch.setattr(backend, "set_password", lambda *args: None)
+    with pytest.raises(CredentialStoreError):
+        ApiKeyStore(backend).save(ModelSettings(), "replacement")
+    assert backend.values == {OLD: "older", PREVIOUS: "latest"}
+
+
+def test_delete_failure_keeps_current_key_and_retry_clears_all_names(monkeypatch):
+    backend = FakeBackend()
+    backend.values.update({OLD: "older", PREVIOUS: "previous", NEW: "current"})
+    store = ApiKeyStore(backend)
+    original_delete = backend.delete_password
+
+    def fail_older(service, username):
+        if (service, username) == OLD:
+            raise RuntimeError("cleanup failed")
+        original_delete(service, username)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend, "delete_password", fail_older)
+        with pytest.raises(CredentialStoreError):
+            store.delete(ModelSettings())
+        assert backend.values[NEW] == "current"
+    store.delete(ModelSettings())
+    assert store.load(ModelSettings()) is None
+    assert backend.values == {}

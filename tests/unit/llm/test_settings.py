@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from persona_atlas.llm.settings import ModelSettings, SettingsError, read_settings
+from mind_spark.llm.settings import ModelSettings, SettingsError, read_settings
 
 
 def test_default_settings_match_the_approved_deepseek_connection() -> None:
@@ -97,7 +97,7 @@ def test_legacy_json_migrates_once_and_keeps_all_settings(tmp_path):
 
 @pytest.mark.parametrize("failure", ["backup", "replace"])
 def test_legacy_json_migration_failure_keeps_original(tmp_path, monkeypatch, failure):
-    from persona_atlas.llm import settings as module
+    from mind_spark.llm import settings as module
     path = legacy_file(tmp_path)
     before = path.read_bytes()
     def deny(*args, **kwargs):

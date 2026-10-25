@@ -1,2 +1,2 @@
 # Keep pinned upstream resources byte-identical on Windows checkouts.
-src/persona_atlas/llm/deepseek_v41/* text eol=lf
+src/mind_spark/llm/deepseek_v41/* text eol=lf

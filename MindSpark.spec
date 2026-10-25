@@ -6,18 +6,18 @@ import shiboken6
 
 
 application_assets = [
-    (str(path), "persona_atlas/assets")
-    for path in (Path("src") / "persona_atlas" / "assets").iterdir()
+    (str(path), "mind_spark/assets")
+    for path in (Path("src") / "mind_spark" / "assets").iterdir()
     if path.is_file()
 ]
 deepseek_resources = [
-    (str(path), "persona_atlas/llm/deepseek_v41")
-    for path in (Path("src") / "persona_atlas" / "llm" / "deepseek_v41").iterdir()
+    (str(path), "mind_spark/llm/deepseek_v41")
+    for path in (Path("src") / "mind_spark" / "llm" / "deepseek_v41").iterdir()
     if path.is_file() and path.name in {"tokenizer.json", "LICENSE"}
 ]
 corpus_package = Path("corpus-package")
 if not corpus_package.is_dir():
-    raise FileNotFoundError("corpus-package is required for a Persona Atlas build")
+    raise FileNotFoundError("corpus-package is required for a Mind Spark build")
 corpus_assets = [
     (str(path), str(Path("corpus-package") / path.relative_to(corpus_package).parent))
     for path in corpus_package.rglob("*")
@@ -42,7 +42,7 @@ binaries = [
 ]
 
 analysis = Analysis(
-    ["src/persona_atlas/main.py"],
+    ["src/mind_spark/main.py"],
     pathex=["src"],
     binaries=binaries,
     datas=datas,
@@ -67,7 +67,7 @@ executable = EXE(
     analysis.scripts,
     [],
     exclude_binaries=True,
-    name="PersonaAtlas",
+    name="MindSpark",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -78,7 +78,7 @@ executable = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon="src/persona_atlas/assets/app-icon.ico",
+    icon="src/mind_spark/assets/app-icon.ico",
 )
 bundle = COLLECT(
     executable,
@@ -87,5 +87,5 @@ bundle = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name="PersonaAtlas",
+    name="MindSpark",
 )

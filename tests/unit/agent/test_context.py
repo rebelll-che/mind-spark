@@ -4,18 +4,18 @@ from pathlib import Path
 
 import pytest
 
-from persona_atlas.agent.context import (
+from mind_spark.agent.context import (
     ContextBuilder,
     ContextTooLongError,
     ConversationSummary,
     SummaryCallError,
 )
-from persona_atlas.agent.runner import SEARCH_TOOL
-from persona_atlas.agent.turn import _context_run_error
-from persona_atlas.llm.client import ModelRequestCancelled, SummaryResult
-from persona_atlas.corpus.indexing import build_index
-from persona_atlas.retrieval.search import SearchResponse, SearchSession
-from persona_atlas.storage.conversations import StoredMessage
+from mind_spark.agent.runner import SEARCH_TOOL
+from mind_spark.agent.turn import _context_run_error
+from mind_spark.llm.client import ModelRequestCancelled, SummaryResult
+from mind_spark.corpus.indexing import build_index
+from mind_spark.retrieval.search import SearchResponse, SearchSession
+from mind_spark.storage.conversations import StoredMessage
 
 
 class FakeSummarizer:
@@ -754,7 +754,7 @@ def test_summary_retries_the_same_request_and_keeps_each_attempt(failures) -> No
 
 
 def test_summary_retry_stops_at_original_run_deadline():
-    from persona_atlas.agent.runner import AgentErrorCode, AgentRunError
+    from mind_spark.agent.runner import AgentErrorCode, AgentRunError
     class TemporaryFailure(RuntimeError):
         status_code = 503
     class UnavailableSummarizer(FakeSummarizer):

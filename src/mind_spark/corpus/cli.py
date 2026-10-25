@@ -6,13 +6,13 @@ import argparse
 from pathlib import Path
 import sys
 
-from persona_atlas.corpus.conversion import CorpusConversionError, convert_source
-from persona_atlas.corpus.deployment import CorpusDeploymentError, prepare_corpus
-from persona_atlas.paths import resolve_app_paths
+from mind_spark.corpus.conversion import CorpusConversionError, convert_source
+from mind_spark.corpus.deployment import CorpusDeploymentError, prepare_corpus
+from mind_spark.paths import ensure_app_directories, resolve_app_paths
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="persona-atlas-corpus")
+    parser = argparse.ArgumentParser(prog="mind-spark-corpus")
     commands = parser.add_subparsers(dest="command", required=True)
     convert = commands.add_parser("convert", help="convert one source to a Markdown draft")
     convert.add_argument("source", type=Path)
@@ -38,6 +38,7 @@ def main(arguments: list[str] | None = None) -> int:
             return 0
 
         paths = resolve_app_paths()
+        ensure_app_directories(paths)
         result = prepare_corpus(options.package, paths.corpus)
         print(f"Corpus prepared: {result.fragment_count} fragments")
         return 0

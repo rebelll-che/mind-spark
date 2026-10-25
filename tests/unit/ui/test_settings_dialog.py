@@ -6,12 +6,12 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QFrame, QLabel
 
-from persona_atlas.llm.configuration import ModelConnectionManager
-from persona_atlas.llm.credentials import ApiKeyStore
-from persona_atlas.paths import resolve_app_paths
-from persona_atlas.storage.conversations import ConversationStore
-from persona_atlas.storage.database import initialize_user_database
-from persona_atlas.ui.settings_dialog import SettingsDialog
+from mind_spark.llm.configuration import ModelConnectionManager
+from mind_spark.llm.credentials import ApiKeyStore
+from mind_spark.paths import resolve_app_paths
+from mind_spark.storage.conversations import ConversationStore
+from mind_spark.storage.database import initialize_user_database
+from mind_spark.ui.settings_dialog import SettingsDialog
 
 
 class FakeBackend:

@@ -10,18 +10,18 @@ import sqlite3
 from typing import TYPE_CHECKING, Any, Sequence
 from uuid import uuid4
 
-from persona_atlas.agent.final_response import FinalResponse
-from persona_atlas.agent.runner import (
+from mind_spark.agent.final_response import FinalResponse
+from mind_spark.agent.runner import (
     LegacyTraceEvent,
     TraceEvent,
     TraceKind,
     TraceRecord,
     execution_limit_notice,
 )
-from persona_atlas.llm.settings import ModelSettings, SettingsError, read_settings, write_settings
+from mind_spark.llm.settings import ModelSettings, SettingsError, read_settings, write_settings
 
 if TYPE_CHECKING:
-    from persona_atlas.agent.context import ConversationSummary
+    from mind_spark.agent.context import ConversationSummary
 
 
 def _now() -> str:

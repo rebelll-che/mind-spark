@@ -9,19 +9,19 @@ from typing import Any
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from persona_atlas.agent.context import ContextBuilder, ConversationSummary
-from persona_atlas.agent.runner import (
+from mind_spark.agent.context import ContextBuilder, ConversationSummary
+from mind_spark.agent.runner import (
     AgentErrorCode,
     AgentRunner,
     TraceEvent,
     TraceKind,
 )
-from persona_atlas.agent.turn import AgentTurn, AgentTurnError, AgentTurnResult
-from persona_atlas.llm.client import DeepSeekClient
-from persona_atlas.llm.settings import ModelSettings
-from persona_atlas.paths import AppPaths
-from persona_atlas.retrieval.search import SearchSession
-from persona_atlas.storage.conversations import StoredMessage
+from mind_spark.agent.turn import AgentTurn, AgentTurnError, AgentTurnResult
+from mind_spark.llm.client import DeepSeekClient
+from mind_spark.llm.settings import ModelSettings
+from mind_spark.paths import AppPaths
+from mind_spark.retrieval.search import SearchSession
+from mind_spark.storage.conversations import StoredMessage
 
 
 TurnFactory = Callable[..., tuple[Any, AgentRunner | None]]

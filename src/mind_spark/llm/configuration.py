@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from persona_atlas.llm.credentials import ApiKeyStore
-from persona_atlas.llm.settings import ModelSettings
-from persona_atlas.storage.conversations import StoredModelConfiguration
+from mind_spark.llm.credentials import ApiKeyStore
+from mind_spark.llm.settings import ModelSettings
+from mind_spark.storage.conversations import StoredModelConfiguration
 
 
 class ModelSettingsStore(Protocol):

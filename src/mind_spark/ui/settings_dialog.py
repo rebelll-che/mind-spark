@@ -22,13 +22,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from persona_atlas.llm.client import DeepSeekClient
-from persona_atlas.llm.configuration import (
+from mind_spark.llm.client import DeepSeekClient
+from mind_spark.llm.configuration import (
     ModelConnectionManager,
     StaleConnectionTestError,
 )
-from persona_atlas.llm.settings import ModelSettings, SettingsError
-from persona_atlas.storage.conversations import ConversationStore
+from mind_spark.llm.settings import ModelSettings, SettingsError
+from mind_spark.storage.conversations import ConversationStore
 
 
 class _ConnectionTestWorker(QObject):

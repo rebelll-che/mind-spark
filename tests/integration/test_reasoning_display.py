@@ -4,17 +4,17 @@ import json
 from pathlib import Path
 from threading import Event
 
-from persona_atlas.agent.final_response import FinalResponse
-from persona_atlas.agent.runner import AgentRunner, TraceEvent
-from persona_atlas.agent.turn import AgentTurnResult
-from persona_atlas.llm.client import CheckerResult, ModelDelta, ToolCallDelta
-from persona_atlas.paths import resolve_app_paths
-from persona_atlas.retrieval.search import SearchResponse
-from persona_atlas.storage.conversations import ConversationStore
-from persona_atlas.storage.database import initialize_user_database
-from persona_atlas.ui.main_window import MainWindow
-from persona_atlas.ui.messages import AssistantMessage, UserMessage
-from persona_atlas.ui.worker import AgentWorker
+from mind_spark.agent.final_response import FinalResponse
+from mind_spark.agent.runner import AgentRunner, TraceEvent
+from mind_spark.agent.turn import AgentTurnResult
+from mind_spark.llm.client import CheckerResult, ModelDelta, ToolCallDelta
+from mind_spark.paths import resolve_app_paths
+from mind_spark.retrieval.search import SearchResponse
+from mind_spark.storage.conversations import ConversationStore
+from mind_spark.storage.database import initialize_user_database
+from mind_spark.ui.main_window import MainWindow
+from mind_spark.ui.messages import AssistantMessage, UserMessage
+from mind_spark.ui.worker import AgentWorker
 
 
 class ReadyConnection:

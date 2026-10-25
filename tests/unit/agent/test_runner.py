@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from persona_atlas.agent.runner import (
+from mind_spark.agent.runner import (
     AgentErrorCode,
     AgentRunError,
     AgentRunner,
@@ -13,8 +13,8 @@ from persona_atlas.agent.runner import (
     TraceEvent,
     TraceKind,
 )
-from persona_atlas.llm.client import ModelDelta, ToolCallDelta
-from persona_atlas.retrieval.search import (
+from mind_spark.llm.client import ModelDelta, ToolCallDelta
+from mind_spark.retrieval.search import (
     CorpusFragment,
     RetrievalError,
     SearchQueryError,

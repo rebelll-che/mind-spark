@@ -1,7 +1,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QWidget
 
-from persona_atlas.ui.evidence import (
+from mind_spark.ui.evidence import (
     EvidencePanel,
     _CachedWordWrapLabel,
     format_location,

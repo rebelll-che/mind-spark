@@ -3,14 +3,14 @@ from pathlib import Path
 
 import pytest
 
-from persona_atlas.corpus.deployment import (
+from mind_spark.corpus.deployment import (
     CorpusDeploymentError,
     ensure_corpus_installed,
     is_corpus_ready,
     prepare_corpus,
     recover_interrupted_corpus_switch,
 )
-from persona_atlas.corpus.indexing import is_index_current
+from mind_spark.corpus.indexing import is_index_current
 
 
 REQUIRED_TITLES = (
@@ -61,11 +61,47 @@ def create_complete_package(package: Path) -> None:
         create_formal_work(package, title, number)
 
 
+def test_prepare_command_migrates_data_before_corpus_write(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from mind_spark.corpus import cli
+    from mind_spark.paths import resolve_app_paths
+
+    old = tmp_path / "PersonaAtlas"
+    old.mkdir()
+    (old / "user.db").write_bytes(b"old history")
+    monkeypatch.setattr(cli, "resolve_app_paths", lambda: resolve_app_paths(tmp_path))
+
+    def prepare(_package, target):
+        assert target == tmp_path / "MindSpark" / "corpus"
+        assert not old.exists()
+        assert (target.parent / "user.db").read_bytes() == b"old history"
+        return SimpleNamespace(fragment_count=9)
+
+    monkeypatch.setattr(cli, "prepare_corpus", prepare)
+    assert cli.main(["prepare", str(tmp_path / "package")]) == 0
+
+
+def test_cli_help_and_convert_do_not_resolve_app_data(monkeypatch, tmp_path):
+    from mind_spark.corpus import cli
+
+    def forbidden():
+        raise AssertionError("CLI help/convert must not touch user data")
+
+    monkeypatch.setattr(cli, "resolve_app_paths", forbidden)
+    with pytest.raises(SystemExit) as caught:
+        cli.main(["--help"])
+    assert caught.value.code == 0
+    source, output = tmp_path / "source.txt", tmp_path / "draft.md"
+    source.write_text("原文", encoding="utf-8")
+    assert cli.main(["convert", str(source), str(output)]) == 0
+    assert "原文" in output.read_text(encoding="utf-8")
+
+
 def test_prepare_corpus_switches_complete_package_and_preserves_old_originals(
     tmp_path: Path,
 ) -> None:
     package = tmp_path / "package"
-    target = tmp_path / "PersonaAtlas" / "corpus"
+    target = tmp_path / "MindSpark" / "corpus"
     create_complete_package(package)
     old_bytes = b"source retained for an old answer"
     old_hash = sha256(old_bytes).hexdigest()
@@ -98,7 +134,7 @@ def test_missing_required_work_leaves_existing_corpus_untouched(
     tmp_path: Path,
 ) -> None:
     package = tmp_path / "package"
-    target = tmp_path / "PersonaAtlas" / "corpus"
+    target = tmp_path / "MindSpark" / "corpus"
     for number, title in enumerate(REQUIRED_TITLES[:-1], start=1):
         create_formal_work(package, title, number)
     target.mkdir(parents=True)
@@ -117,10 +153,10 @@ def test_switch_failure_restores_existing_corpus(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from persona_atlas.corpus import deployment
+    from mind_spark.corpus import deployment
 
     package = tmp_path / "package"
-    target = tmp_path / "PersonaAtlas" / "corpus"
+    target = tmp_path / "MindSpark" / "corpus"
     create_complete_package(package)
     target.mkdir(parents=True)
     marker = target / "old-state.txt"
@@ -149,10 +185,10 @@ def test_failure_before_old_corpus_moves_leaves_it_untouched(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from persona_atlas.corpus import deployment
+    from mind_spark.corpus import deployment
 
     package = tmp_path / "package"
-    target = tmp_path / "PersonaAtlas" / "corpus"
+    target = tmp_path / "MindSpark" / "corpus"
     create_complete_package(package)
     target.mkdir(parents=True)
     marker = target / "old-state.txt"
@@ -175,7 +211,7 @@ def test_recovery_keeps_ready_target_and_removes_stale_directories(
     tmp_path: Path,
 ) -> None:
     package = tmp_path / "package"
-    target = tmp_path / "PersonaAtlas" / "corpus"
+    target = tmp_path / "MindSpark" / "corpus"
     create_complete_package(package)
     prepare_corpus(package, target)
     prepare_directory = target.with_name("corpus.prepare")
@@ -194,7 +230,7 @@ def test_recovery_prefers_ready_previous_over_ready_candidate(
     tmp_path: Path,
 ) -> None:
     package = tmp_path / "package"
-    target = tmp_path / "PersonaAtlas" / "corpus"
+    target = tmp_path / "MindSpark" / "corpus"
     create_complete_package(package)
     prepare_corpus(package, target)
     previous_directory = target.with_name("corpus.previous")
@@ -215,7 +251,7 @@ def test_recovery_promotes_ready_candidate_when_no_ready_previous(
     tmp_path: Path,
 ) -> None:
     package = tmp_path / "package"
-    target = tmp_path / "PersonaAtlas" / "corpus"
+    target = tmp_path / "MindSpark" / "corpus"
     create_complete_package(package)
     prepare_directory = target.with_name("corpus.prepare")
     prepare_corpus(package, prepare_directory)
@@ -237,7 +273,7 @@ def test_ensure_corpus_rebuilds_when_all_directories_are_incomplete(
     tmp_path: Path,
 ) -> None:
     package = tmp_path / "package"
-    target = tmp_path / "PersonaAtlas" / "corpus"
+    target = tmp_path / "MindSpark" / "corpus"
     create_complete_package(package)
     for directory in (
         target,
@@ -259,10 +295,10 @@ def test_ensure_corpus_does_not_rebuild_a_ready_target(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from persona_atlas.corpus import deployment
+    from mind_spark.corpus import deployment
 
     package = tmp_path / "package"
-    target = tmp_path / "PersonaAtlas" / "corpus"
+    target = tmp_path / "MindSpark" / "corpus"
     create_complete_package(package)
     prepare_corpus(package, target)
 
@@ -278,10 +314,10 @@ def test_recovery_preserves_corpus_when_index_cannot_be_read(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from persona_atlas.corpus import indexing
+    from mind_spark.corpus import indexing
 
     package = tmp_path / "package"
-    target = tmp_path / "PersonaAtlas" / "corpus"
+    target = tmp_path / "MindSpark" / "corpus"
     create_complete_package(package)
     prepare_corpus(package, target)
     marker = target / "unique-retained-original.txt"
@@ -304,7 +340,7 @@ def test_recovery_preserves_corpus_when_index_cannot_be_read(
 
 def test_ensure_corpus_rebuilds_a_corrupt_index(tmp_path: Path) -> None:
     package = tmp_path / "package"
-    target = tmp_path / "PersonaAtlas" / "corpus"
+    target = tmp_path / "MindSpark" / "corpus"
     create_complete_package(package)
     prepare_corpus(package, target)
     (target / "index.db").write_bytes(b"this is not a SQLite database")
@@ -317,7 +353,7 @@ def test_ensure_corpus_rebuilds_a_corrupt_index(tmp_path: Path) -> None:
 
 def test_failed_rebuild_keeps_existing_corpus_files(tmp_path: Path) -> None:
     package = tmp_path / "package"
-    target = tmp_path / "PersonaAtlas" / "corpus"
+    target = tmp_path / "MindSpark" / "corpus"
     create_complete_package(package)
     prepare_corpus(package, target)
     retained = target / "works" / "retained.md"

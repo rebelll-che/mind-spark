@@ -15,7 +15,7 @@
     <line x1="40" y1="91" x2="1060" y2="91" stroke="#cfc6b8"/>
 
     <image href="logo-thinker-direction.png" x="68" y="59" width="28" height="28" preserveAspectRatio="xMidYMid meet" clip-path="url(#logoClip)"/>
-    <text x="108" y="79" fill="#273b35" font-family="Microsoft YaHei UI, sans-serif" font-size="14" font-weight="600">Persona Atlas · 模型设置</text>
+    <text x="108" y="79" fill="#273b35" font-family="Microsoft YaHei UI, sans-serif" font-size="14" font-weight="600">Mind Spark · 模型设置</text>
 
     <text x="1030" y="78" text-anchor="middle" fill="#273b35" font-family="Segoe UI, sans-serif" font-size="14">×</text>
 

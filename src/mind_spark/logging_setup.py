@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import logging
 
-from persona_atlas.paths import AppPaths, ensure_app_directories
+from mind_spark.paths import AppPaths, ensure_app_directories
 
 
 def configure_application_logging(paths: AppPaths) -> logging.Logger:
     """Write startup, migration and crash information to the local log folder."""
 
     ensure_app_directories(paths)
-    logger = logging.getLogger("persona_atlas")
+    logger = logging.getLogger("mind_spark")
     logger.setLevel(logging.INFO)
     logger.propagate = False
     for handler in tuple(logger.handlers):

@@ -4,11 +4,11 @@ from PySide6.QtCore import QSize
 from PySide6.QtGui import QIcon
 import pytest
 
-from persona_atlas import main as app_main
-from persona_atlas.corpus.deployment import is_corpus_ready
-from persona_atlas.paths import resolve_app_paths
-from persona_atlas.storage.database import DatabaseMigrationError
-from persona_atlas.ui.style import APP_STYLE
+from mind_spark import main as app_main
+from mind_spark.corpus.deployment import is_corpus_ready
+from mind_spark.paths import resolve_app_paths
+from mind_spark.storage.database import DatabaseMigrationError
+from mind_spark.ui.style import APP_STYLE
 
 
 def test_create_main_window_initializes_storage_and_window(
@@ -23,7 +23,7 @@ def test_create_main_window_initializes_storage_and_window(
     qtbot.addWidget(window)
 
     assert paths.user_db.is_file()
-    assert window.windowTitle() == "Persona Atlas"
+    assert window.windowTitle() == "Mind Spark"
     assert window.size() == QSize(1200, 800)
     assert window.minimumSize() == QSize(900, 600)
     assert window.centralWidget() is not None
@@ -32,12 +32,12 @@ def test_create_main_window_initializes_storage_and_window(
 def test_application_appearance_uses_the_shared_global_style(qapp) -> None:
     qapp.setWindowIcon(QIcon())
     app_main.configure_application_appearance(qapp)
-    chrome_filter = qapp._persona_window_chrome_filter
+    chrome_filter = qapp._mind_spark_window_chrome_filter
     app_main.configure_application_appearance(qapp)
 
     assert qapp.styleSheet() == APP_STYLE
     assert not qapp.windowIcon().isNull()
-    assert qapp._persona_window_chrome_filter is chrome_filter
+    assert qapp._mind_spark_window_chrome_filter is chrome_filter
 
 
 def test_database_upgrade_failure_stops_before_window_creation(
@@ -117,7 +117,7 @@ def test_main_shows_a_log_independent_error_when_data_directory_is_unwritable(
     assert not window_was_created
     assert messages == [
         (
-            "Persona Atlas 无法启动",
+            "Mind Spark 无法启动",
             "当前启动方式无法访问统一数据目录：\n"
             f"{paths.root}\n\n"
             "程序没有创建另一套数据。请从文件资源管理器运行应用，"
@@ -125,3 +125,78 @@ def test_main_shows_a_log_independent_error_when_data_directory_is_unwritable(
         )
     ]
     assert not paths.user_db.exists()
+
+
+def test_window_migrates_old_history_before_checking_corpus(qtbot, monkeypatch, tmp_path):
+    from mind_spark.agent.context import ConversationSummary
+    from mind_spark.agent.final_response import EvidenceClaim, FinalResponse
+    from mind_spark.agent.runner import TraceEvent
+    from mind_spark.llm.settings import ModelSettings
+    from mind_spark.storage.conversations import ConversationStore
+    from mind_spark.storage.database import initialize_user_database
+    from tests.unit.storage.test_conversations import fragment
+
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    conversation = store.create_conversation("改名前的会话")
+    started = store.start_run(conversation.id, "历史问题")
+    evidence = fragment()
+    response = FinalResponse("历史回答", (EvidenceClaim("历史回答", "direct", (evidence,)),))
+    trace = (TraceEvent(0, "context_compressed", 1, {"through_sequence": 1}),
+             TraceEvent(1, "model_response", 12, {"content": "历史响应"}))
+    messages = [{"role": "assistant", "content": '{"answer":"历史回答","evidence":[]}',
+                 "reasoning_content": "历史思考"}]
+    store.complete_run(started.run_id, messages, response, trace,
+                       summary_update=ConversationSummary("历史摘要", 1))
+    store.save_model_settings(ModelSettings(max_agent_iterations=12), key_revision=3)
+    saved_messages = store.load_messages(conversation.id)
+    answer_id = saved_messages[-1].id
+    saved_evidence = store.load_evidence(answer_id)
+    assert saved_evidence[0].fragments[0].fragment_id == evidence.fragment_id
+    store.close()
+    original = paths.corpus / evidence.source_file
+    original.parent.mkdir(parents=True, exist_ok=True)
+    original.write_bytes(b"original source")
+    old = tmp_path / "PersonaAtlas"
+    if paths.root != old:
+        paths.root.rename(old)
+    before = {p.relative_to(old): p.read_bytes() for p in old.rglob("*") if p.is_file()}
+
+    def check_corpus(migrated):
+        assert migrated.root == tmp_path / "MindSpark"
+        assert not old.exists()
+        assert all((migrated.root / relative).read_bytes() == content
+                   for relative, content in before.items())
+
+    monkeypatch.setattr(app_main, "ensure_bundled_corpus_installed", check_corpus)
+    window = app_main.create_main_window(resolve_app_paths(tmp_path))
+    qtbot.addWidget(window)
+    restored = ConversationStore(resolve_app_paths(tmp_path).user_db)
+    assert restored.load_messages(conversation.id) == saved_messages
+    assert restored.load_evidence(answer_id) == saved_evidence
+    assert restored.load_trace(started.run_id) == trace
+    assert restored.load_summary(conversation.id).content == "历史摘要"
+    assert restored.load_model_settings().settings.max_agent_iterations == 12
+    assert restored.load_model_settings().key_revision == 3
+    restored.close()
+
+
+def test_main_reports_both_conflicting_data_paths_without_creating_logs(monkeypatch, tmp_path):
+    old, new = tmp_path / "PersonaAtlas", tmp_path / "MindSpark"
+    old.mkdir()
+    new.mkdir()
+    paths = resolve_app_paths(tmp_path)
+    messages = []
+    monkeypatch.setattr(app_main, "QApplication", lambda _args: object())
+    monkeypatch.setattr(app_main, "configure_application_appearance", lambda _app: None)
+    monkeypatch.setattr(app_main, "resolve_app_paths", lambda: paths)
+    monkeypatch.setattr(app_main.QMessageBox, "critical", lambda _p, title, msg: messages.append(msg))
+    class FakeWindow:
+        def show(self):
+            pytest.fail("conflicting data directories must prevent startup")
+    monkeypatch.setattr(app_main, "create_main_window", lambda _p: FakeWindow())
+
+    assert app_main.main() == 1
+    assert str(old) in messages[0] and str(new) in messages[0]
+    assert not (old / "logs").exists() and not (new / "logs").exists()

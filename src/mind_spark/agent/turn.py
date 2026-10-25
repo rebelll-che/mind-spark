@@ -6,14 +6,14 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Protocol
 
-from persona_atlas.agent.context import (
+from mind_spark.agent.context import (
     ContextTooLongError,
     ConversationSummary,
     SummaryAttempt,
     SummaryCallError,
 )
-from persona_atlas.agent.final_response import FinalResponse
-from persona_atlas.agent.runner import (
+from mind_spark.agent.final_response import FinalResponse
+from mind_spark.agent.runner import (
     AgentErrorCode,
     AgentRunError,
     AgentRunner,
@@ -21,8 +21,8 @@ from persona_atlas.agent.runner import (
     TraceEvent,
     TraceKind,
 )
-from persona_atlas.storage.conversations import StoredMessage
-from persona_atlas.retrieval.search import RetrievalError
+from mind_spark.storage.conversations import StoredMessage
+from mind_spark.retrieval.search import RetrievalError
 
 
 class ContextPreparer(Protocol):

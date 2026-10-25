@@ -4,7 +4,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
-from persona_atlas.corpus.conversion import CorpusConversionError, convert_source
+from mind_spark.corpus.conversion import CorpusConversionError, convert_source
 
 
 @pytest.mark.parametrize("suffix", [".md", ".txt"])

@@ -10,7 +10,7 @@ from typing import Any
 
 from tokenizers import Tokenizer
 
-from persona_atlas.llm.deepseek_v41.encoding import encode_messages
+from mind_spark.llm.deepseek_v41.encoding import encode_messages
 
 
 class DeepSeekV41TokenCounter:

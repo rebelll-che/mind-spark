@@ -7,7 +7,7 @@ import json
 import re
 from typing import Any, Mapping
 
-from persona_atlas.retrieval.search import CorpusFragment
+from mind_spark.retrieval.search import CorpusFragment
 
 
 _FRAGMENT_ID = re.compile(r"frag_[0-9a-f]{16}")

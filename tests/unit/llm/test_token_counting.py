@@ -1,15 +1,15 @@
 from hashlib import sha256
 from pathlib import Path
 
-from persona_atlas.agent.runner import SEARCH_TOOL
-from persona_atlas.llm.client import DeepSeekClient
-from persona_atlas.llm.deepseek_v41.encoding import encode_messages
-from persona_atlas.llm.settings import ModelSettings
-from persona_atlas.llm.token_counting import DeepSeekV41TokenCounter
+from mind_spark.agent.runner import SEARCH_TOOL
+from mind_spark.llm.client import DeepSeekClient
+from mind_spark.llm.deepseek_v41.encoding import encode_messages
+from mind_spark.llm.settings import ModelSettings
+from mind_spark.llm.token_counting import DeepSeekV41TokenCounter
 
 
 def test_pinned_renderer_and_tokenizer_match_the_fixed_offline_sample() -> None:
-    resources = Path(__file__).parents[3] / "src" / "persona_atlas" / "llm" / "deepseek_v41"
+    resources = Path(__file__).parents[3] / "src" / "mind_spark" / "llm" / "deepseek_v41"
     renderer_path = resources / "encoding.py"
     tokenizer_path = resources / "tokenizer.json"
 

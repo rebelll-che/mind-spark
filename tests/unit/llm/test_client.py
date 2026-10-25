@@ -3,8 +3,8 @@ from threading import Event, Thread
 
 import pytest
 
-from persona_atlas.llm.client import DeepSeekClient, ModelRequestCancelled
-from persona_atlas.llm.settings import ModelSettings
+from mind_spark.llm.client import DeepSeekClient, ModelRequestCancelled
+from mind_spark.llm.settings import ModelSettings
 
 
 class FakeCompletions:
@@ -265,7 +265,7 @@ def test_sdk_client_disables_automatic_paid_retries(monkeypatch) -> None:
         captured.update(kwargs)
         return FakeOpenAI(FakeCompletions([]))
 
-    monkeypatch.setattr("persona_atlas.llm.client.OpenAI", fake_openai)
+    monkeypatch.setattr("mind_spark.llm.client.OpenAI", fake_openai)
 
     DeepSeekClient(ModelSettings(), "secret")
 
@@ -512,7 +512,7 @@ def test_owned_sdk_client_is_rebuilt_after_create_stage_cancel(monkeypatch) -> N
         created.append(value)
         return value
 
-    monkeypatch.setattr("persona_atlas.llm.client.OpenAI", factory)
+    monkeypatch.setattr("mind_spark.llm.client.OpenAI", factory)
     client = DeepSeekClient(ModelSettings(), "secret")
     first_errors: list[BaseException] = []
 

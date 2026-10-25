@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 
-from persona_atlas.paths import AppPaths, ensure_app_directories
+from mind_spark.paths import AppPaths, ensure_app_directories
 
 Migration = Callable[[sqlite3.Connection], None]
 
@@ -194,7 +194,7 @@ def initialize_user_database(paths: AppPaths) -> None:
         raise DatabaseMigrationError("the user database has an invalid version")
     if current_version > CURRENT_SCHEMA_VERSION:
         raise DatabaseMigrationError(
-            "the user database was created by a newer Persona Atlas version"
+            "the user database was created by a newer Mind Spark version"
         )
     if current_version == CURRENT_SCHEMA_VERSION:
         return

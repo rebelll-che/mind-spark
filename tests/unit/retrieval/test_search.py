@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from persona_atlas.corpus.indexing import build_index
-from persona_atlas.retrieval.search import (
+from mind_spark.corpus.indexing import build_index
+from mind_spark.retrieval.search import (
     RetrievalError,
     SearchSession,
     load_fragments,

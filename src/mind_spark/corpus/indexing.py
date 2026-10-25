@@ -14,7 +14,7 @@ import stat
 
 import jieba
 
-from persona_atlas.corpus.work_document import (
+from mind_spark.corpus.work_document import (
     MaterialMetadata,
     WorkDocument,
     WorkDocumentError,

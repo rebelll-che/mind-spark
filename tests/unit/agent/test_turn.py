@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from persona_atlas.agent.context import (
+from mind_spark.agent.context import (
     ContextBuilder,
     ContextPlan,
     ContextTooLongError,
@@ -12,8 +12,8 @@ from persona_atlas.agent.context import (
     SummaryAttempt,
     SummaryCallError,
 )
-from persona_atlas.agent.final_response import FinalResponse
-from persona_atlas.agent.runner import (
+from mind_spark.agent.final_response import FinalResponse
+from mind_spark.agent.runner import (
     AgentErrorCode,
     AgentRunError,
     AgentRunResult,
@@ -21,12 +21,12 @@ from persona_atlas.agent.runner import (
     TraceEvent,
     TraceKind,
 )
-from persona_atlas.agent.turn import AgentTurn, AgentTurnError
-from persona_atlas.llm.client import ModelDelta, SummaryResult, ToolCallDelta
-from persona_atlas.paths import resolve_app_paths
-from persona_atlas.retrieval.search import RetrievalError, SearchResponse
-from persona_atlas.storage.conversations import ConversationStore, StoredMessage
-from persona_atlas.storage.database import initialize_user_database
+from mind_spark.agent.turn import AgentTurn, AgentTurnError
+from mind_spark.llm.client import ModelDelta, SummaryResult, ToolCallDelta
+from mind_spark.paths import resolve_app_paths
+from mind_spark.retrieval.search import RetrievalError, SearchResponse
+from mind_spark.storage.conversations import ConversationStore, StoredMessage
+from mind_spark.storage.database import initialize_user_database
 
 
 class FakeContextBuilder:

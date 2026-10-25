@@ -6,7 +6,7 @@ from PySide6.QtGui import QIcon, QImage
 
 
 def test_application_icon_assets_are_loadable_at_required_sizes(qapp) -> None:
-    package_root = Path(str(resources.files("persona_atlas")))
+    package_root = Path(str(resources.files("mind_spark")))
     png_path = package_root / "assets" / "app-icon.png"
     ico_path = package_root / "assets" / "app-icon.ico"
 

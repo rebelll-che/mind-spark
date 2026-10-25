@@ -34,9 +34,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from persona_atlas.agent.runner import TraceRecord
-from persona_atlas.storage.conversations import redact_authentication
-from persona_atlas.ui.evidence import EvidencePanel
+from mind_spark.agent.runner import TraceRecord
+from mind_spark.storage.conversations import redact_authentication
+from mind_spark.ui.evidence import EvidencePanel
 
 
 class _TraceLineNumberArea(QWidget):

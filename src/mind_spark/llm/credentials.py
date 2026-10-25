@@ -6,7 +6,7 @@ from typing import Protocol
 
 import keyring
 
-from persona_atlas.llm.settings import ModelSettings
+from mind_spark.llm.settings import ModelSettings
 
 
 class CredentialBackend(Protocol):
@@ -31,28 +31,37 @@ class ApiKeyStore:
 
     @staticmethod
     def _service(settings: ModelSettings) -> str:
-        return f"PersonaAtlas:{settings.base_url}"
+        return f"MindSpark:{settings.base_url}"
 
     @staticmethod
-    def _legacy_service(settings: ModelSettings) -> str:
-        return f"PersonaAtlas:deepseek:{settings.base_url}"
+    def _legacy_services(settings: ModelSettings) -> tuple[str, str]:
+        return (
+            f"PersonaAtlas:{settings.base_url}",
+            f"PersonaAtlas:deepseek:{settings.base_url}",
+        )
 
     def _delete_legacy(self, settings: ModelSettings) -> None:
-        service = self._legacy_service(settings)
-        if self._backend.get_password(service, self._USERNAME) is not None:
-            self._backend.delete_password(service, self._USERNAME)
+        for service in self._legacy_services(settings):
+            if self._backend.get_password(service, self._USERNAME) is not None:
+                self._backend.delete_password(service, self._USERNAME)
+
+    def _write_verified(self, service: str, api_key: str) -> None:
+        self._backend.set_password(service, self._USERNAME, api_key)
+        if self._backend.get_password(service, self._USERNAME) != api_key:
+            raise RuntimeError("credential write verification failed")
 
     def load(self, settings: ModelSettings) -> str | None:
         try:
             service = self._service(settings)
             current = self._backend.get_password(service, self._USERNAME)
             if current is None:
-                current = self._backend.get_password(self._legacy_service(settings), self._USERNAME)
+                for legacy in self._legacy_services(settings):
+                    current = self._backend.get_password(legacy, self._USERNAME)
+                    if current is not None:
+                        break
                 if current is None:
                     return None
-                self._backend.set_password(service, self._USERNAME, current)
-                if self._backend.get_password(service, self._USERNAME) != current:
-                    raise RuntimeError("credential migration verification failed")
+                self._write_verified(service, current)
             self._delete_legacy(settings)
             return current
         except Exception as error:
@@ -62,9 +71,7 @@ class ApiKeyStore:
         if not api_key.strip():
             raise ValueError("API key must not be empty")
         try:
-            self._backend.set_password(
-                self._service(settings), self._USERNAME, api_key
-            )
+            self._write_verified(self._service(settings), api_key)
             self._delete_legacy(settings)
         except Exception as error:
             raise CredentialStoreError("credential backend could not save API key") from error

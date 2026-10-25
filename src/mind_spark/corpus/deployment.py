@@ -11,13 +11,13 @@ import sqlite3
 import stat
 import sys
 
-from persona_atlas.corpus.indexing import (
+from mind_spark.corpus.indexing import (
     check_index_current,
     IndexBuildError,
     IndexBuildResult,
     build_index,
 )
-from persona_atlas.corpus.work_document import WorkDocumentError, load_work_document
+from mind_spark.corpus.work_document import WorkDocumentError, load_work_document
 
 
 class CorpusDeploymentError(RuntimeError):

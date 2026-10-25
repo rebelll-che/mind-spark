@@ -5,17 +5,17 @@ import sqlite3
 
 import pytest
 
-from persona_atlas.agent.context import ConversationSummary
-from persona_atlas.agent.final_response import EvidenceClaim, FinalResponse
-from persona_atlas.agent.runner import AgentRunner, LegacyTraceEvent, TraceEvent, TraceKind
-from persona_atlas.paths import resolve_app_paths
-from persona_atlas.llm.settings import ModelSettings
-from persona_atlas.llm.settings import SettingsError
-from persona_atlas.llm.client import ModelDelta
-from persona_atlas.retrieval.search import CorpusFragment
-from persona_atlas.storage.conversations import ConversationStore
-from persona_atlas.storage import conversations
-from persona_atlas.storage.database import initialize_user_database
+from mind_spark.agent.context import ConversationSummary
+from mind_spark.agent.final_response import EvidenceClaim, FinalResponse
+from mind_spark.agent.runner import AgentRunner, LegacyTraceEvent, TraceEvent, TraceKind
+from mind_spark.paths import resolve_app_paths
+from mind_spark.llm.settings import ModelSettings
+from mind_spark.llm.settings import SettingsError
+from mind_spark.llm.client import ModelDelta
+from mind_spark.retrieval.search import CorpusFragment
+from mind_spark.storage.conversations import ConversationStore
+from mind_spark.storage import conversations
+from mind_spark.storage.database import initialize_user_database
 
 
 def fragment() -> CorpusFragment:
@@ -118,7 +118,7 @@ def test_failed_file_migration_keeps_legacy_configuration(tmp_path, monkeypatch)
     store._connection.execute("INSERT INTO settings VALUES ('model_connection', ?)",
                               (json.dumps(legacy),))
     store._connection.commit()
-    from persona_atlas.llm import settings as settings_module
+    from mind_spark.llm import settings as settings_module
     def deny_replace(*args):
         raise PermissionError("locked")
     monkeypatch.setattr(settings_module.os, "replace", deny_replace)

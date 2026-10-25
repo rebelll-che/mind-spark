@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from persona_atlas.corpus import cli
-from persona_atlas.paths import DataDirectoryUnavailableError
+from mind_spark.corpus import cli
+from mind_spark.paths import DataDirectoryUnavailableError
 
 
 def test_convert_command_writes_draft_without_overwriting_existing_file(

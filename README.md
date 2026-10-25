@@ -1,8 +1,8 @@
-# Persona Atlas
+# Mind Spark
 
 > 当前状态：首个产品版本 `v0.1.0` 正在验收，详细进度以[当前版本入口](docs/versions/current/README.md)为准。
 
-Persona Atlas 基于人物公开或已授权的书籍、文章、访谈等资料，构建有证据、可追溯、能够呈现观点演变的人物思想模型。
+Mind Spark 基于人物公开或已授权的书籍、文章、访谈等资料，构建有证据、可追溯、能够呈现观点演变的人物思想模型。
 
 ## 文档导航
 
@@ -20,7 +20,7 @@ Persona Atlas 基于人物公开或已授权的书籍、文章、访谈等资料
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m persona_atlas.main
+.\.venv\Scripts\python.exe -m mind_spark.main
 ```
 
 运行现有测试：
@@ -32,13 +32,13 @@ python -m venv .venv
 维护者可以把一份来源文件转换成待人工检查的 Markdown 草稿：
 
 ```powershell
-.\.venv\Scripts\persona-atlas-corpus.exe convert <来源文件> <输出.md>
+.\.venv\Scripts\mind-spark-corpus.exe convert <来源文件> <输出.md>
 ```
 
 检查完成并按批准格式组成完整语料包后，可以校验九部必需作品并生成本地索引：
 
 ```powershell
-.\.venv\Scripts\persona-atlas-corpus.exe prepare <语料包目录>
+.\.venv\Scripts\mind-spark-corpus.exe prepare <语料包目录>
 ```
 
 九部真实作品不会进入 Git 跟踪或未来未经授权的公开发布包；当前本地个人验收包会携带本机已经准入的固定语料，并在首次启动时自动安装。以上命令只供项目维护者转换、检查或排查语料，普通用户不需要运行。
@@ -46,11 +46,11 @@ python -m venv .venv
 ## 当前结构
 
 ```text
-persona-atlas/
+mind-spark/
 ├─ README.md               # 项目入口和当前状态
 ├─ AGENTS.md               # 当前有效的项目协作与管理规则
 ├─ pyproject.toml          # Python 项目、依赖和测试配置
-├─ src/persona_atlas/      # 当前产品代码
+├─ src/mind_spark/      # 当前产品代码
 ├─ tests/                  # 自动测试
 └─ docs/
    ├─ product.md           # 产品定位、原则和跨版本演进路线

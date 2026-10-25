@@ -12,8 +12,8 @@ from typing import Any
 import httpx
 from openai import OpenAI
 
-from persona_atlas.llm.settings import ModelSettings
-from persona_atlas.llm.token_counting import DeepSeekV41TokenCounter
+from mind_spark.llm.settings import ModelSettings
+from mind_spark.llm.token_counting import DeepSeekV41TokenCounter
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +205,7 @@ class DeepSeekClient:
     ) -> dict[str, Any]:
         """Return the exact request used to check an empty-evidence answer."""
 
-        system_prompt = """你是 Persona Atlas 的空依据回答边界检查器。
+        system_prompt = """你是 Mind Spark 的空依据回答边界检查器。
 只检查候选回答能否在没有人物材料的情况下交给用户，不回答用户的问题，也不搜索材料。
 
 候选回答出现或暗示以下内容时返回 retry：人物的真实经历、行为、身体或心理状态、

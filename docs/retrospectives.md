@@ -1,4 +1,4 @@
-# Persona Atlas 项目总结与复盘
+# Mind Spark 项目总结与复盘
 
 本文件按实际阶段集中保存项目总结、复盘和典型案例，涉及具体版本时注明版本号。日期只说明记录时间，不用于划分文件。阶段总结说明完成了什么、怎样实现和还有什么遗留问题；复盘分析问题为什么发生、怎样解决以及以后如何检查。具体变更过程仍以版本 `development-log.md` 和项目 `management-log.md` 为准。
 
@@ -186,12 +186,12 @@ Trace 当前使用五种明确事件：模型请求、模型响应、工具结�
 
 | 要了解的部分 | 代码入口 |
 | --- | --- |
-| 格式转换、正式文本及片段索引 | [conversion.py](../src/persona_atlas/corpus/conversion.py)、[work_document.py](../src/persona_atlas/corpus/work_document.py)、[indexing.py](../src/persona_atlas/corpus/indexing.py) |
-| 查询、排序、返回结果与本次运行去重 | [search.py](../src/persona_atlas/retrieval/search.py) |
-| 主 Agent 循环、工具定义、纠错、上限与 Trace | [runner.py](../src/persona_atlas/agent/runner.py) |
-| 请求上下文、压缩及一次运行的结果整理 | [context.py](../src/persona_atlas/agent/context.py)、[turn.py](../src/persona_atlas/agent/turn.py) |
-| 在线模型请求、流式字段及最终 JSON 解析 | [client.py](../src/persona_atlas/llm/client.py)、[final_response.py](../src/persona_atlas/agent/final_response.py) |
-| 会话保存恢复与材料卡片 | [conversations.py](../src/persona_atlas/storage/conversations.py)、[evidence.py](../src/persona_atlas/ui/evidence.py) |
+| 格式转换、正式文本及片段索引 | [conversion.py](../src/mind_spark/corpus/conversion.py)、[work_document.py](../src/mind_spark/corpus/work_document.py)、[indexing.py](../src/mind_spark/corpus/indexing.py) |
+| 查询、排序、返回结果与本次运行去重 | [search.py](../src/mind_spark/retrieval/search.py) |
+| 主 Agent 循环、工具定义、纠错、上限与 Trace | [runner.py](../src/mind_spark/agent/runner.py) |
+| 请求上下文、压缩及一次运行的结果整理 | [context.py](../src/mind_spark/agent/context.py)、[turn.py](../src/mind_spark/agent/turn.py) |
+| 在线模型请求、流式字段及最终 JSON 解析 | [client.py](../src/mind_spark/llm/client.py)、[final_response.py](../src/mind_spark/agent/final_response.py) |
+| 会话保存恢复与材料卡片 | [conversations.py](../src/mind_spark/storage/conversations.py)、[evidence.py](../src/mind_spark/ui/evidence.py) |
 
 跨版本的当前模块和数据流以[技术结构](architecture.md)为准；本节保留首版实现和取舍，后续版本改变方案时不把这段历史改写成新方案。源码链接方便阅读，核对首版时应使用本章注明的代码基线。
 

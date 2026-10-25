@@ -2,20 +2,20 @@ from pathlib import Path
 
 import pytest
 
-from persona_atlas import paths as app_paths
-from persona_atlas.paths import (
+from mind_spark import paths as app_paths
+from mind_spark.paths import (
     DataDirectoryUnavailableError,
     ensure_app_directories,
     resolve_app_paths,
 )
 
 
-def test_resolve_app_paths_uses_persona_atlas_under_local_app_data(
+def test_resolve_app_paths_uses_mind_spark_under_local_app_data(
     tmp_path: Path,
 ) -> None:
     paths = resolve_app_paths(tmp_path)
 
-    assert paths.root == tmp_path / "PersonaAtlas"
+    assert paths.root == tmp_path / "MindSpark"
     assert paths.user_db == paths.root / "user.db"
     assert paths.backups == paths.root / "backups"
     assert paths.corpus == paths.root / "corpus"
@@ -46,8 +46,8 @@ def test_windows_default_ignores_rewritten_local_app_data(
 
     paths = resolve_app_paths()
 
-    assert paths.root == canonical_local / "PersonaAtlas"
-    assert not (sandbox_local / "PersonaAtlas").exists()
+    assert paths.root == canonical_local / "MindSpark"
+    assert not (sandbox_local / "MindSpark").exists()
 
 
 @pytest.mark.skipif(app_paths.sys.platform != "win32", reason="Windows only")
@@ -63,8 +63,8 @@ def test_windows_default_uses_the_physical_known_folder(
 
     paths = resolve_app_paths()
 
-    assert paths.root == expected_local / "PersonaAtlas"
-    assert paths.root != tmp_path / "rewritten" / "PersonaAtlas"
+    assert paths.root == expected_local / "MindSpark"
+    assert paths.root != tmp_path / "rewritten" / "MindSpark"
 
 
 def test_windows_packaged_process_is_rejected_before_path_lookup(
@@ -119,3 +119,64 @@ def test_ensure_app_directories_creates_directories_without_database_files(
     assert paths.logs.is_dir()
     assert not paths.user_db.exists()
     assert not paths.index_db.exists()
+
+
+def test_old_data_moves_intact_before_new_directories_are_created(tmp_path):
+    old = tmp_path / "PersonaAtlas"
+    contents = {
+        "user.db": b"existing database",
+        "settings.json": b'{"model":"configured"}',
+        "corpus/originals/work/source.txt": b"source unchanged",
+        "corpus/works/work.md": b"markdown unchanged",
+        "corpus/index.db": b"existing index",
+        "logs/app.log": b"historical logs",
+        "backups/user.db": b"backup unchanged",
+    }
+    for relative, content in contents.items():
+        file = old / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(content)
+    paths = resolve_app_paths(tmp_path)
+    assert old.is_dir()  # Resolving paths must not perform the migration.
+    assert not (tmp_path / "MindSpark").exists()
+
+    ensure_app_directories(paths)
+    ensure_app_directories(resolve_app_paths(tmp_path))
+
+    assert not old.exists()
+    assert {str(p.relative_to(paths.root)).replace("\\", "/"): p.read_bytes()
+            for p in paths.root.rglob("*") if p.is_file()} == contents
+
+
+def test_old_and_new_data_conflict_leaves_both_untouched(tmp_path):
+    old, new = tmp_path / "PersonaAtlas", tmp_path / "MindSpark"
+    for directory, content in ((old, b"old"), (new, b"new")):
+        directory.mkdir()
+        (directory / "user.db").write_bytes(content)
+
+    with pytest.raises(DataDirectoryUnavailableError) as caught:
+        ensure_app_directories(resolve_app_paths(tmp_path))
+
+    assert str(old) in str(caught.value) and str(new) in str(caught.value)
+    assert (old / "user.db").read_bytes() == b"old"
+    assert (new / "user.db").read_bytes() == b"new"
+    assert not (new / "corpus").exists()
+
+
+def test_failed_directory_move_keeps_old_data_without_empty_replacement(tmp_path, monkeypatch):
+    old = tmp_path / "PersonaAtlas"
+    old.mkdir()
+    (old / "user.db").write_bytes(b"history")
+
+    def locked(*args):
+        raise PermissionError("directory is in use")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", locked)
+        with pytest.raises(DataDirectoryUnavailableError, match="关闭"):
+            ensure_app_directories(resolve_app_paths(tmp_path))
+        assert (old / "user.db").read_bytes() == b"history"
+        assert not (tmp_path / "MindSpark").exists()
+
+    ensure_app_directories(resolve_app_paths(tmp_path))
+    assert (tmp_path / "MindSpark" / "user.db").read_bytes() == b"history"

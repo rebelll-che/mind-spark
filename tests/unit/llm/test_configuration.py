@@ -3,15 +3,15 @@ from dataclasses import replace
 
 import pytest
 
-from persona_atlas.llm.configuration import (
+from mind_spark.llm.configuration import (
     ModelConnectionManager,
     StaleConnectionTestError,
 )
-from persona_atlas.llm.credentials import ApiKeyStore
-from persona_atlas.llm.settings import ModelSettings
-from persona_atlas.paths import resolve_app_paths
-from persona_atlas.storage.conversations import ConversationStore
-from persona_atlas.storage.database import initialize_user_database
+from mind_spark.llm.credentials import ApiKeyStore
+from mind_spark.llm.settings import ModelSettings
+from mind_spark.paths import resolve_app_paths
+from mind_spark.storage.conversations import ConversationStore
+from mind_spark.storage.database import initialize_user_database
 
 
 class FakeBackend:

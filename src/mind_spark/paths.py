@@ -1,4 +1,4 @@
-"""Local filesystem paths used by Persona Atlas."""
+"""Local filesystem paths used by Mind Spark."""
 
 from __future__ import annotations
 
@@ -135,7 +135,7 @@ def resolve_app_paths(local_app_data: Path | None = None) -> AppPaths:
                 )
             local_app_data = Path(configured_path)
 
-    root = local_app_data / "PersonaAtlas"
+    root = local_app_data / "MindSpark"
     corpus = root / "corpus"
     return AppPaths(
         root=root,
@@ -150,7 +150,25 @@ def resolve_app_paths(local_app_data: Path | None = None) -> AppPaths:
 
 
 def ensure_app_directories(paths: AppPaths) -> None:
-    """Create directories needed by the app without creating database files."""
+    """Move the previous brand's data before creating any new application files."""
+
+    legacy_root = paths.root.with_name("PersonaAtlas")
+    if legacy_root.exists():
+        if paths.root.exists():
+            raise DataDirectoryUnavailableError(
+                "发现两份应用数据目录，程序没有覆盖或合并：\n"
+                f"{legacy_root}\n{paths.root}\n"
+                "请先确认要保留的数据目录，再重新启动。"
+            )
+        try:
+            # On Windows rename never overwrites an existing destination.
+            legacy_root.rename(paths.root)
+        except OSError as error:
+            raise DataDirectoryUnavailableError(
+                "无法迁移原有应用数据，程序没有创建空白替代目录：\n"
+                f"{legacy_root} → {paths.root}\n"
+                "请关闭旧应用及语料维护命令，确认目录权限后重试。"
+            ) from error
 
     for directory in (
         paths.root,

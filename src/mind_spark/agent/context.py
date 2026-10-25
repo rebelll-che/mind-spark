@@ -10,7 +10,7 @@ from pathlib import Path
 from time import monotonic, sleep
 from typing import Any, Protocol
 
-from persona_atlas.agent.runner import (
+from mind_spark.agent.runner import (
     AgentErrorCode,
     AgentRunError,
     SEARCH_TOOL,
@@ -18,14 +18,14 @@ from persona_atlas.agent.runner import (
     provider_retry_delay,
     provider_error_details,
 )
-from persona_atlas.llm.client import ModelRequestCancelled, SummaryResult
-from persona_atlas.retrieval.search import (
+from mind_spark.llm.client import ModelRequestCancelled, SummaryResult
+from mind_spark.retrieval.search import (
     CorpusFragment,
     RetrievalError,
     load_fragments,
     read_corpus_digest,
 )
-from persona_atlas.storage.conversations import StoredMessage
+from mind_spark.storage.conversations import StoredMessage
 
 
 class ContextTooLongError(RuntimeError):

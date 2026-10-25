@@ -1,15 +1,15 @@
 from pathlib import Path
 
-from persona_atlas.agent.final_response import FinalResponse
-from persona_atlas.agent.runner import AgentErrorCode, TraceEvent
-from persona_atlas.agent.turn import AgentTurnError, AgentTurnResult
-from persona_atlas.llm.settings import ModelSettings
-from persona_atlas.paths import resolve_app_paths
-from persona_atlas.ui.worker import AgentWorker, _safe_failure, failure_needs_settings
+from mind_spark.agent.final_response import FinalResponse
+from mind_spark.agent.runner import AgentErrorCode, TraceEvent
+from mind_spark.agent.turn import AgentTurnError, AgentTurnResult
+from mind_spark.llm.settings import ModelSettings
+from mind_spark.paths import resolve_app_paths
+from mind_spark.ui.worker import AgentWorker, _safe_failure, failure_needs_settings
 
 
 def test_runtime_file_settings_reach_runner_context_and_client(tmp_path):
-    from persona_atlas.ui.worker import _default_turn
+    from mind_spark.ui.worker import _default_turn
     settings = ModelSettings(max_agent_iterations=3, max_auto_retries=2, run_timeout_seconds=99,
                              max_output_tokens=1000, summary_max_output_tokens=300,
                              checker_max_output_tokens=200, connect_timeout_seconds=7,

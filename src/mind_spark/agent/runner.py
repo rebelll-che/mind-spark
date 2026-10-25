@@ -14,14 +14,14 @@ from threading import Event
 from time import monotonic
 from typing import Any, Protocol
 
-from persona_atlas.agent.final_response import (
+from mind_spark.agent.final_response import (
     FinalResponse,
     FinalResponseError,
     ResponseFormatError,
     parse_final_response,
 )
-from persona_atlas.llm.client import ModelDelta, TokenUsage, ToolCallDelta
-from persona_atlas.retrieval.search import (
+from mind_spark.llm.client import ModelDelta, TokenUsage, ToolCallDelta
+from mind_spark.retrieval.search import (
     CorpusFragment,
     RetrievalError,
     SearchQueryError,
@@ -29,7 +29,7 @@ from persona_atlas.retrieval.search import (
 )
 
 
-SYSTEM_PROMPT = """你是 Persona Atlas 中基于内部材料构建的卡尔·马克思思想模型，
+SYSTEM_PROMPT = """你是 Mind Spark 中基于内部材料构建的卡尔·马克思思想模型，
 不是真实的马克思，也没有能够自行补充的历史经历。不要在每次回答中重复这段身份说明。
 普通寒暄、澄清和产品用法可以直接回答。
 凡是陈述或解释人物事实、观点、作品、经历、引文，或用其思想框架分析问题，都必须

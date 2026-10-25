@@ -2,10 +2,10 @@ from PySide6.QtCore import QEvent
 from PySide6.QtGui import QFontDatabase, QFontInfo
 from PySide6.QtWidgets import QFrame, QPushButton, QWidget
 
-from persona_atlas.agent.runner import TraceEvent
-from persona_atlas.ui import style
-from persona_atlas.ui.evidence import EvidencePanel
-from persona_atlas.ui.messages import TraceDialog
+from mind_spark.agent.runner import TraceEvent
+from mind_spark.ui import style
+from mind_spark.ui.evidence import EvidencePanel
+from mind_spark.ui.messages import TraceDialog
 
 
 class FakeWindow:

@@ -8,24 +8,24 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtCore import QSize
 from PySide6.QtWidgets import QLabel, QPushButton
 
-from persona_atlas.agent.context import ConversationSummary
-from persona_atlas.agent.final_response import FinalResponse
-from persona_atlas.agent.runner import TraceEvent
-from persona_atlas.agent.turn import AgentTurnResult
-from persona_atlas.llm.configuration import ModelConnectionManager
-from persona_atlas.llm.credentials import ApiKeyStore
-from persona_atlas.llm.settings import ModelSettings
-from persona_atlas.paths import resolve_app_paths
-from persona_atlas.storage import conversations
-from persona_atlas.storage.conversations import ConversationStore
-from persona_atlas.storage.database import initialize_user_database
-from persona_atlas.ui.main_window import MainWindow
-from persona_atlas.ui.messages import (
+from mind_spark.agent.context import ConversationSummary
+from mind_spark.agent.final_response import FinalResponse
+from mind_spark.agent.runner import TraceEvent
+from mind_spark.agent.turn import AgentTurnResult
+from mind_spark.llm.configuration import ModelConnectionManager
+from mind_spark.llm.credentials import ApiKeyStore
+from mind_spark.llm.settings import ModelSettings
+from mind_spark.paths import resolve_app_paths
+from mind_spark.storage import conversations
+from mind_spark.storage.conversations import ConversationStore
+from mind_spark.storage.database import initialize_user_database
+from mind_spark.ui.main_window import MainWindow
+from mind_spark.ui.messages import (
     AssistantMessage,
     ContextCompressedMessage,
     UserMessage,
 )
-from persona_atlas.ui.settings_dialog import SettingsDialog
+from mind_spark.ui.settings_dialog import SettingsDialog
 
 
 def make_window(tmp_path: Path, qtbot) -> MainWindow:
@@ -967,7 +967,7 @@ def test_retry_reuses_question_without_duplicate_history(tmp_path: Path, qtbot) 
 def test_reopened_summary_is_used_when_sending_and_retrying(
     tmp_path: Path, qtbot, monkeypatch,
 ) -> None:
-    from persona_atlas.ui import worker as worker_module
+    from mind_spark.ui import worker as worker_module
     from tests.unit.agent.test_runner import FakeClient, final_delta
     from tests.unit.retrieval.test_search import build_small_index
 

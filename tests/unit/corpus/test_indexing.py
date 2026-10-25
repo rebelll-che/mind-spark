@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from persona_atlas.corpus import indexing
+from mind_spark.corpus import indexing
 
 
 def create_work(corpus_root: Path, body: str, *, name: str = "sample") -> Path:

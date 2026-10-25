@@ -1,4 +1,4 @@
-"""The main Persona Atlas desktop window."""
+"""The main Mind Spark desktop window."""
 
 from __future__ import annotations
 
@@ -33,19 +33,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from persona_atlas.paths import AppPaths, resolve_app_paths
-from persona_atlas.agent.context import ConversationSummary
-from persona_atlas.agent.runner import TraceEvent
-from persona_atlas.agent.turn import AgentTurnResult
-from persona_atlas.corpus.deployment import is_corpus_ready
-from persona_atlas.llm.configuration import ModelConnectionManager
-from persona_atlas.llm.settings import SettingsError
-from persona_atlas.agent.runner import execution_limit_notice
-from persona_atlas.llm.credentials import ApiKeyStore
-from persona_atlas.storage.conversations import Conversation, ConversationStore
-from persona_atlas.ui.evidence import format_dates, format_location, format_people
-from persona_atlas.ui.icons import load_application_icon
-from persona_atlas.ui.messages import (
+from mind_spark.paths import AppPaths, resolve_app_paths
+from mind_spark.agent.context import ConversationSummary
+from mind_spark.agent.runner import TraceEvent
+from mind_spark.agent.turn import AgentTurnResult
+from mind_spark.corpus.deployment import is_corpus_ready
+from mind_spark.llm.configuration import ModelConnectionManager
+from mind_spark.llm.settings import SettingsError
+from mind_spark.agent.runner import execution_limit_notice
+from mind_spark.llm.credentials import ApiKeyStore
+from mind_spark.storage.conversations import Conversation, ConversationStore
+from mind_spark.ui.evidence import format_dates, format_location, format_people
+from mind_spark.ui.icons import load_application_icon
+from mind_spark.ui.messages import (
     AssistantMessage,
     ContextCompressedMessage,
     ReasoningPanel,
@@ -53,8 +53,8 @@ from persona_atlas.ui.messages import (
     TraceDialog,
     UserMessage,
 )
-from persona_atlas.ui.settings_dialog import SettingsDialog
-from persona_atlas.ui.worker import AgentWorker, failure_needs_settings
+from mind_spark.ui.settings_dialog import SettingsDialog
+from mind_spark.ui.worker import AgentWorker, failure_needs_settings
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +211,7 @@ class MainWindow(QMainWindow):
         self.developer_mode = False
         self._store_closed = False
 
-        self.setWindowTitle("Persona Atlas")
+        self.setWindowTitle("Mind Spark")
         self.setMinimumSize(900, 600)
         self.resize(1200, 800)
         self._build_interface()
@@ -251,7 +251,7 @@ class MainWindow(QMainWindow):
         brand_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         brand_icon.setPixmap(load_application_icon().pixmap(QSize(30, 30)))
         brand_row.addWidget(brand_icon)
-        brand = QLabel("Persona Atlas", sidebar)
+        brand = QLabel("Mind Spark", sidebar)
         brand.setObjectName("brand")
         brand_row.addWidget(brand)
         brand_row.addStretch(1)
@@ -729,7 +729,7 @@ class MainWindow(QMainWindow):
                 summary_update=result.summary_update,
             )
         except Exception as error:
-            logging.getLogger("persona_atlas").exception(
+            logging.getLogger("mind_spark").exception(
                 "completed answer could not be saved"
             )
             details = {
@@ -760,7 +760,7 @@ class MainWindow(QMainWindow):
                     summary_update=result.summary_update,
                 )
             except Exception:
-                logging.getLogger("persona_atlas").exception(
+                logging.getLogger("mind_spark").exception(
                     "failed run state could not be saved"
                 )
                 self._ephemeral_failures[run_id] = _EphemeralFailure(
@@ -790,7 +790,7 @@ class MainWindow(QMainWindow):
                 summary_update=summary_update,
             )
         except Exception:
-            logging.getLogger("persona_atlas").exception(
+            logging.getLogger("mind_spark").exception(
                 "failed run state could not be saved"
             )
             self._ephemeral_failures[run_id] = _EphemeralFailure(
@@ -817,7 +817,7 @@ class MainWindow(QMainWindow):
                 summary_update=summary_update,
             )
         except Exception:
-            logging.getLogger("persona_atlas").exception(
+            logging.getLogger("mind_spark").exception(
                 "cancelled run state could not be saved"
             )
             self._ephemeral_failures[run_id] = _EphemeralFailure(
@@ -954,7 +954,7 @@ class MainWindow(QMainWindow):
             try:
                 self.store.fail_run(self.active_run_id, "cancelled", None, ())
             except Exception:
-                logging.getLogger("persona_atlas").exception(
+                logging.getLogger("mind_spark").exception(
                     "cancelled run state could not be saved while closing"
                 )
             self.active_run_id = None

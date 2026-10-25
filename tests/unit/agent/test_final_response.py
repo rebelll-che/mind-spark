@@ -2,11 +2,11 @@ import json
 
 import pytest
 
-from persona_atlas.agent.final_response import (
+from mind_spark.agent.final_response import (
     FinalResponseError,
     parse_final_response,
 )
-from persona_atlas.retrieval.search import CorpusFragment
+from mind_spark.retrieval.search import CorpusFragment
 
 
 def fragment(identifier: str, text: str) -> CorpusFragment:

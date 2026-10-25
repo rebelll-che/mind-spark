@@ -2,12 +2,12 @@ import json
 
 import pytest
 
-from persona_atlas.agent.runner import TraceEvent
+from mind_spark.agent.runner import TraceEvent
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QKeySequence, QPaintEvent
 from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QToolButton
 
-from persona_atlas.ui.messages import AssistantMessage, ReasoningPanel, RunStateMessage, TraceDialog
+from mind_spark.ui.messages import AssistantMessage, ReasoningPanel, RunStateMessage, TraceDialog
 
 
 def test_assistant_message_shows_answer_and_folded_evidence_without_ids(qtbot) -> None:
@@ -297,7 +297,7 @@ def test_trace_dialog_wraps_long_json_without_changing_logical_lines_or_copy(
         ) -> None:
             drawn_line_numbers.append((label, y))
 
-    monkeypatch.setattr("persona_atlas.ui.messages.QPainter", RecordingPainter)
+    monkeypatch.setattr("mind_spark.ui.messages.QPainter", RecordingPainter)
     dialog.viewer.paint_line_number_area(
         QPaintEvent(dialog.viewer.line_number_area.rect())
     )

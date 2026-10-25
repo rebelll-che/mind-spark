@@ -9,7 +9,7 @@ import sys
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QWidget
 
-from persona_atlas.ui.icons import ASSET_DIRECTORY
+from mind_spark.ui.icons import ASSET_DIRECTORY
 
 
 DWMWA_BORDER_COLOR = 34

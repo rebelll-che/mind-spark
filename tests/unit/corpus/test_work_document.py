@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from persona_atlas.corpus.work_document import WorkDocumentError, load_work_document
+from mind_spark.corpus.work_document import WorkDocumentError, load_work_document
 
 
 def create_work(
