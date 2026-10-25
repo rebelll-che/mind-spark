@@ -15,6 +15,8 @@ Mind Spark 基于人物公开或已授权的书籍、文章、访谈等资料，
 
 ## 当前可运行内容
 
+本机的新程序位于 `dist/MindSpark/MindSpark.exe`，数据目录为 Windows 当前用户的 `%LOCALAPPDATA%\MindSpark`。本轮只完成代码和数据迁移，项目根目录暂留 `D:\persona-atlas`；后续改根目录时还需要重建开发虚拟环境，不能直接继续使用旧路径的启动器。
+
 当前代码已经形成可运行的桌面应用候选，本机也已部署通过检查的正式语料；输入可用的 API Key 后才能进行真实材料问答。应用尚未通过完整产品验收。使用 Python 3.12 在 PowerShell 中运行：
 
 ```powershell
@@ -50,7 +52,7 @@ mind-spark/
 ├─ README.md               # 项目入口和当前状态
 ├─ AGENTS.md               # 当前有效的项目协作与管理规则
 ├─ pyproject.toml          # Python 项目、依赖和测试配置
-├─ src/mind_spark/      # 当前产品代码
+├─ src/mind_spark/         # 当前产品代码
 ├─ tests/                  # 自动测试
 └─ docs/
    ├─ product.md           # 产品定位、原则和跨版本演进路线
