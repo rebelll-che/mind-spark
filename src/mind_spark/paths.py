@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import tempfile
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -149,9 +150,49 @@ def resolve_app_paths(local_app_data: Path | None = None) -> AppPaths:
     )
 
 
+def _check_windows_data_location(paths: AppPaths) -> None:
+    """Reject redirected reads and new writes before touching application data."""
+
+    def check_location(path: Path) -> None:
+        expected = path.absolute()
+        actual = path.resolve(strict=True)
+        if actual != expected:
+            raise DataDirectoryUnavailableError(
+                "当前启动方式把数据路径重定向到了其他位置：\n"
+                f"请求位置：{expected}\n实际位置：{actual}\n"
+                "程序没有迁移或创建应用数据。请从文件资源管理器启动应用。"
+            )
+
+    try:
+        for root in (paths.root.with_name("PersonaAtlas"), paths.root):
+            if root.exists():
+                check_location(root)
+        parent = paths.root.parent.absolute()
+        while not parent.exists():
+            if parent == parent.parent:
+                raise OSError("应用数据目录没有可访问的父目录")
+            parent = parent.parent
+        # An existing parent can be physical while new child files are redirected.
+        # The empty probe is deleted on close, including when location checks fail.
+        with tempfile.NamedTemporaryFile(
+            dir=parent, prefix=".mind-spark-path-check-",
+        ) as probe:
+            check_location(Path(probe.name))
+    except DataDirectoryUnavailableError:
+        raise
+    except OSError as error:
+        raise DataDirectoryUnavailableError(
+            "无法确认统一数据目录的实际位置或写入权限：\n"
+            f"{paths.root}\n程序没有迁移或创建应用数据。"
+            "请从文件资源管理器启动应用，并确认目录权限。"
+        ) from error
+
+
 def ensure_app_directories(paths: AppPaths) -> None:
     """Move the previous brand's data before creating any new application files."""
 
+    if sys.platform == "win32":
+        _check_windows_data_location(paths)
     legacy_root = paths.root.with_name("PersonaAtlas")
     if legacy_root.exists():
         if paths.root.exists():

@@ -180,3 +180,107 @@ def test_failed_directory_move_keeps_old_data_without_empty_replacement(tmp_path
 
     ensure_app_directories(resolve_app_paths(tmp_path))
     assert (tmp_path / "MindSpark" / "user.db").read_bytes() == b"history"
+
+
+@pytest.mark.parametrize("folder_name", ["PersonaAtlas", "MindSpark"])
+def test_redirected_existing_root_stops_before_migration_or_writes(
+    tmp_path, monkeypatch, folder_name,
+):
+    root = tmp_path / folder_name
+    root.mkdir()
+    (root / "user.db").write_bytes(b"preserved history")
+    original_resolve = Path.resolve
+
+    def redirected(path, *args, **kwargs):
+        if path == root:
+            return tmp_path / "private-cache" / folder_name
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(app_paths.sys, "platform", "win32")
+    monkeypatch.setattr(Path, "resolve", redirected)
+    with pytest.raises(DataDirectoryUnavailableError, match="重定向"):
+        ensure_app_directories(resolve_app_paths(tmp_path))
+
+    assert list(tmp_path.iterdir()) == [root]
+    assert list(root.iterdir()) == [root / "user.db"]
+    assert (root / "user.db").read_bytes() == b"preserved history"
+
+
+def test_redirected_new_file_stops_first_start_without_leaving_probe(
+    tmp_path, monkeypatch,
+):
+    original_resolve = Path.resolve
+
+    def redirected(path, *args, **kwargs):
+        if path.name.startswith(".mind-spark-path-check-"):
+            return tmp_path / "private-cache" / path.name
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(app_paths.sys, "platform", "win32")
+    monkeypatch.setattr(Path, "resolve", redirected)
+    with pytest.raises(DataDirectoryUnavailableError, match="重定向"):
+        ensure_app_directories(resolve_app_paths(tmp_path))
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_location_probe_permission_failure_does_not_create_application_data(
+    tmp_path, monkeypatch,
+):
+    import tempfile
+
+    def denied(*args, **kwargs):
+        raise PermissionError("not writable")
+
+    monkeypatch.setattr(app_paths.sys, "platform", "win32")
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", denied)
+    with pytest.raises(DataDirectoryUnavailableError):
+        ensure_app_directories(resolve_app_paths(tmp_path))
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_successful_location_check_leaves_only_application_directory(tmp_path):
+    ensure_app_directories(resolve_app_paths(tmp_path))
+    assert list(tmp_path.iterdir()) == [tmp_path / "MindSpark"]
+
+
+@pytest.mark.parametrize("existing_root", [False, True])
+def test_location_resolution_error_preserves_data_and_cleans_probe(
+    tmp_path, monkeypatch, existing_root,
+):
+    paths = resolve_app_paths(tmp_path)
+    if existing_root:
+        paths.root.mkdir()
+        (paths.root / "user.db").write_bytes(b"preserved history")
+    original_resolve = Path.resolve
+
+    def denied(path, *args, **kwargs):
+        if path == paths.root or path.name.startswith(".mind-spark-path-check-"):
+            raise PermissionError("cannot resolve actual location")
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(app_paths.sys, "platform", "win32")
+    monkeypatch.setattr(Path, "resolve", denied)
+    with pytest.raises(DataDirectoryUnavailableError):
+        ensure_app_directories(paths)
+
+    assert list(tmp_path.iterdir()) == ([paths.root] if existing_root else [])
+    if existing_root:
+        assert list(paths.root.iterdir()) == [paths.root / "user.db"]
+        assert paths.user_db.read_bytes() == b"preserved history"
+
+
+@pytest.mark.skipif(app_paths.sys.platform != "win32", reason="Windows path comparison")
+def test_windows_case_only_path_difference_is_not_redirection(tmp_path, monkeypatch):
+    paths = resolve_app_paths(tmp_path)
+    original_resolve = Path.resolve
+
+    def upper_case(path, *args, **kwargs):
+        return Path(str(original_resolve(path, *args, **kwargs)).upper())
+
+    monkeypatch.setattr(Path, "resolve", upper_case)
+    ensure_app_directories(paths)
+
+    assert paths.works.is_dir()
+    assert list(tmp_path.iterdir()) == [paths.root]

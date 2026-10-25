@@ -200,3 +200,38 @@ def test_main_reports_both_conflicting_data_paths_without_creating_logs(monkeypa
     assert app_main.main() == 1
     assert str(old) in messages[0] and str(new) in messages[0]
     assert not (old / "logs").exists() and not (new / "logs").exists()
+
+
+def test_main_reports_redirection_before_logging_or_database(monkeypatch, tmp_path):
+    monkeypatch.setattr(app_main.sys, "platform", "win32")
+    paths = resolve_app_paths(tmp_path)
+    paths.root.mkdir()
+    (paths.root / "user.db").write_bytes(b"untouched existing history")
+    messages = []
+    original_resolve = Path.resolve
+
+    def redirected(path, *args, **kwargs):
+        if path == paths.root:
+            return tmp_path / "private-cache" / "MindSpark"
+        return original_resolve(path, *args, **kwargs)
+
+    class FakeApplication:
+        def exec(self):
+            return 0
+
+    class FakeWindow:
+        def show(self):
+            pass
+
+    monkeypatch.setattr(Path, "resolve", redirected)
+    monkeypatch.setattr(app_main, "QApplication", lambda _args: FakeApplication())
+    monkeypatch.setattr(app_main, "configure_application_appearance", lambda _app: None)
+    monkeypatch.setattr(app_main, "resolve_app_paths", lambda: paths)
+    monkeypatch.setattr(app_main, "create_main_window", lambda _p: FakeWindow())
+    monkeypatch.setattr(app_main.QMessageBox, "critical",
+                        lambda _p, title, msg: messages.append(msg))
+
+    assert app_main.main() == 1
+    assert "重定向" in messages[0]
+    assert (paths.root / "user.db").read_bytes() == b"untouched existing history"
+    assert list(paths.root.iterdir()) == [paths.root / "user.db"]
