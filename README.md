@@ -30,7 +30,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
-上面的克隆地址需要已配置 GitHub SSH 认证；也可以使用 `https://github.com/rebelll-che/mind-spark.git`。`.[dev]` 同时安装应用、测试和打包依赖；不需要测试或打包时可改为 `pip install -e .`。
+上面的克隆地址需要已配置 GitHub SSH 认证；也可以使用 `https://github.com/rebelll-che/mind-spark.git`。`.[dev]` 同时安装应用、测试和打包依赖；不需要测试或打包时，最后一条命令改为 `.\.venv\Scripts\python.exe -m pip install -e .`。
 
 ### 2. 准备本地语料
 
