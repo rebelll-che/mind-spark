@@ -137,4 +137,3 @@ def write_settings(path: Path, settings: ModelSettings) -> None:
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
-

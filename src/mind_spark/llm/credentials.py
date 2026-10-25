@@ -90,4 +90,3 @@ class ApiKeyStore:
             raise CredentialStoreError(
                 "credential backend could not delete API key"
             ) from error
-
