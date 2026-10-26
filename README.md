@@ -4,7 +4,7 @@
 
 Mind Spark 是一个基于思想家原始材料的对话应用：帮助初次接触的人理解一种思想，也让已有了解的人通过追问、讨论和质疑深入交流。它希望呈现材料中的思想，而不是冒充历史人物本人。
 
-> 当前版本：`v0.1.0`，Windows 桌面内部原型，仍在验收，尚未形成正式发布版。具体进度见[当前版本入口](docs/versions/current/README.md)。
+> 当前版本：`v0.1.0`，Windows 桌面内部原型，已于 2026-10-26 通过用户最终验收。版本文档已归档，源码发布以同名 Git 标签为准；本地含完整语料的程序包不公开上传。范围与限制见[版本入口](docs/versions/v0.1.0/README.md)。
 
 ## 当前能做什么
 
@@ -42,7 +42,7 @@ corpus-package/
 └─ works/       # 每部作品一份带来源信息的 Markdown
 ```
 
-作品范围与选定版本见[设计文档第 4.2 节](docs/versions/current/design.md#42-首版封闭语料包)；文件头、来源关联和检查要求见[实现方案第 5 节](docs/versions/current/implementation.md#5-材料怎样进入知识库)。当前程序要求完整的九部作品，不能用任意几篇 Markdown 代替。程序检查文件和索引的一致性，不代替对来源、全文完整性及分发权限的确认。
+作品范围与选定版本见[设计文档第 4.2 节](docs/versions/v0.1.0/design.md#42-首版封闭语料包)；文件头、来源关联和检查要求见[实现方案第 5 节](docs/versions/v0.1.0/implementation.md#5-材料怎样进入知识库)。当前程序要求完整的九部作品，不能用任意几篇 Markdown 代替。程序检查文件和索引的一致性，不代替对来源、全文完整性及分发权限的确认。
 
 启动时应用会自动检查并安装这套语料、生成 SQLite 索引，不要求用户手动建库。如果当前 Windows 用户已经安装过完整有效语料，源码启动可以直接复用；新环境缺少有效语料则会停止启动并显示错误。
 
@@ -99,7 +99,7 @@ mind-spark/
 ├─ src/mind_spark/        # 产品代码、图标和分词资源
 ├─ tests/                 # 自动测试
 ├─ docs/                  # 产品、技术、面试、复盘与版本文档
-│  └─ versions/current/   # 当前版本的设计、实现、验收及重要变更
+│  └─ versions/v0.1.0/    # 已验收版本的设计、实现、验收及重要变更
 ├─ corpus-package/       # 本地语料，不进入 Git
 └─ dist/                 # 本地生成的程序包，不进入 Git
 ```
@@ -111,7 +111,7 @@ mind-spark/
 - [产品定位与演进](docs/product.md)：希望解决什么问题，以及长期方向。
 - [当前技术结构](docs/architecture.md)：Agent、上下文、检索、依据和 Trace 怎样配合。
 - [项目讲解与面试准备](docs/interview-guide.md)：产品、AI Coding 方法、工程选择和典型问题。
-- [当前版本](docs/versions/current/README.md)：设计、实现、验收标准与当前进度。
+- [v0.1.0 版本归档](docs/versions/v0.1.0/README.md)：设计、实现、验收结果与已接受的限制。
 - [阶段总结与复盘](docs/retrospectives.md)：已做能力、关键问题和后续改进。
 - [项目协作规则](AGENTS.md)与[管理方法变更](docs/management-log.md)：项目怎样推进、审查与记录。
 
