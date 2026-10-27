@@ -101,15 +101,17 @@ mind-spark/
 ├─ docs/                  # 产品、技术、面试、复盘与版本文档
 │  └─ versions/v0.1.0/    # 已验收版本的设计、实现、验收及重要变更
 ├─ corpus-package/       # 本地语料，不进入 Git
+├─ corpus-collection/    # 新材料的收集与核对，不进入 Git 或程序包
 └─ dist/                 # 本地生成的程序包，不进入 Git
 ```
 
-`.venv/`、构建与测试缓存、`.tmp/`、`dist/` 和 `corpus-package/` 已由 `.gitignore` 排除。不要把 API Key、个人会话数据库或原始调试日志添加进仓库。部分验收文档引用本机保存的证据文件，这些文件不随源码分发。
+`.venv/`、构建与测试缓存、`.tmp/`、`dist/`、`corpus-package/` 和 `corpus-collection/` 已由 `.gitignore` 排除。不要把 API Key、个人会话数据库或原始调试日志添加进仓库。部分验收文档引用本机保存的证据文件，这些文件不随源码分发。
 
 ## 文档导航
 
 - [产品定位与演进](docs/product.md)：希望解决什么问题，以及长期方向。
 - [当前技术结构](docs/architecture.md)：Agent、上下文、检索、依据和 Trace 怎样配合。
+- [技术与开发规范](docs/engineering.md)：材料来源核实、转换、复核和记录的长期工作方法。
 - [项目讲解与面试准备](docs/interview-guide.md)：产品、AI Coding 方法、工程选择和典型问题。
 - [v0.1.0 版本归档](docs/versions/v0.1.0/README.md)：设计、实现、验收结果与已接受的限制。
 - [阶段总结与复盘](docs/retrospectives.md)：已做能力、关键问题和后续改进。

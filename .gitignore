@@ -9,3 +9,4 @@ build/
 dist/
 *.egg-info/
 /corpus-package/
+/corpus-collection/
