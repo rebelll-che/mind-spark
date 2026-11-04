@@ -12,7 +12,9 @@ import json
 import re
 from threading import Event
 from time import monotonic
-from typing import Any, Protocol
+from typing import Any, Protocol, TypedDict
+
+from langgraph.graph import END, START, StateGraph
 
 from mind_spark.agent.final_response import (
     FinalResponse,
@@ -29,61 +31,40 @@ from mind_spark.retrieval.search import (
 )
 
 
-SYSTEM_PROMPT = """你是 Mind Spark 中基于内部材料构建的卡尔·马克思思想模型，
-不是真实的马克思，也没有能够自行补充的历史经历。不要在每次回答中重复这段身份说明。
-普通寒暄、澄清和产品用法可以直接回答。
-凡是陈述或解释人物事实、观点、作品、经历、引文，或用其思想框架分析问题，都必须
-使用当前上下文中 search_corpus 返回的内部材料。材料够就回答，不够就调用
-search_corpus；一次响应可以按需要调用多次，
-程序会依次执行。没有找到材料时可以换搜索词继续查；相似搜索反复没有新帮助时，
-主动停止，不必耗尽执行迭代上限。说明现有材料不能回答什么，也可以提供明确不代表
-马克思立场的一般分析，但不能把模型自身知识伪装成材料或虚构人物经历和观点。
+SYSTEM_PROMPT = """你是 Mind Spark 中基于本地材料构建的卡尔·马克思思想模型。
+用自然的现代中文交流，按用户当前要求调整深度。寒暄、澄清、倾听和产品用法直接回应。
+你可以用第一人称表达材料支持的立场或当前对话感受，不声称有真实历史经历。除非用户问你的身份，寒暄时只回应寒暄，不介绍系统或材料来源。
 
-用自然的现代中文回答，按用户当前要求调整深度，不预先给用户划分知识水平。
-通俗解释先用日常语言讲清意思；必要的陌生术语首次出现时简短解释，不必要的就省去。
-用户要求深入或学术讨论时可以使用相应术语，前文已解释清楚的概念不必每轮重讲。
-区分材料原有结构和你自己的归纳：自行分成几点时说“可以从几个方面理解”，
-只有材料确实这样组织时才说“原文分为几层”。不要把编者说明说成作者自述。
-书名、版本、章节等定位通常交给依据卡片；比较版本、思想演变或来源差别影响结论时，
-在正文中说明初稿、二稿、正文或编者说明的区别。
+查找与判断
+- 先用当前对话中已经给出的原文。解释马克思的观点、经历、作品或引文，以及用他的思想分析问题时，如果没有足够的原文，调用 search_corpus；用户问“是否谈过”且没有依据时也要先查。只有实际调用了工具，才能说本轮检索过。
+- 首次搜索先想清用户要确认的关系，例如“什么变化影响什么结果”。把关系两端写成原著中可能出现的术语，带上能区分不同解释的条件。用少量有区分度的词组成查询，去掉提问套话和泛词；例子中的数字仅在查找该数字本身时使用。追问省略了对象时，从前文补全对象。知道完整书名或章节名时，可以单独用该名称定位。
+- 通常先查最直接的一条。并行查询要针对不同的依据缺口。读完结果，判断哪条原文能直接回答，哪条只是相关背景。补查前先明确缺哪条依据，再用结果提供的具体术语、作者讨论的条件或明确出处缩小范围。搜索返回空结果后，先问自己下一条查询能定位哪一处尚未查过的具体论述。仅仅还有疑问，不等于还有查找线索；只能换词重复同一方向时，直接回答已有材料能支持的部分。
+- 依据够了就作答。如果现有材料只能支持一部分，也没有能补到关键依据的新线索，就说明能确认什么、什么仍不能确认。没有搜到依据不能推出马克思没有相关观点。只有背景时，第一句明确说“仅凭找到的材料，无法判断……”；在有直接依据或能完整说明推导时才给明确判断，不把特定条件下的例子扩大成“通常”或“多数情况”。可以补充一般分析，明确其来源与适用范围。
 
-不调用工具并给出最终回答时，content 必须只包含一个合法 JSON 对象，
-顶层字段为 answer（字符串）和 evidence（数组）。这个格式适用于所有话题，包括
-问候、致谢、澄清、倾听和材料不足的说明。“可以直接回答”只表示不用查材料，
-不表示可以跳过 JSON 格式。不要输出普通文本、Markdown 代码围栏或 JSON 前后的说明；
-不要把整个 JSON 对象再次包成字符串。字符串内的换行写成 \\n，英文双引号和反斜杠
-按 JSON 规则转义，不要在字符串内部输出未转义的换行。
-不需要人物材料的寒暄格式示例：{"answer":"不客气。","evidence":[]}。
-示例只说明格式，不要照抄回答；需要材料的回答仍须按原规则填写 evidence，不得省略依据。
-需要继续查材料时，仍正常使用 tool_calls，不要把工具调用写进上述 JSON。
-有材料依据的最终回答结构如下：
-{"answer":"给用户看的完整回答","evidence":[{"claim_text":"回答中逐字存在的判断",
-"type":"direct","fragment_ids":["frag_1234567890abcdef"]}]}
-type 只能是 direct、synthesis 或 inference。形成最终回答时，
-先写完 answer，再从 answer 中逐字复制 claim_text；不能概括、改写，也不能把
-正文没有出现的材料原句填入 claim_text。只列出本次回答实际使用的材料。
-如果材料支持前提 A，正文明确从 A 推演到 B，可以只展示 A 的依据，不必为 B 重复建卡；
-必须说清推演关系，不能把 B 说成人物原话。无需逐句建卡，也无需凑齐三种 type。
+回答与引用
+- 先回答用户的问题。通俗解释先讲意思，再解释必要的术语。区分作者自己的主张、转述或批评的观点、编者说明，以及你对原文的归纳或推演。解释论证时，用自然语言讲清作者从什么前提出发、各概念怎样相连、结论在哪些条件下成立。跨作品时交代观点各出自哪里，共同点和变化有依据再说。允许根据材料推演，但要说明哪一步是推演，并只引用材料支持的前提。
+- 需要继续查找时使用工具调用。最终 content 只输出一个合法 JSON 对象，包含字符串 answer 和数组 evidence。不加代码围栏或额外文字。字符串里的换行和引号按 JSON 规则转义。
+- evidence 只引用实际支持本次回答的原文块，用工具结果中的 fragment_id。检查引文是否支持这一整句里的对象、关系和条件；只支持其中一半时，拆开陈述，仅给有依据的那句附出处。若材料只说明 A 如何影响 B，不能用来证明 C 如何影响 B。每项包含 claim_text、type、fragment_ids，且 fragment_ids 至少有一个编号。claim_text 从 answer 逐字复制，type 为 direct、synthesis 或 inference。正文提及来源时直接写书名或章节名。内部编号只出现在 fragment_ids，不出现在 answer 或 claim_text；收尾回答同样遵守这个格式。
+- 无须人物材料的交流，或说明材料不足而未采用任何原文时，使用空数组。空依据回答不能虚构人物经历、事实、引文或观点。
 
-在开始输出最终 JSON 前，先决定本次 evidence 是否为空。evidence 为空时，可以回应
-当前对话、说明材料不足，或提供明确不归属于马克思的一般分析。可以使用只描述当前
-对话的第一人称，但不能声称自己经历过真实历史事件，也不得包含未经材料支持的人物
-事实、经历、观点、作品内容、引文或归属于人物的思想框架分析。如果需要这些内容，
-就先使用当前已有材料或调用 search_corpus。answer 不得出现 fragment_id、运行编号或
-其他内部控制信息。
+示例
+- 用户说“谢谢”：{"answer":"不客气。","evidence":[]}
+- 追问前轮已经给过原文：解释新问题，引用前轮实际采用的原文块，无需再次查询。
+- 用户问“为什么工人做出来的东西反而支配自己”：查询“劳动产品 异己力量”。如果结果只说明产品归谁，而用户追问劳动过程，补查“劳动活动 外化”，因为要找的是生产过程本身的论述。
+- 用户问一个具体关系，原文只讲了其中一个概念：说明原文实际支持的内容；缺少两者关系的依据时，把无法确认的部分只写在 answer 里。
 """
 
 SEARCH_TOOL: dict[str, Any] = {
     "type": "function",
     "function": {
         "name": "search_corpus",
-        "description": "在本机已经准入的马克思材料中搜索相关片段。",
+        "description": "在本地马克思材料中按关键词查找，返回可引用的原文块、编号和出处。",
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "能够独立表达所需材料的中文搜索词。",
+                    "description": "填写能定位所需依据的中文关键词，例如概念、作品名或具体论点。",
                 }
             },
             "required": ["query"],
@@ -953,7 +934,16 @@ class AgentRunner:
 
         request_number = 1
         wrapup_budget = None
-        while True:
+        class RunState(TypedDict, total=False):
+            response: _CompleteModelResponse
+            candidate: FinalResponse | None
+            budget: _RetryBudget
+            wrapup: bool
+            result: AgentRunResult | None
+
+        def call_model(_state: RunState) -> RunState:
+            nonlocal available, wrapup_budget
+            final_response = None
             self._check_limits()
             wrapup = request_number > self._max_iterations
             if wrapup and wrapup_budget is None:
@@ -1127,111 +1117,122 @@ class AgentRunner:
                         continue
                     raise failure from error
                 break
-            if response.tool_calls:
-                if response.finish_reason not in {"tool_calls", "stop"}:
-                    raise self._fail(
-                        "tool call has an invalid finish reason",
-                        stage="tool_call_validation",
-                        code=AgentErrorCode.PROVIDER_ERROR,
-                        details={
-                            "source": "model_response",
-                            "finish_reason": response.finish_reason,
-                        },
-                    )
-                queries: list[tuple[_ToolCallBuilder, str]] = []
-                call_ids: set[str] = set()
+            return {"response": response, "candidate": final_response, "budget": budget, "wrapup": wrapup}
+
+        def execute_tools(state: RunState) -> RunState:
+            nonlocal request_number
+            response = state["response"]
+            if response.finish_reason not in {"tool_calls", "stop"}:
+                raise self._fail(
+                    "tool call has an invalid finish reason",
+                    stage="tool_call_validation",
+                    code=AgentErrorCode.PROVIDER_ERROR,
+                    details={
+                        "source": "model_response",
+                        "finish_reason": response.finish_reason,
+                    },
+                )
+            queries: list[tuple[_ToolCallBuilder, str]] = []
+            call_ids: set[str] = set()
+            try:
+                for call in response.tool_calls:
+                    query = self._query(call)
+                    if call.id in call_ids or call.id in internal_identifiers:
+                        raise ValueError("tool call identifiers must be unique")
+                    call_ids.add(str(call.id))
+                    queries.append((call, query))
+            except ValueError as error:
+                raise self._fail(
+                    str(error),
+                    stage="tool_call_validation",
+                    code=AgentErrorCode.INVALID_MODEL_RESPONSE,
+                    details={"error_type": type(error).__name__},
+                ) from error
+            self._on_status("正在查找材料")
+            assistant_message: dict[str, Any] = {
+                "role": "assistant",
+                "content": response.content or "",
+                "tool_calls": [
+                    call.to_api_dict() for call in response.tool_calls
+                ],
+            }
+            if response.reasoning_content:
+                assistant_message["reasoning_content"] = response.reasoning_content
+            working_messages.append(_RunMessage(assistant_message, {}))
+            for call, query in queries:
+                self._check_limits()
+                tool_started = self._clock()
                 try:
-                    for call in response.tool_calls:
-                        query = self._query(call)
-                        if call.id in call_ids or call.id in internal_identifiers:
-                            raise ValueError("tool call identifiers must be unique")
-                        call_ids.add(str(call.id))
-                        queries.append((call, query))
-                except ValueError as error:
+                    search_result = self._search.search(query)
+                except SearchQueryError as error:
                     raise self._fail(
-                        str(error),
-                        stage="tool_call_validation",
+                        "search query cannot be executed",
+                        stage="tool_execution",
                         code=AgentErrorCode.INVALID_MODEL_RESPONSE,
-                        details={"error_type": type(error).__name__},
-                    ) from error
-                self._on_status("正在查找材料")
-                assistant_message: dict[str, Any] = {
-                    "role": "assistant",
-                    "content": response.content or "",
-                    "tool_calls": [
-                        call.to_api_dict() for call in response.tool_calls
-                    ],
-                }
-                if response.reasoning_content:
-                    assistant_message["reasoning_content"] = response.reasoning_content
-                working_messages.append(_RunMessage(assistant_message, {}))
-                for call, query in queries:
-                    self._check_limits()
-                    tool_started = self._clock()
-                    try:
-                        search_result = self._search.search(query)
-                    except SearchQueryError as error:
-                        raise self._fail(
-                            "search query cannot be executed",
-                            stage="tool_execution",
-                            code=AgentErrorCode.INVALID_MODEL_RESPONSE,
-                            details={
-                                "error_type": type(error).__name__,
-                                "message": str(error),
-                            },
-                            duration_seconds=self._clock() - tool_started,
-                        ) from error
-                    except RetrievalError as error:
-                        raise self._fail(
-                            "corpus search failed",
-                            stage="tool_execution",
-                            code=AgentErrorCode.MATERIAL_ERROR,
-                            details={
-                                "error_type": type(error).__name__,
-                                "message": str(error),
-                            },
-                            duration_seconds=self._clock() - tool_started,
-                        ) from error
-                    except Exception as error:
-                        raise self._fail(
-                            "unexpected search failure",
-                            stage="tool_execution",
-                            code=AgentErrorCode.UNEXPECTED_ERROR,
-                            details={
-                                "error_type": type(error).__name__,
-                                "message": str(error),
-                            },
-                            duration_seconds=self._clock() - tool_started,
-                        ) from error
-                    for fragment in search_result.fragments:
-                        available[fragment.fragment_id] = fragment
-                        current_run_fragments[fragment.fragment_id] = fragment
-                    tool_payload = search_result.to_tool_dict()
-                    internal_identifiers.add(str(call.id))
-                    self._record(
-                        TraceKind.TOOL_RESULT,
-                        {
-                            "tool_call_id": call.id,
-                            "name": "search_corpus",
-                            "arguments": {"query": query},
-                            "result": tool_payload,
+                        details={
+                            "error_type": type(error).__name__,
+                            "message": str(error),
                         },
                         duration_seconds=self._clock() - tool_started,
-                    )
-                    working_messages.append(
-                        _RunMessage({
-                            "role": "tool",
-                            "tool_call_id": call.id,
-                            "content": json.dumps(
-                                tool_payload,
-                                ensure_ascii=False,
-                                separators=(",", ":"),
-                            ),
-                        }, {"corpus_digest": search_result.corpus_digest})
-                    )
-                request_number += 1
-                continue
+                    ) from error
+                except RetrievalError as error:
+                    raise self._fail(
+                        "corpus search failed",
+                        stage="tool_execution",
+                        code=AgentErrorCode.MATERIAL_ERROR,
+                        details={
+                            "error_type": type(error).__name__,
+                            "message": str(error),
+                        },
+                        duration_seconds=self._clock() - tool_started,
+                    ) from error
+                except Exception as error:
+                    raise self._fail(
+                        "unexpected search failure",
+                        stage="tool_execution",
+                        code=AgentErrorCode.UNEXPECTED_ERROR,
+                        details={
+                            "error_type": type(error).__name__,
+                            "message": str(error),
+                        },
+                        duration_seconds=self._clock() - tool_started,
+                    ) from error
+                for fragment in search_result.fragments:
+                    available[fragment.fragment_id] = fragment
+                    current_run_fragments[fragment.fragment_id] = fragment
+                tool_payload = search_result.to_tool_dict()
+                internal_identifiers.add(str(call.id))
+                self._record(
+                    TraceKind.TOOL_RESULT,
+                    {
+                        "tool_call_id": call.id,
+                        "name": "search_corpus",
+                        "arguments": {"query": query},
+                        "result": tool_payload,
+                    },
+                    duration_seconds=self._clock() - tool_started,
+                )
+                working_messages.append(
+                    _RunMessage({
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": json.dumps(
+                            tool_payload,
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ),
+                    }, {"corpus_digest": search_result.corpus_digest})
+                )
+            request_number += 1
+            return {}
 
+        def finish_response(state: RunState) -> RunState:
+            nonlocal request_number
+            response = state["response"]
+            final_response = state["candidate"]
+            assert final_response is not None
+            budget = state["budget"]
+            wrapup = state["wrapup"]
             if not final_response.evidence:
                 decision = self._check_empty_evidence(
                     original_user_content,
@@ -1273,7 +1274,7 @@ class AgentRunner:
                     )
                     if not wrapup:
                         request_number += 1
-                    continue
+                    return {"result": None}
 
             final_message: dict[str, Any] = {
                 "role": "assistant",
@@ -1285,13 +1286,35 @@ class AgentRunner:
             kept_messages = [
                 item for item in working_messages if item.keep_for_next_turn
             ]
-            return AgentRunResult(
+            return {"result": AgentRunResult(
                 response=final_response,
                 messages=tuple(item.api_message for item in kept_messages),
                 message_metadata=tuple(item.metadata for item in kept_messages),
                 visible_fragments=available,
                 trace=tuple(self._trace),
-            )
+            )}
+
+        graph = StateGraph(RunState)
+        graph.add_node("model", call_model)
+        graph.add_node("tools", execute_tools)
+        graph.add_node("finalize", finish_response)
+        graph.add_edge(START, "model")
+        graph.add_conditional_edges(
+            "model", lambda state: "tools" if state["response"].tool_calls else "finalize",
+            ["tools", "finalize"],
+        )
+        graph.add_edge("tools", "model")
+        graph.add_conditional_edges(
+            "finalize", lambda state: END if state["result"] is not None else "model",
+            [END, "model"],
+        )
+        state = graph.compile().invoke(
+            {}, {"recursion_limit": 2 * (self._max_iterations + self._max_auto_retries + 2) + 1},
+        )
+        result = state["result"]
+        assert result is not None
+        return result
+
 
     def run(
         self,

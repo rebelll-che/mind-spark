@@ -1,5 +1,6 @@
 from hashlib import sha256
 from pathlib import Path
+import sqlite3
 
 import pytest
 
@@ -96,7 +97,7 @@ def test_search_uses_or_candidates_bm25_and_returns_source_details(
     assert results[0].work_path == "both.md"
 
 
-def test_search_snapshot_keeps_adjacent_context_without_sending_it_to_model(
+def test_search_returns_one_complete_source_block_for_multiple_index_hits(
     tmp_path: Path,
 ) -> None:
     create_work(
@@ -114,11 +115,19 @@ def test_search_snapshot_keeps_adjacent_context_without_sending_it_to_model(
 
     result = search_index(index_path, "需要引用的中间段")[0]
 
-    assert "前文" in result.context_before
-    assert "后文" in result.context_after
-    assert "context_before" not in result.to_tool_dict()
-    assert result.to_snapshot_dict()["context_before"] == result.context_before
-    assert result.to_snapshot_dict()["context_after"] == result.context_after
+    results = search_index(index_path, "需要引用的中间段")
+    assert len(results) == 1
+    assert "前文" in result.text
+    assert "后文" in result.text
+    assert result.to_tool_dict()["text"] == result.text
+    assert "index_piece_id" not in result.to_tool_dict()
+    with sqlite3.connect(index_path) as connection:
+        pieces = connection.execute(
+            "SELECT index_piece_id FROM fragments_fts WHERE fragment_id = ?",
+            (result.fragment_id,),
+        ).fetchall()
+    assert len(pieces) > 1
+    assert all(piece_id != result.fragment_id for (piece_id,) in pieces)
 
 
 def test_search_quotes_fts_control_characters(tmp_path: Path) -> None:
@@ -167,14 +176,14 @@ def test_search_session_limits_each_call_but_not_total_fragments_or_calls(
         for group in ("alpha", "beta", "gamma", "delta")
     ]
 
-    assert [len(response.fragments) for response in responses] == [6, 6, 6, 6]
+    assert [len(response.fragments) for response in responses] == [3, 3, 3, 3]
     all_ids = [
         fragment.fragment_id
         for response in responses
         for fragment in response.fragments
     ]
-    assert len(all_ids) == 24
-    assert len(set(all_ids)) == 24
+    assert len(all_ids) == 12
+    assert len(set(all_ids)) == 12
 
 
 def test_search_session_opens_lazily_when_no_corpus_is_prepared(tmp_path: Path) -> None:
@@ -195,3 +204,20 @@ def test_load_fragments_returns_current_records_by_public_fragment_id(
 
     assert list(loaded) == wanted
     assert loaded[wanted[0]] == result[0]
+
+
+@pytest.mark.parametrize("query", [
+    "论证的适用范围",
+    "12．论证的适用范围",
+    "《示例作品》",
+])
+def test_exact_title_or_heading_precedes_body_only_matches(tmp_path, query):
+    create_work(tmp_path, name="unrelated", title="另一作品",
+                body="这里讨论论证的适用范围，也顺带提到示例作品。")
+    create_work(tmp_path, name="target", title="示例作品",
+                body="## 12．论证的适用范围\n\n在既定条件下，观察结果保持稳定。")
+    index_path = tmp_path / "index.db"
+    build_index(tmp_path / "works", index_path, tmp_path)
+    result = search_index(index_path, query, limit=1)[0]
+    assert result.title == "示例作品"
+    assert result.heading_path[-1] == "12．论证的适用范围"

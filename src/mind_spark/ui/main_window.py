@@ -37,7 +37,6 @@ from mind_spark.paths import AppPaths, resolve_app_paths
 from mind_spark.agent.context import ConversationSummary
 from mind_spark.agent.runner import TraceEvent
 from mind_spark.agent.turn import AgentTurnResult
-from mind_spark.corpus.deployment import is_corpus_ready
 from mind_spark.llm.configuration import ModelConnectionManager
 from mind_spark.llm.settings import SettingsError
 from mind_spark.agent.runner import execution_limit_notice
@@ -303,7 +302,7 @@ class MainWindow(QMainWindow):
         self.corpus_status.setObjectName("subtleLabel")
         self.corpus_status.setText(
             "本地语料已准备"
-            if is_corpus_ready(self.paths.corpus)
+            if self.paths.index_db.is_file()
             else "语料尚未准备或需要重建"
         )
         identity.addWidget(self.corpus_status)
@@ -482,7 +481,6 @@ class MainWindow(QMainWindow):
                         AssistantMessage(
                             final_message.display_text,
                             self._evidence_for_display(claims),
-                            on_open_reader=self.open_reader,
                             on_open_trace=(
                                 (lambda _checked=False, value=run.id: self.open_trace(value))
                                 if self.developer_mode

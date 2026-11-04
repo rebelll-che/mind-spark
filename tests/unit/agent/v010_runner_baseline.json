@@ -1,0 +1,1138 @@
+{
+  "bad_json": {
+    "checker": [
+      [
+        "请回答",
+        "现有材料不足。"
+      ]
+    ],
+    "outcome": {
+      "history": [
+        {
+          "content": "请回答",
+          "role": "user"
+        },
+        {
+          "content": "{\"answer\": \"现有材料不足。\", \"evidence\": []}",
+          "role": "assistant"
+        }
+      ],
+      "metadata": [
+        {},
+        {}
+      ],
+      "response": {
+        "answer": "现有材料不足。",
+        "evidence": []
+      }
+    },
+    "queries": [],
+    "requests": [
+      [
+        [
+          {
+            "content": "请回答",
+            "role": "user"
+          }
+        ],
+        [
+          {
+            "function": {
+              "description": "在本机已经准入的马克思材料中搜索相关片段。",
+              "name": "search_corpus",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "query": {
+                    "description": "能够独立表达所需材料的中文搜索词。",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          }
+        ]
+      ],
+      [
+        [
+          {
+            "content": "请回答",
+            "role": "user"
+          }
+        ],
+        [
+          {
+            "function": {
+              "description": "在本机已经准入的马克思材料中搜索相关片段。",
+              "name": "search_corpus",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "query": {
+                    "description": "能够独立表达所需材料的中文搜索词。",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          }
+        ]
+      ]
+    ],
+    "status": [
+      "正在生成",
+      "正在重试（1/5）",
+      "正在生成",
+      "正在检查回答"
+    ],
+    "trace": [
+      {
+        "kind": "model_request",
+        "payload": {
+          "attempt": 1,
+          "input_tokens": 536,
+          "phase": "normal",
+          "purpose": "agent",
+          "request": {
+            "extra_body": {
+              "thinking": {
+                "type": "disabled"
+              }
+            },
+            "max_tokens": 8192,
+            "messages": [
+              {
+                "content": "请回答",
+                "role": "user"
+              }
+            ],
+            "model": "deepseek-flash",
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "tools": [
+              {
+                "function": {
+                  "description": "在本机已经准入的马克思材料中搜索相关片段。",
+                  "name": "search_corpus",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "query": {
+                        "description": "能够独立表达所需材料的中文搜索词。",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "query"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "type": "function"
+              }
+            ]
+          },
+          "request_number": 1
+        }
+      },
+      {
+        "kind": "model_response",
+        "payload": {
+          "completed": true,
+          "content": "invalid json",
+          "error_type": null,
+          "finish_reason": "stop",
+          "model": "deepseek-flash",
+          "purpose": "agent",
+          "reasoning_content": null,
+          "response_id": "invalid-response",
+          "tool_calls": [],
+          "usage": null
+        }
+      },
+      {
+        "kind": "error",
+        "payload": {
+          "code": "invalid_model_response",
+          "details": {
+            "error_type": "ResponseFormatError",
+            "reason": "response_format"
+          },
+          "message": "final content is not valid JSON",
+          "stage": "final_response_validation"
+        }
+      },
+      {
+        "kind": "model_request",
+        "payload": {
+          "attempt": 2,
+          "input_tokens": 536,
+          "phase": "normal",
+          "purpose": "agent",
+          "request": {
+            "extra_body": {
+              "thinking": {
+                "type": "disabled"
+              }
+            },
+            "max_tokens": 8192,
+            "messages": [
+              {
+                "content": "请回答",
+                "role": "user"
+              }
+            ],
+            "model": "deepseek-flash",
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "tools": [
+              {
+                "function": {
+                  "description": "在本机已经准入的马克思材料中搜索相关片段。",
+                  "name": "search_corpus",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "query": {
+                        "description": "能够独立表达所需材料的中文搜索词。",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "query"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "type": "function"
+              }
+            ]
+          },
+          "request_number": 1
+        }
+      },
+      {
+        "kind": "model_response",
+        "payload": {
+          "completed": true,
+          "content": "{\"answer\": \"现有材料不足。\", \"evidence\": []}",
+          "error_type": null,
+          "finish_reason": "stop",
+          "model": "deepseek-flash",
+          "purpose": "agent",
+          "reasoning_content": null,
+          "response_id": "response-final",
+          "tool_calls": [],
+          "usage": null
+        }
+      },
+      {
+        "kind": "model_request",
+        "payload": {
+          "attempt": 1,
+          "purpose": "empty_evidence_checker",
+          "request": {
+            "extra_body": {
+              "thinking": {
+                "type": "disabled"
+              }
+            },
+            "max_tokens": 512,
+            "messages": [
+              {
+                "content": "检查空依据回答",
+                "role": "system"
+              },
+              {
+                "content": "原始用户消息：\n请回答\n\n候选回答：\n现有材料不足。",
+                "role": "user"
+              }
+            ],
+            "model": "deepseek-flash",
+            "stream": false
+          }
+        }
+      },
+      {
+        "kind": "model_response",
+        "payload": {
+          "completed": true,
+          "content": "{\"decision\": \"pass\", \"feedback\": \"\"}",
+          "error_type": null,
+          "finish_reason": "stop",
+          "model": "deepseek-flash",
+          "purpose": "empty_evidence_checker",
+          "reasoning_content": null,
+          "response_id": "checker-response",
+          "tool_calls": [],
+          "usage": null
+        }
+      }
+    ]
+  },
+  "checker": {
+    "checker": [
+      [
+        "请回答",
+        "我小时候也经历过。"
+      ],
+      [
+        "请回答",
+        "现有材料不足。"
+      ]
+    ],
+    "outcome": {
+      "history": [
+        {
+          "content": "请回答",
+          "role": "user"
+        },
+        {
+          "content": "{\"answer\": \"现有材料不足。\", \"evidence\": []}",
+          "role": "assistant"
+        }
+      ],
+      "metadata": [
+        {},
+        {}
+      ],
+      "response": {
+        "answer": "现有材料不足。",
+        "evidence": []
+      }
+    },
+    "queries": [],
+    "requests": [
+      [
+        [
+          {
+            "content": "请回答",
+            "role": "user"
+          }
+        ],
+        [
+          {
+            "function": {
+              "description": "在本机已经准入的马克思材料中搜索相关片段。",
+              "name": "search_corpus",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "query": {
+                    "description": "能够独立表达所需材料的中文搜索词。",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          }
+        ]
+      ],
+      [
+        [
+          {
+            "content": "请回答",
+            "role": "user"
+          },
+          {
+            "content": "我小时候也经历过。",
+            "role": "assistant"
+          },
+          {
+            "content": "程序边界检查反馈：上一版回答不能作为最终回答。\n具体问题：移除未证实的经历。\n请重新处理原始问题；允许搜索时可补查人物材料，否则说明材料不足。也可以改为不归属于人物的一般分析，不能虚构人物内容。",
+            "role": "user"
+          }
+        ],
+        [
+          {
+            "function": {
+              "description": "在本机已经准入的马克思材料中搜索相关片段。",
+              "name": "search_corpus",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "query": {
+                    "description": "能够独立表达所需材料的中文搜索词。",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          }
+        ]
+      ]
+    ],
+    "status": [
+      "正在生成",
+      "正在检查回答",
+      "正在调整回答",
+      "正在生成",
+      "正在检查回答"
+    ],
+    "trace": [
+      {
+        "kind": "model_request",
+        "payload": {
+          "attempt": 1,
+          "input_tokens": 536,
+          "phase": "normal",
+          "purpose": "agent",
+          "request": {
+            "extra_body": {
+              "thinking": {
+                "type": "disabled"
+              }
+            },
+            "max_tokens": 8192,
+            "messages": [
+              {
+                "content": "请回答",
+                "role": "user"
+              }
+            ],
+            "model": "deepseek-flash",
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "tools": [
+              {
+                "function": {
+                  "description": "在本机已经准入的马克思材料中搜索相关片段。",
+                  "name": "search_corpus",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "query": {
+                        "description": "能够独立表达所需材料的中文搜索词。",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "query"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "type": "function"
+              }
+            ]
+          },
+          "request_number": 1
+        }
+      },
+      {
+        "kind": "model_response",
+        "payload": {
+          "completed": true,
+          "content": "{\"answer\": \"我小时候也经历过。\", \"evidence\": []}",
+          "error_type": null,
+          "finish_reason": "stop",
+          "model": "deepseek-flash",
+          "purpose": "agent",
+          "reasoning_content": null,
+          "response_id": "response-final",
+          "tool_calls": [],
+          "usage": null
+        }
+      },
+      {
+        "kind": "model_request",
+        "payload": {
+          "attempt": 1,
+          "purpose": "empty_evidence_checker",
+          "request": {
+            "extra_body": {
+              "thinking": {
+                "type": "disabled"
+              }
+            },
+            "max_tokens": 512,
+            "messages": [
+              {
+                "content": "检查空依据回答",
+                "role": "system"
+              },
+              {
+                "content": "原始用户消息：\n请回答\n\n候选回答：\n我小时候也经历过。",
+                "role": "user"
+              }
+            ],
+            "model": "deepseek-flash",
+            "stream": false
+          }
+        }
+      },
+      {
+        "kind": "model_response",
+        "payload": {
+          "completed": true,
+          "content": "{\"decision\": \"retry\", \"feedback\": \"移除未证实的经历。\"}",
+          "error_type": null,
+          "finish_reason": "stop",
+          "model": "deepseek-flash",
+          "purpose": "empty_evidence_checker",
+          "reasoning_content": null,
+          "response_id": "checker-response",
+          "tool_calls": [],
+          "usage": null
+        }
+      },
+      {
+        "kind": "model_request",
+        "payload": {
+          "attempt": 1,
+          "input_tokens": 1235,
+          "phase": "normal",
+          "purpose": "agent",
+          "request": {
+            "extra_body": {
+              "thinking": {
+                "type": "disabled"
+              }
+            },
+            "max_tokens": 8192,
+            "messages": [
+              {
+                "content": "请回答",
+                "role": "user"
+              },
+              {
+                "content": "我小时候也经历过。",
+                "role": "assistant"
+              },
+              {
+                "content": "程序边界检查反馈：上一版回答不能作为最终回答。\n具体问题：移除未证实的经历。\n请重新处理原始问题；允许搜索时可补查人物材料，否则说明材料不足。也可以改为不归属于人物的一般分析，不能虚构人物内容。",
+                "role": "user"
+              }
+            ],
+            "model": "deepseek-flash",
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "tools": [
+              {
+                "function": {
+                  "description": "在本机已经准入的马克思材料中搜索相关片段。",
+                  "name": "search_corpus",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "query": {
+                        "description": "能够独立表达所需材料的中文搜索词。",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "query"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "type": "function"
+              }
+            ]
+          },
+          "request_number": 2
+        }
+      },
+      {
+        "kind": "model_response",
+        "payload": {
+          "completed": true,
+          "content": "{\"answer\": \"现有材料不足。\", \"evidence\": []}",
+          "error_type": null,
+          "finish_reason": "stop",
+          "model": "deepseek-flash",
+          "purpose": "agent",
+          "reasoning_content": null,
+          "response_id": "response-final",
+          "tool_calls": [],
+          "usage": null
+        }
+      },
+      {
+        "kind": "model_request",
+        "payload": {
+          "attempt": 1,
+          "purpose": "empty_evidence_checker",
+          "request": {
+            "extra_body": {
+              "thinking": {
+                "type": "disabled"
+              }
+            },
+            "max_tokens": 512,
+            "messages": [
+              {
+                "content": "检查空依据回答",
+                "role": "system"
+              },
+              {
+                "content": "原始用户消息：\n请回答\n\n候选回答：\n现有材料不足。",
+                "role": "user"
+              }
+            ],
+            "model": "deepseek-flash",
+            "stream": false
+          }
+        }
+      },
+      {
+        "kind": "model_response",
+        "payload": {
+          "completed": true,
+          "content": "{\"decision\": \"pass\", \"feedback\": \"\"}",
+          "error_type": null,
+          "finish_reason": "stop",
+          "model": "deepseek-flash",
+          "purpose": "empty_evidence_checker",
+          "reasoning_content": null,
+          "response_id": "checker-response",
+          "tool_calls": [],
+          "usage": null
+        }
+      }
+    ]
+  },
+  "direct": {
+    "checker": [
+      [
+        "请回答",
+        "现有材料不足。"
+      ]
+    ],
+    "outcome": {
+      "history": [
+        {
+          "content": "请回答",
+          "role": "user"
+        },
+        {
+          "content": "{\"answer\": \"现有材料不足。\", \"evidence\": []}",
+          "role": "assistant"
+        }
+      ],
+      "metadata": [
+        {},
+        {}
+      ],
+      "response": {
+        "answer": "现有材料不足。",
+        "evidence": []
+      }
+    },
+    "queries": [],
+    "requests": [
+      [
+        [
+          {
+            "content": "请回答",
+            "role": "user"
+          }
+        ],
+        [
+          {
+            "function": {
+              "description": "在本机已经准入的马克思材料中搜索相关片段。",
+              "name": "search_corpus",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "query": {
+                    "description": "能够独立表达所需材料的中文搜索词。",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          }
+        ]
+      ]
+    ],
+    "status": [
+      "正在生成",
+      "正在检查回答"
+    ],
+    "trace": [
+      {
+        "kind": "model_request",
+        "payload": {
+          "attempt": 1,
+          "input_tokens": 536,
+          "phase": "normal",
+          "purpose": "agent",
+          "request": {
+            "extra_body": {
+              "thinking": {
+                "type": "disabled"
+              }
+            },
+            "max_tokens": 8192,
+            "messages": [
+              {
+                "content": "请回答",
+                "role": "user"
+              }
+            ],
+            "model": "deepseek-flash",
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "tools": [
+              {
+                "function": {
+                  "description": "在本机已经准入的马克思材料中搜索相关片段。",
+                  "name": "search_corpus",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "query": {
+                        "description": "能够独立表达所需材料的中文搜索词。",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "query"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "type": "function"
+              }
+            ]
+          },
+          "request_number": 1
+        }
+      },
+      {
+        "kind": "model_response",
+        "payload": {
+          "completed": true,
+          "content": "{\"answer\": \"现有材料不足。\", \"evidence\": []}",
+          "error_type": null,
+          "finish_reason": "stop",
+          "model": "deepseek-flash",
+          "purpose": "agent",
+          "reasoning_content": null,
+          "response_id": "response-final",
+          "tool_calls": [],
+          "usage": null
+        }
+      },
+      {
+        "kind": "model_request",
+        "payload": {
+          "attempt": 1,
+          "purpose": "empty_evidence_checker",
+          "request": {
+            "extra_body": {
+              "thinking": {
+                "type": "disabled"
+              }
+            },
+            "max_tokens": 512,
+            "messages": [
+              {
+                "content": "检查空依据回答",
+                "role": "system"
+              },
+              {
+                "content": "原始用户消息：\n请回答\n\n候选回答：\n现有材料不足。",
+                "role": "user"
+              }
+            ],
+            "model": "deepseek-flash",
+            "stream": false
+          }
+        }
+      },
+      {
+        "kind": "model_response",
+        "payload": {
+          "completed": true,
+          "content": "{\"decision\": \"pass\", \"feedback\": \"\"}",
+          "error_type": null,
+          "finish_reason": "stop",
+          "model": "deepseek-flash",
+          "purpose": "empty_evidence_checker",
+          "reasoning_content": null,
+          "response_id": "checker-response",
+          "tool_calls": [],
+          "usage": null
+        }
+      }
+    ]
+  },
+  "limit": {
+    "checker": [
+      [
+        "请回答",
+        "现有材料不足。"
+      ]
+    ],
+    "outcome": {
+      "history": [
+        {
+          "content": "请回答",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "reasoning_content": "需要先查材料",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"query\":\"异化劳动\"}",
+                "name": "search_corpus"
+              },
+              "id": "call-1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"query\":\"异化劳动\",\"fragments\":[]}",
+          "role": "tool",
+          "tool_call_id": "call-1"
+        },
+        {
+          "content": "{\"answer\": \"现有材料不足。\", \"evidence\": []}",
+          "role": "assistant"
+        }
+      ],
+      "metadata": [
+        {},
+        {},
+        {
+          "corpus_digest": "digest"
+        },
+        {}
+      ],
+      "response": {
+        "answer": "现有材料不足。",
+        "evidence": []
+      }
+    },
+    "queries": [
+      "异化劳动"
+    ],
+    "requests": [
+      [
+        [
+          {
+            "content": "请回答",
+            "role": "user"
+          }
+        ],
+        [
+          {
+            "function": {
+              "description": "在本机已经准入的马克思材料中搜索相关片段。",
+              "name": "search_corpus",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "query": {
+                    "description": "能够独立表达所需材料的中文搜索词。",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          }
+        ]
+      ],
+      [
+        [
+          {
+            "content": "请回答",
+            "role": "user"
+          },
+          {
+            "content": "",
+            "reasoning_content": "需要先查材料",
+            "role": "assistant",
+            "tool_calls": [
+              {
+                "function": {
+                  "arguments": "{\"query\":\"异化劳动\"}",
+                  "name": "search_corpus"
+                },
+                "id": "call-1",
+                "type": "function"
+              }
+            ]
+          },
+          {
+            "content": "{\"query\":\"异化劳动\",\"fragments\":[]}",
+            "role": "tool",
+            "tool_call_id": "call-1"
+          },
+          {
+            "content": "程序执行提示：已达到执行迭代上限。现在不能再调用工具，请根据已有信息直接形成最终 JSON 回答；材料不能回答的部分应说明限制，也可以给出明确不代表马克思立场的一般分析，不能虚构人物事实、经历或观点。",
+            "role": "user"
+          }
+        ],
+        []
+      ]
+    ],
+    "status": [
+      "正在思考",
+      "正在查找材料",
+      "已达到执行迭代上限，正在整理回答",
+      "正在生成",
+      "正在检查回答"
+    ],
+    "trace": [
+      {
+        "kind": "model_request",
+        "payload": {
+          "attempt": 1,
+          "input_tokens": 536,
+          "phase": "normal",
+          "purpose": "agent",
+          "request": {
+            "extra_body": {
+              "thinking": {
+                "type": "disabled"
+              }
+            },
+            "max_tokens": 8192,
+            "messages": [
+              {
+                "content": "请回答",
+                "role": "user"
+              }
+            ],
+            "model": "deepseek-flash",
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "tools": [
+              {
+                "function": {
+                  "description": "在本机已经准入的马克思材料中搜索相关片段。",
+                  "name": "search_corpus",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "query": {
+                        "description": "能够独立表达所需材料的中文搜索词。",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "query"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "type": "function"
+              }
+            ]
+          },
+          "request_number": 1
+        }
+      },
+      {
+        "kind": "model_response",
+        "payload": {
+          "completed": true,
+          "content": null,
+          "error_type": null,
+          "finish_reason": "tool_calls",
+          "model": "deepseek-flash",
+          "purpose": "agent",
+          "reasoning_content": "需要先查材料",
+          "response_id": "response-tool",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"query\":\"异化劳动\"}",
+                "name": "search_corpus"
+              },
+              "id": "call-1",
+              "type": "function"
+            }
+          ],
+          "usage": null
+        }
+      },
+      {
+        "kind": "tool_result",
+        "payload": {
+          "arguments": {
+            "query": "异化劳动"
+          },
+          "name": "search_corpus",
+          "result": {
+            "fragments": [],
+            "query": "异化劳动"
+          },
+          "tool_call_id": "call-1"
+        }
+      },
+      {
+        "kind": "error",
+        "payload": {
+          "code": "react_iteration_limit",
+          "details": {
+            "max_iterations": 1
+          },
+          "message": "已达到执行迭代上限，开始根据已有信息收尾。",
+          "stage": "run_control"
+        }
+      },
+      {
+        "kind": "model_request",
+        "payload": {
+          "attempt": 1,
+          "input_tokens": 1046,
+          "phase": "wrapup",
+          "purpose": "agent",
+          "request": {
+            "extra_body": {
+              "thinking": {
+                "type": "disabled"
+              }
+            },
+            "max_tokens": 8192,
+            "messages": [
+              {
+                "content": "请回答",
+                "role": "user"
+              },
+              {
+                "content": "",
+                "reasoning_content": "需要先查材料",
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"query\":\"异化劳动\"}",
+                      "name": "search_corpus"
+                    },
+                    "id": "call-1",
+                    "type": "function"
+                  }
+                ]
+              },
+              {
+                "content": "{\"query\":\"异化劳动\",\"fragments\":[]}",
+                "role": "tool",
+                "tool_call_id": "call-1"
+              },
+              {
+                "content": "程序执行提示：已达到执行迭代上限。现在不能再调用工具，请根据已有信息直接形成最终 JSON 回答；材料不能回答的部分应说明限制，也可以给出明确不代表马克思立场的一般分析，不能虚构人物事实、经历或观点。",
+                "role": "user"
+              }
+            ],
+            "model": "deepseek-flash",
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "tools": []
+          },
+          "request_number": 2
+        }
+      },
+      {
+        "kind": "model_response",
+        "payload": {
+          "completed": true,
+          "content": "{\"answer\": \"现有材料不足。\", \"evidence\": []}",
+          "error_type": null,
+          "finish_reason": "stop",
+          "model": "deepseek-flash",
+          "purpose": "agent",
+          "reasoning_content": null,
+          "response_id": "response-final",
+          "tool_calls": [],
+          "usage": null
+        }
+      },
+      {
+        "kind": "model_request",
+        "payload": {
+          "attempt": 1,
+          "purpose": "empty_evidence_checker",
+          "request": {
+            "extra_body": {
+              "thinking": {
+                "type": "disabled"
+              }
+            },
+            "max_tokens": 512,
+            "messages": [
+              {
+                "content": "检查空依据回答",
+                "role": "system"
+              },
+              {
+                "content": "原始用户消息：\n请回答\n\n候选回答：\n现有材料不足。",
+                "role": "user"
+              }
+            ],
+            "model": "deepseek-flash",
+            "stream": false
+          }
+        }
+      },
+      {
+        "kind": "model_response",
+        "payload": {
+          "completed": true,
+          "content": "{\"decision\": \"pass\", \"feedback\": \"\"}",
+          "error_type": null,
+          "finish_reason": "stop",
+          "model": "deepseek-flash",
+          "purpose": "empty_evidence_checker",
+          "reasoning_content": null,
+          "response_id": "checker-response",
+          "tool_calls": [],
+          "usage": null
+        }
+      }
+    ]
+  }
+}

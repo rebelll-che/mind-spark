@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import json
+import re
 from pathlib import Path
 import sqlite3
 from typing import Any, Sequence
+from unicodedata import normalize
 
 import jieba
 
@@ -89,7 +91,13 @@ class SearchResponse:
         }
 
 
-_PER_SEARCH_LIMIT = 6
+_DEFAULT_CANDIDATE_LIMIT = 6
+_PER_SEARCH_LIMIT = 3
+_HEADING_NUMBER = re.compile(r"^(?:[0-9]+[.、]|第[一二三四五六七八九十百零〇0-9]+[章节篇])\s*")
+
+
+def _source_name(value: str) -> str:
+    return normalize("NFKC", value).strip(" 《》[]【】").casefold()
 
 
 def _query_terms(query: str) -> tuple[str, ...]:
@@ -169,93 +177,64 @@ def _row_to_fragment(row: sqlite3.Row) -> CorpusFragment:
     )
 
 
-def _with_adjacent_context(
-    connection: sqlite3.Connection,
-    rows: Sequence[sqlite3.Row],
-) -> tuple[CorpusFragment, ...]:
-    fragments: list[CorpusFragment] = []
-    for row in rows:
-        previous = connection.execute(
-            """
-            SELECT text FROM fragments
-            WHERE work_path = ?
-              AND fragment_id <> ?
-              AND (
-                  paragraph_end < ?
-                  OR (paragraph_end = ? AND character_end <= ?)
-              )
-            ORDER BY paragraph_end DESC, character_end DESC
-            LIMIT 1
-            """,
-            (
-                row["work_path"],
-                row["fragment_id"],
-                row["paragraph_start"],
-                row["paragraph_start"],
-                row["character_start"],
-            ),
-        ).fetchone()
-        following = connection.execute(
-            """
-            SELECT text FROM fragments
-            WHERE work_path = ?
-              AND fragment_id <> ?
-              AND (
-                  paragraph_start > ?
-                  OR (paragraph_start = ? AND character_start >= ?)
-              )
-            ORDER BY paragraph_start, character_start
-            LIMIT 1
-            """,
-            (
-                row["work_path"],
-                row["fragment_id"],
-                row["paragraph_end"],
-                row["paragraph_end"],
-                row["character_end"],
-            ),
-        ).fetchone()
-        fragments.append(
-            replace(
-                _row_to_fragment(row),
-                context_before=previous["text"] if previous is not None else "",
-                context_after=following["text"] if following is not None else "",
-            )
-        )
-    return tuple(fragments)
-
-
 def search_index(
     index_path: Path,
     query: str,
     *,
-    limit: int = _PER_SEARCH_LIMIT,
+    limit: int = _DEFAULT_CANDIDATE_LIMIT,
 ) -> tuple[CorpusFragment, ...]:
-    """Return BM25-ranked fragments matching any jieba query term."""
+    """Rank exact work and heading matches before BM25 body matches."""
 
     if limit < 1:
         return ()
     fts_query = _fts_query(query)
+    source_query = _source_name(query)
+    has_heading_number = _HEADING_NUMBER.match(source_query) is not None
+
+    def heading_name(value: str) -> str:
+        name = _source_name(value)
+        if not has_heading_number:
+            name = _source_name(_HEADING_NUMBER.sub("", name))
+        return name
+
     try:
         connection = sqlite3.connect(
             f"{index_path.resolve().as_uri()}?mode=ro",
             uri=True,
         )
         connection.row_factory = sqlite3.Row
+        connection.create_function("source_name", 1, _source_name, deterministic=True)
+        connection.create_function("heading_name", 1, heading_name, deterministic=True)
         try:
             rows = connection.execute(
                 """
-                SELECT fragments.*, bm25(fragments_fts) AS relevance
-                FROM fragments_fts
-                JOIN fragments
-                  ON fragments.fragment_id = fragments_fts.fragment_id
-                WHERE fragments_fts MATCH ?
-                ORDER BY relevance, fragments.fragment_id
+                WITH ranked AS (
+                    SELECT fragment_id, MIN(rank) AS relevance
+                    FROM fragments_fts
+                    WHERE fragments_fts MATCH ?
+                    GROUP BY fragment_id
+                ), candidates AS (
+                    SELECT fragments.*, ranked.relevance,
+                        CASE
+                            WHEN EXISTS (
+                                SELECT 1 FROM json_each(fragments.heading_path_json) AS heading
+                                WHERE heading_name(heading.value) = ?
+                            ) THEN 2
+                            WHEN source_name(fragments.title) = ? THEN 1
+                            ELSE 0
+                        END AS location_match
+                    FROM fragments
+                    LEFT JOIN ranked USING (fragment_id)
+                )
+                SELECT * FROM candidates
+                WHERE location_match > 0 OR relevance IS NOT NULL
+                ORDER BY location_match DESC, relevance IS NULL, relevance,
+                         CASE WHEN location_match > 0 THEN character_start END, fragment_id
                 LIMIT ?
                 """,
-                (fts_query, limit),
+                (fts_query, heading_name(query), source_query, limit),
             ).fetchall()
-            fragments = _with_adjacent_context(connection, rows)
+            fragments = tuple(_row_to_fragment(row) for row in rows)
         finally:
             connection.close()
     except sqlite3.Error as error:
@@ -305,7 +284,7 @@ def load_fragments(
                 f"SELECT * FROM fragments WHERE fragment_id IN ({placeholders})",
                 unique_ids,
             ).fetchall()
-            fragments = _with_adjacent_context(connection, rows)
+            fragments = tuple(_row_to_fragment(row) for row in rows)
         finally:
             connection.close()
     except sqlite3.Error as error:
@@ -330,7 +309,7 @@ class SearchSession:
         if self._corpus_digest is None:
             self._corpus_digest = read_corpus_digest(self._index_path)
 
-        candidate_limit = _PER_SEARCH_LIMIT + len(self._seen_fragment_ids)
+        candidate_limit = _DEFAULT_CANDIDATE_LIMIT + len(self._seen_fragment_ids)
         candidates = search_index(self._index_path, query, limit=candidate_limit)
         new_fragments = tuple(
             fragment

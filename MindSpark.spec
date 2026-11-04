@@ -2,6 +2,7 @@
 
 from PyInstaller.utils.hooks import collect_data_files
 from pathlib import Path
+import os
 import shiboken6
 
 
@@ -15,9 +16,9 @@ deepseek_resources = [
     for path in (Path("src") / "mind_spark" / "llm" / "deepseek_v41").iterdir()
     if path.is_file() and path.name in {"tokenizer.json", "LICENSE"}
 ]
-corpus_package = Path("corpus-package")
-if not corpus_package.is_dir():
-    raise FileNotFoundError("corpus-package is required for a Mind Spark build")
+corpus_package = Path(os.environ.get("MINDSPARK_CORPUS_PACKAGE", "corpus-package")).resolve()
+if not (corpus_package / "index.db").is_file():
+    raise FileNotFoundError("A prebuilt corpus-package/index.db is required for a Mind Spark build")
 corpus_assets = [
     (str(path), str(Path("corpus-package") / path.relative_to(corpus_package).parent))
     for path in corpus_package.rglob("*")

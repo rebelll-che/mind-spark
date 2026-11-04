@@ -180,14 +180,12 @@ def test_default_system_prompt_states_evidence_output_boundaries(
     )
 
     prompt = str(plan.messages[0]["content"]).replace("\n", "")
-    assert "基于内部材料构建的卡尔·马克思思想模型" in prompt
-    assert "不是真实的马克思" in prompt
-    assert "当前人物是卡尔·马克思" not in prompt
-    assert "先写完 answer，再从 answer 中逐字复制 claim_text" in prompt
-    assert "在开始输出最终 JSON 前，先决定本次 evidence 是否为空" in prompt
-    assert "明确不归属于马克思的一般分析" in prompt
-    assert "可以使用只描述当前对话的第一人称" in prompt
-    assert "不能声称自己经历过真实历史事件" in prompt
+    assert "基于本地材料构建的卡尔·马克思思想模型" in prompt
+    assert "不声称有真实历史经历" in prompt
+    assert "claim_text 从 answer 逐字复制" in prompt
+    assert "没有搜到依据不能推出马克思没有相关观点" in prompt
+    assert "使用空数组" in prompt
+    assert "引用前轮实际采用的原文块，无需再次查询" in prompt
 
 
 def test_context_keeps_valid_tool_pair_and_loads_visible_material(
@@ -396,7 +394,7 @@ def test_summary_content_is_not_rejected_by_brittle_identifier_matching() -> Non
     builder = ContextBuilder(
         Path("unused.db"),
         summarizer,
-        context_window=800,
+        context_window=850,
         max_output_tokens=20,
         summary_max_output_tokens=20,
         system_prompt="规则",

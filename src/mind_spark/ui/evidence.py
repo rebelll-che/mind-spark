@@ -246,13 +246,14 @@ class EvidencePanel(QWidget):
                 source_layout.addWidget(excerpt)
                 card_layout.addWidget(source_block)
 
-                reader_button = QPushButton("查看完整上下文", card)
-                reader_button.setObjectName("readerButton")
-                reader_button.clicked.connect(
-                    lambda _checked=False, value=fragment: self._open_reader(value)
-                )
-                card_layout.addWidget(reader_button, alignment=Qt.AlignmentFlag.AlignLeft)
-                self.reader_buttons.append(reader_button)
+                if self._on_open_reader is not None:
+                    reader_button = QPushButton("查看完整上下文", card)
+                    reader_button.setObjectName("readerButton")
+                    reader_button.clicked.connect(
+                        lambda _checked=False, value=fragment: self._open_reader(value)
+                    )
+                    card_layout.addWidget(reader_button, alignment=Qt.AlignmentFlag.AlignLeft)
+                    self.reader_buttons.append(reader_button)
                 cards_layout.addWidget(card)
         self.cards.hide()
 

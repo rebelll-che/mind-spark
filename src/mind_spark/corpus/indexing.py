@@ -55,7 +55,8 @@ class _Fragment:
 
 
 _TARGET_FRAGMENT_LENGTH = 800
-_INDEX_SCHEMA_VERSION = 2
+_READING_BLOCK_LENGTH = 2000
+_INDEX_SCHEMA_VERSION = 3
 _SENTENCE_PATTERN = re.compile(r".+?(?:[。！？!?]+|$)", re.DOTALL)
 
 jieba.setLogLevel(logging.WARNING)
@@ -66,11 +67,15 @@ def _json(value: object) -> str:
 
 
 def _split_long_paragraph(paragraph: WorkParagraph) -> list[_ParagraphPiece]:
-    if len(paragraph.text) <= _TARGET_FRAGMENT_LENGTH:
+    if len(paragraph.text) <= _READING_BLOCK_LENGTH:
         return [_ParagraphPiece(paragraph.text, 0, len(paragraph.text))]
     pieces = [
-        _ParagraphPiece(match.group(0), match.start(), match.end())
+        _ParagraphPiece(
+            paragraph.text[start:min(start + _READING_BLOCK_LENGTH, match.end())],
+            start, min(start + _READING_BLOCK_LENGTH, match.end()),
+        )
         for match in _SENTENCE_PATTERN.finditer(paragraph.text)
+        for start in range(match.start(), match.end(), _READING_BLOCK_LENGTH)
         if match.group(0)
     ]
     return pieces or [_ParagraphPiece(paragraph.text, 0, len(paragraph.text))]
@@ -86,6 +91,8 @@ def _same_fragment_group(fragment: _Fragment, paragraph: WorkParagraph) -> bool:
 def _fragments_for_document(
     document: WorkDocument,
     works_directory: Path,
+    *,
+    target_length: int = _READING_BLOCK_LENGTH,
 ) -> list[_Fragment]:
     work_path = document.path.relative_to(works_directory).as_posix()
     fragments: list[_Fragment] = []
@@ -99,7 +106,7 @@ def _fragments_for_document(
                 and len(current.text)
                 + (0 if current.paragraph_end == paragraph.paragraph_number else 2)
                 + len(piece.text)
-                <= _TARGET_FRAGMENT_LENGTH
+                <= target_length
             ):
                 separator = (
                     "" if current.paragraph_end == paragraph.paragraph_number else "\n\n"
@@ -175,7 +182,7 @@ def _corpus_digest(
     works_directory: Path,
     corpus_root: Path,
 ) -> str:
-    digest = sha256()
+    digest = sha256(f"index-schema:{_INDEX_SCHEMA_VERSION}\n".encode("ascii"))
     seen_sources: set[str] = set()
     for document in documents:
         relative_work = document.path.relative_to(works_directory).as_posix()
@@ -217,6 +224,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             source_sha256 TEXT NOT NULL
         );
         CREATE VIRTUAL TABLE fragments_fts USING fts5(
+            index_piece_id UNINDEXED,
             fragment_id UNINDEXED,
             search_text
         );
@@ -266,10 +274,21 @@ def _insert_fragment(
             metadata.source_sha256,
         ),
     )
-    connection.execute(
-        "INSERT INTO fragments_fts (fragment_id, search_text) VALUES (?, ?)",
-        (fragment_id, _search_text(fragment.text)),
-    )
+    # Cut index-only text inside this source block, never across its boundary.
+    piece_start = 0
+    piece_number = 0
+    while piece_start < len(fragment.text):
+        end = min(piece_start + _TARGET_FRAGMENT_LENGTH, len(fragment.text))
+        if end < len(fragment.text):
+            boundary = fragment.text.rfind("\n\n", piece_start + _TARGET_FRAGMENT_LENGTH // 2, end)
+            if boundary != -1:
+                end = boundary + 2
+        connection.execute(
+            "INSERT INTO fragments_fts (index_piece_id, fragment_id, search_text) VALUES (?, ?, ?)",
+            (f"{fragment_id}:{piece_number}", fragment_id, _search_text(fragment.text[piece_start:end])),
+        )
+        piece_number += 1
+        piece_start = end
 
 
 def build_index(

@@ -118,7 +118,7 @@ def test_parse_final_response_rejects_invalid_or_invisible_material() -> None:
     visible = {valid_id: fragment(valid_id, "可见材料")}
 
     invalid_items = [
-        {"claim_text": "判断", "type": "direct", "fragment_ids": []},
+        {"claim_text": "判断", "type": "direct", "fragment_ids": None},
         {"claim_text": "判断", "type": "unknown", "fragment_ids": [valid_id]},
         {"claim_text": "判断", "type": "direct", "fragment_ids": ["bad"]},
         {
@@ -267,3 +267,20 @@ def test_quote_text_is_not_compared_character_by_character_with_source(kind: str
     response = parse_final_response(raw, visible)
 
     assert response.evidence[0].kind == kind
+
+@pytest.mark.parametrize("include_supported_claim", [True, False])
+def test_empty_fragment_list_does_not_discard_the_answer(include_supported_claim) -> None:
+    item = fragment("frag_1234567890abcdef", "劳动产品属于工人之外的他人。")
+    supported = {"claim_text": item.text, "type": "direct", "fragment_ids": [item.fragment_id]}
+    unsupported = {"claim_text": "现有材料无法确定工资损失比例。", "type": "synthesis", "fragment_ids": []}
+    answer = item.text + unsupported["claim_text"]
+    evidence = [supported, unsupported] if include_supported_claim else [unsupported]
+
+    result = parse_final_response(
+        json.dumps({"answer": answer, "evidence": evidence}), {item.fragment_id: item}
+    )
+
+    assert result.answer == answer
+    assert [claim.fragments for claim in result.evidence] == (
+        [(item,)] if include_supported_claim else []
+    )

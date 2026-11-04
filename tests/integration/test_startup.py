@@ -5,7 +5,6 @@ from PySide6.QtGui import QIcon
 import pytest
 
 from mind_spark import main as app_main
-from mind_spark.corpus.deployment import is_corpus_ready
 from mind_spark.paths import resolve_app_paths
 from mind_spark.storage.database import DatabaseMigrationError
 from mind_spark.ui.style import APP_STYLE
@@ -17,7 +16,7 @@ def test_create_main_window_initializes_storage_and_window(
     tmp_path: Path,
 ) -> None:
     paths = resolve_app_paths(tmp_path)
-    monkeypatch.setattr(app_main, "ensure_bundled_corpus_installed", lambda _paths: None)
+    monkeypatch.setattr(app_main, "read_corpus_digest", lambda _index: "fixture")
 
     window = app_main.create_main_window(paths)
     qtbot.addWidget(window)
@@ -46,7 +45,7 @@ def test_database_upgrade_failure_stops_before_window_creation(
 ) -> None:
     paths = resolve_app_paths(tmp_path)
     window_was_created = False
-    monkeypatch.setattr(app_main, "ensure_bundled_corpus_installed", lambda _paths: None)
+    monkeypatch.setattr(app_main, "read_corpus_digest", lambda _index: "fixture")
 
     def fail_database_upgrade(_paths) -> None:
         raise DatabaseMigrationError("deliberate upgrade failure")
@@ -64,22 +63,25 @@ def test_database_upgrade_failure_stops_before_window_creation(
     assert not window_was_created
 
 
-def test_create_main_window_installs_bundled_corpus_before_database(
-    qtbot,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
+def test_create_main_window_uses_frozen_index_before_database(
+    qtbot, monkeypatch, tmp_path
+):
+    from mind_spark.corpus.deployment import prepare_corpus
     from tests.integration.corpus.test_deployment import create_complete_package
 
     paths = resolve_app_paths(tmp_path / "user-data")
-    package = tmp_path / "package"
-    create_complete_package(package)
-    monkeypatch.setattr(app_main, "bundled_corpus_directory", lambda: package)
+    source = tmp_path / "fixture-source"
+    create_complete_package(source)
+    package = tmp_path / "corpus-package"
+    prepare_corpus(source, package)
+    monkeypatch.setenv("MINDSPARK_CORPUS_PACKAGE", str(source))
+    monkeypatch.setattr(app_main.sys, "_MEIPASS", str(tmp_path), raising=False)
 
     window = app_main.create_main_window(paths)
     qtbot.addWidget(window)
 
-    assert is_corpus_ready(paths.corpus)
+    assert window.paths.index_db == package / "index.db"
+    assert not paths.index_db.exists()
     assert paths.user_db.is_file()
 
 
@@ -163,13 +165,16 @@ def test_window_migrates_old_history_before_checking_corpus(qtbot, monkeypatch, 
         paths.root.rename(old)
     before = {p.relative_to(old): p.read_bytes() for p in old.rglob("*") if p.is_file()}
 
-    def check_corpus(migrated):
+    def check_corpus(_index):
+        migrated = resolve_app_paths(tmp_path)
         assert migrated.root == tmp_path / "MindSpark"
         assert not old.exists()
         assert all((migrated.root / relative).read_bytes() == content
                    for relative, content in before.items())
 
-    monkeypatch.setattr(app_main, "ensure_bundled_corpus_installed", check_corpus)
+        return "fixture"
+
+    monkeypatch.setattr(app_main, "read_corpus_digest", check_corpus)
     window = app_main.create_main_window(resolve_app_paths(tmp_path))
     qtbot.addWidget(window)
     restored = ConversationStore(resolve_app_paths(tmp_path).user_db)
@@ -235,3 +240,36 @@ def test_main_reports_redirection_before_logging_or_database(monkeypatch, tmp_pa
     assert "重定向" in messages[0]
     assert (paths.root / "user.db").read_bytes() == b"untouched existing history"
     assert list(paths.root.iterdir()) == [paths.root / "user.db"]
+
+
+@pytest.mark.parametrize("with_index", [True, False])
+def test_source_startup_uses_explicit_corpus_even_with_ready_old_index(
+    qtbot, monkeypatch, tmp_path, with_index
+):
+    from mind_spark.corpus.deployment import prepare_corpus
+    from mind_spark.retrieval.search import RetrievalError
+    from tests.integration.corpus.test_deployment import create_complete_package
+
+    paths = resolve_app_paths(tmp_path / "user-data")
+    package = tmp_path / "selected-package"
+    monkeypatch.setenv("MINDSPARK_CORPUS_PACKAGE", str(package))
+    old_package = tmp_path / "old-package"
+    create_complete_package(old_package)
+    prepare_corpus(old_package, paths.corpus)
+    original_index = paths.index_db.read_bytes()
+
+    if with_index:
+        package.mkdir()
+        selected_index = package / "index.db"
+        selected_index.write_bytes(original_index)
+        window = app_main.create_main_window(paths)
+        qtbot.addWidget(window)
+        assert window.paths.index_db == selected_index
+        assert window.paths.user_db == paths.user_db
+        assert window.corpus_status.text() == "本地语料已准备"
+    else:
+        with pytest.raises(RetrievalError, match="corpus metadata"):
+            app_main.create_main_window(paths)
+        assert not paths.user_db.exists()
+
+    assert paths.index_db.read_bytes() == original_index

@@ -139,8 +139,8 @@ text_status: 恩格斯撰写的序言
 
 
 def test_long_paragraph_is_split_at_complete_sentences(tmp_path: Path) -> None:
-    first_sentence = f"{'甲' * 500}。"
-    second_sentence = f"{'乙' * 500}。"
+    first_sentence = f"{'甲' * 1100}。"
+    second_sentence = f"{'乙' * 1100}。"
     create_work(tmp_path, f"# 正文\n\n{first_sentence}{second_sentence}")
     index_path = tmp_path / "index.db"
 
@@ -151,7 +151,7 @@ def test_long_paragraph_is_split_at_complete_sentences(tmp_path: Path) -> None:
 
 
 def test_long_paragraph_fragments_keep_exact_source_text(tmp_path: Path) -> None:
-    paragraph = "".join(f"{'甲' * 100}{number}。" for number in range(9))
+    paragraph = "".join(f"{'甲' * 100}{number}。" for number in range(23))
     create_work(tmp_path, f"# 正文\n\n{paragraph}")
     index_path = tmp_path / "index.db"
 
@@ -164,7 +164,7 @@ def test_long_paragraph_fragments_keep_exact_source_text(tmp_path: Path) -> None
 
 
 def test_repeated_sentence_fragments_use_their_position_in_the_id(tmp_path: Path) -> None:
-    sentence = f"{'重复内容' * 100}。"
+    sentence = f"{'重复内容' * 350}。"
     create_work(tmp_path, f"# 正文\n\n{sentence}{sentence}{sentence}")
     index_path = tmp_path / "index.db"
 
@@ -239,7 +239,7 @@ def test_index_schema_change_requires_rebuild(tmp_path: Path) -> None:
             "UPDATE index_metadata SET value = '1' WHERE key = 'schema_version'"
         )
 
-    assert schema_version == "2"
+    assert schema_version == "3"
     assert not indexing.is_index_current(tmp_path / "works", index_path, tmp_path)
 
 

@@ -64,7 +64,7 @@ def _parse_claim(
     *,
     visible_fragments: Mapping[str, CorpusFragment],
     forbidden_identifiers: set[str],
-) -> EvidenceClaim:
+) -> EvidenceClaim | None:
     if not isinstance(value, dict):
         raise ResponseFormatError("each evidence item must be an object")
     if not {"claim_text", "type", "fragment_ids"}.issubset(value):
@@ -80,10 +80,11 @@ def _parse_claim(
         raise ResponseFormatError("evidence type is invalid")
     if (
         not isinstance(fragment_ids, list)
-        or not fragment_ids
         or any(not isinstance(identifier, str) for identifier in fragment_ids)
     ):
-        raise ResponseFormatError("fragment_ids must be a non-empty text array")
+        raise ResponseFormatError("fragment_ids must be a text array")
+    if not fragment_ids:
+        return None
     fragment_ids = list(dict.fromkeys(fragment_ids))
 
     fragments: list[CorpusFragment] = []
@@ -123,12 +124,13 @@ def parse_final_response(
     _check_display_identifiers(answer, "answer", forbidden_identifiers or set())
     if not isinstance(evidence, list):
         raise ResponseFormatError("evidence must be an array")
-    claims = tuple(
-        _parse_claim(
+    claims = []
+    for item in evidence:
+        claim = _parse_claim(
             item,
             visible_fragments=visible_fragments,
             forbidden_identifiers=forbidden_identifiers or set(),
         )
-        for item in evidence
-    )
-    return FinalResponse(answer=answer, evidence=claims)
+        if claim is not None:
+            claims.append(claim)
+    return FinalResponse(answer=answer, evidence=tuple(claims))

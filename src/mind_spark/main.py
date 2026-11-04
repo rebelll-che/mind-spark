@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import sys
 import logging
+from dataclasses import replace
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from mind_spark.corpus.deployment import (
-    bundled_corpus_directory,
-    ensure_corpus_installed,
-)
+from mind_spark.corpus.deployment import bundled_corpus_directory
 from mind_spark.logging_setup import configure_application_logging
 from mind_spark.paths import (
     AppPaths,
@@ -18,6 +16,7 @@ from mind_spark.paths import (
     ensure_app_directories,
     resolve_app_paths,
 )
+from mind_spark.retrieval.search import RetrievalError, read_corpus_digest
 from mind_spark.storage.conversations import ConversationStore
 from mind_spark.storage.database import initialize_user_database
 from mind_spark.ui.icons import load_application_icon
@@ -41,7 +40,15 @@ def create_main_window(paths: AppPaths | None = None) -> MainWindow:
 
     resolved_paths = paths or resolve_app_paths()
     ensure_app_directories(resolved_paths)
-    ensure_bundled_corpus_installed(resolved_paths)
+    package = bundled_corpus_directory()
+    resolved_paths = replace(
+        resolved_paths,
+        corpus=package,
+        originals=package / "originals",
+        works=package / "works",
+        index_db=package / "index.db",
+    )
+    read_corpus_digest(resolved_paths.index_db)
     initialize_user_database(resolved_paths)
     logging.getLogger("mind_spark").info("local database ready")
     store = ConversationStore(resolved_paths.user_db)
@@ -51,12 +58,6 @@ def create_main_window(paths: AppPaths | None = None) -> MainWindow:
             "recovered %d interrupted run(s)", recovered
         )
     return MainWindow(resolved_paths, store)
-
-
-def ensure_bundled_corpus_installed(paths: AppPaths) -> None:
-    """Prepare the fixed bundled corpus before the window can open."""
-
-    ensure_corpus_installed(bundled_corpus_directory(), paths.corpus)
 
 
 def main() -> int:
@@ -85,6 +86,13 @@ def main() -> int:
                 f"{data_root}\n\n"
                 "程序没有创建另一套数据。请从文件资源管理器运行应用，"
                 "或让 Codex 使用 Windows 桌面启动方式。"
+            )
+        elif isinstance(error, RetrievalError):
+            logger.exception("application corpus could not be opened")
+            index = bundled_corpus_directory() / "index.db"
+            message = (
+                f"无法读取本版知识库：\n{index}\n"
+                "请准备当前版本的语料索引，或更换完整应用包。"
             )
         else:
             logger.exception("application startup failed")
