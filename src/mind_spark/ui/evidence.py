@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from html import escape
-import re
 from typing import Any
 
 from PySide6.QtCore import QEvent, QTimer, Qt
@@ -26,14 +25,14 @@ _DATE_LABELS = {
 
 
 def _format_excerpt(text: str) -> str:
-    paragraphs = re.split(r"\n[ \t]*\n+", text.replace("\r\n", "\n"))
+    paragraphs = [line.lstrip(" \t\u3000") for line in text.splitlines() if line.strip()]
     formatted = []
     for index, paragraph in enumerate(paragraphs):
         spacing = 12 if index < len(paragraphs) - 1 else 0
-        content = escape(paragraph).replace("\n", "<br>")
+        content = escape(paragraph)
         formatted.append(
-            f'<p style="margin-top: 0; margin-bottom: {spacing}px; '
-            f'line-height: 150%; white-space: pre-wrap;">{content}</p>'
+            f'<p align="left" style="margin-top: 0; margin-bottom: {spacing}px; '
+            f'text-indent: 28px; line-height: 150%; white-space: pre-wrap;">{content}</p>'
         )
     return "".join(formatted)
 
@@ -242,6 +241,7 @@ class EvidencePanel(QWidget):
             )
             excerpt.setTextFormat(Qt.TextFormat.RichText)
             excerpt.setObjectName("evidenceExcerpt")
+            excerpt.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
             excerpt.setWordWrap(True)
             excerpt.setTextInteractionFlags(
                 Qt.TextInteractionFlag.TextSelectableByMouse
