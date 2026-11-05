@@ -146,7 +146,7 @@ def _parse_markdown(
     forbidden_identifiers: set[str],
 ) -> FinalResponse:
     plain = CITATION_MARKER.sub("", raw)
-    if "[^frag_" in plain:
+    if "[^" in plain:
         raise ResponseFormatError("citation marker is malformed")
     if not plain.strip():
         raise ResponseFormatError("answer must be non-empty text")

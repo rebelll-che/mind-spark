@@ -67,7 +67,13 @@ def test_plain_markdown_without_citations_has_empty_evidence() -> None:
     assert response.evidence == ()
 
 
-@pytest.mark.parametrize("raw", ["观点。[^frag_bad]", "观点。[^frag_1234567890abcdef"])
+@pytest.mark.parametrize("raw", [
+    "观点。[^frag_bad]",
+    "观点。[^frag_1234567890abcdef",
+    "观点。[^f1234567890abcdef]",
+    "观点。[^f_1234567890abcdef]",
+    "观点。[^f1234567890abcdef]随后。[^frag_1234567890abcdef]",
+])
 def test_markdown_rejects_malformed_material_marker(raw: str) -> None:
     from mind_spark.agent.final_response import ResponseFormatError
 

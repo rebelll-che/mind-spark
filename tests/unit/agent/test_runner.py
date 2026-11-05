@@ -171,6 +171,26 @@ def test_plain_markdown_checker_correction_returns_to_the_agent():
     assert all(m.get("content") != "我小时候也这样。" for m in result.messages)
 
 
+def test_shortened_citation_retries_format_without_triggering_checker():
+    item = fragment()
+    client = FakeClient([
+        tool_response(),
+        [ModelDelta(None, None, content="观点。[^f1234567890abcdef]", finish_reason="stop")],
+        [ModelDelta(None, None, content=f"观点。[^{item.fragment_id}]", finish_reason="stop")],
+    ])
+    result = AgentRunner(
+        client, FakeSearch([SearchResponse("异化劳动", (item,), "digest")]),
+        max_auto_retries=1, retry_waiter=lambda _: False,
+    ).run([{"role": "user", "content": "请解释"}])
+
+    assert client.checker_calls == []
+    assert len(result.response.evidence) == 1
+    requests = [event.payload for event in result.trace if event.kind == TraceKind.MODEL_REQUEST]
+    assert [(request["request_number"], request["attempt"]) for request in requests] == [
+        (1, 1), (2, 1), (2, 2),
+    ]
+
+
 def test_main_format_and_network_errors_share_five_retry_budget():
     client = FakeClient([
         RetryableStatusError(503),
