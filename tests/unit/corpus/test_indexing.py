@@ -252,3 +252,78 @@ def test_fragment_id_collision_stops_the_build(
 
     with pytest.raises(indexing.IndexBuildError, match="collision"):
         indexing.build_index(tmp_path / "works", tmp_path / "index.db", tmp_path)
+
+
+@pytest.mark.parametrize("repeats", [1, 350])
+@pytest.mark.parametrize("heading", ["## 文集卷末注 310", "# 文集卷末注释\n\n## 〔310〕"])
+def test_shared_note_is_indexed_once_before_splitting_without_changing_sources(
+    tmp_path: Path, repeats: int, heading: str,
+) -> None:
+    note = "俄国公社的发展取决于历史环境。" * repeats
+    paths = []
+    for name, marker in (("a", 16), ("b", 3)):
+        paths.append(create_work(
+            tmp_path,
+            f"# 正文\n\n{name}作品独立正文。\n\n{heading}\n\n"
+            f"来源：https://example.org/notes.htm\n\n"
+            f"<!-- source-segment-start: {marker} -->\n{note}\n"
+            f"<!-- source-segment-end: {marker} -->",
+            name=name,
+        ))
+    originals = {path: path.read_bytes() for path in paths}
+    index_path = tmp_path / "index.db"
+
+    indexing.build_index(tmp_path / "works", index_path, tmp_path)
+
+    rows = fragment_rows(index_path)
+    note_rows = [row for row in rows if "文集卷末注" in row["heading_path_json"]]
+    assert {row["work_path"] for row in note_rows} == {"a.md"}
+    assert sum(row["text"].count("俄国公社的发展取决于历史环境。") for row in note_rows) == repeats
+    assert {row["work_path"] for row in rows} == {"a.md", "b.md"}
+    assert note_rows[0]["paragraph_start"] == 2
+    assert all(path.read_bytes() == content for path, content in originals.items())
+
+
+@pytest.mark.parametrize("difference", ["text", "source", "note_number"])
+def test_notes_with_distinct_content_or_provenance_are_kept(
+    tmp_path: Path, difference: str,
+) -> None:
+    for name in ("a", "b"):
+        changed = name == "b"
+        number = 311 if changed and difference == "note_number" else 310
+        source = "other" if changed and difference == "source" else "notes"
+        text = "不同的历史条件。" if changed and difference == "text" else "相同的历史条件。"
+        create_work(
+            tmp_path,
+            f"# 文集卷末注 {number}\n\n来源：https://example.org/{source}.htm\n\n{text}",
+            name=name,
+        )
+    index_path = tmp_path / "index.db"
+
+    indexing.build_index(tmp_path / "works", index_path, tmp_path)
+
+    assert {row["work_path"] for row in fragment_rows(index_path)} == {"a.md", "b.md"}
+
+
+def test_collection_work_note_is_excluded_but_real_body_and_quotation_remain(
+    tmp_path: Path,
+) -> None:
+    create_work(
+        tmp_path,
+        "# 正文\n\n"
+        "> 整理候选，尚未进入应用知识库；当前检查结论见收集清单。\n"
+        "> 选版与转换检查说明。\n\n"
+        "这是需要保留的作品正文。\n\n"
+        "> 这是作者引用的他人观点，不是项目维护说明。",
+    )
+    index_path = tmp_path / "index.db"
+
+    indexing.build_index(tmp_path / "works", index_path, tmp_path)
+
+    rows = fragment_rows(index_path)
+    content = "\n".join(row["text"] for row in rows)
+    assert "整理候选" not in content
+    assert "选版与转换检查说明" not in content
+    assert "这是需要保留的作品正文" in content
+    assert "这是作者引用的他人观点" in content
+    assert rows[0]["paragraph_start"] == 2
