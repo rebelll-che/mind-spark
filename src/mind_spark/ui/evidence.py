@@ -28,11 +28,11 @@ def _format_excerpt(text: str) -> str:
     paragraphs = [line.lstrip(" \t\u3000") for line in text.splitlines() if line.strip()]
     formatted = []
     for index, paragraph in enumerate(paragraphs):
-        spacing = 12 if index < len(paragraphs) - 1 else 0
+        spacing = 8 if index < len(paragraphs) - 1 else 0
         content = escape(paragraph)
         formatted.append(
             f'<p align="left" style="margin-top: 0; margin-bottom: {spacing}px; '
-            f'text-indent: 28px; line-height: 150%; white-space: pre-wrap;">{content}</p>'
+            f'text-indent: 28px; line-height: 130%; white-space: pre-wrap;">{content}</p>'
         )
     return "".join(formatted)
 
