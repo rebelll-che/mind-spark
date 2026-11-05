@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -17,6 +18,8 @@ from PySide6.QtGui import (
     QPainter,
     QShortcut,
     QTextCursor,
+    QTextDocument,
+    QTextOption,
 )
 from PySide6.QtWidgets import (
     QDialog,
@@ -29,11 +32,14 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSplitter,
+    QScrollArea,
+    QTextBrowser,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from mind_spark.agent.final_response import CITATION_MARKER
 from mind_spark.agent.runner import TraceRecord
 from mind_spark.storage.conversations import redact_authentication
 from mind_spark.ui.evidence import EvidencePanel
@@ -225,6 +231,81 @@ class ReasoningPanel(QFrame):
         self.setVisible(bool(self.text_label.text()))
 
 
+_CITATION_GROUP = re.compile(f"(?:{CITATION_MARKER.pattern})+")
+_SUPERSCRIPT_DIGITS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
+class _AnswerText(QTextBrowser):
+    """Render Markdown and links at the document's full wrapped height."""
+
+    def __init__(
+        self, answer: str, fragment_numbers: Mapping[str, int], parent: QWidget,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("answerText")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setOpenLinks(False)
+        self.setOpenExternalLinks(False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard
+            | Qt.TextInteractionFlag.LinksAccessibleByMouse
+            | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+        )
+        self.setStyleSheet(
+            "QTextBrowser#answerText { background: transparent; border: none; padding: 0; }"
+        )
+        self.document().setDocumentMargin(0)
+        self.document().setDefaultStyleSheet(
+            "a { color: #934b3e; text-decoration: none; }"
+        )
+        prefix = "MINDSPARKCITATION"
+        while prefix in answer:
+            prefix += "X"
+        references: list[tuple[str, int]] = []
+
+        def reserve_citations(group: re.Match[str]) -> str:
+            placeholders = []
+            for citation in CITATION_MARKER.finditer(group.group(0)):
+                number = fragment_numbers.get(citation.group(1))
+                if number is not None:
+                    placeholder = f"{prefix}{len(references)}END"
+                    references.append((placeholder, number))
+                    placeholders.append(placeholder)
+            return ", ".join(placeholders)
+
+        self.document().setMarkdown(
+            _CITATION_GROUP.sub(reserve_citations, answer),
+            QTextDocument.MarkdownFeature.MarkdownDialectGitHub
+            | QTextDocument.MarkdownFeature.MarkdownNoHTML,
+        )
+        for placeholder, number in references:
+            cursor = self.document().find(placeholder)
+            if cursor.isNull():
+                continue
+            citation_format = cursor.charFormat()
+            citation_format.setAnchor(True)
+            citation_format.setAnchorHref(f"evidence:{number}")
+            citation_format.setForeground(QColor("#934b3e"))
+            citation_format.setFontUnderline(False)
+            cursor.insertText(str(number).translate(_SUPERSCRIPT_DIGITS), citation_format)
+        self.document().documentLayout().documentSizeChanged.connect(self._fit_height)
+        self._fit_height()
+
+    def _fit_height(self, *_args) -> None:
+        height = math.ceil(self.document().size().height()) + 2 * self.frameWidth()
+        self.setFixedHeight(max(1, height))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        super().resizeEvent(event)
+        self.document().setTextWidth(self.viewport().width())
+        self._fit_height()
+
+
 class AssistantMessage(QFrame):
     def __init__(
         self,
@@ -253,19 +334,21 @@ class AssistantMessage(QFrame):
                 reasoning, expanded=False, duration_seconds=duration_seconds, parent=self,
             )
             layout.addWidget(self.reasoning_panel)
-        self.answer_label = QLabel(answer, self)
-        self.answer_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.answer_label.setObjectName("answerText")
-        self.answer_label.setWordWrap(True)
-        self.answer_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        layout.addWidget(self.answer_label)
         self.evidence_panel = EvidencePanel(
             evidence,
             on_open_reader=on_open_reader,
             parent=self,
         )
+
+        self._citation_targets = {
+            str(number): identifier
+            for identifier, number in self.evidence_panel.fragment_numbers.items()
+        }
+        self.answer_label = _AnswerText(
+            answer, self.evidence_panel.fragment_numbers, self,
+        )
+        self.answer_label.anchorClicked.connect(self._open_citation)
+        layout.addWidget(self.answer_label)
         layout.addWidget(self.evidence_panel)
         self.trace_button: QPushButton | None = None
         if on_open_trace is not None:
@@ -277,7 +360,27 @@ class AssistantMessage(QFrame):
     def visible_text(self) -> str:
         """Return ordinary answer text; internal evidence IDs are never included."""
 
-        return self.answer_label.text()
+        return self.answer_label.toPlainText()
+
+    def _open_citation(self, url) -> None:
+        if url.scheme() != "evidence":
+            return
+        identifier = self._citation_targets.get(url.path())
+        if identifier is None:
+            return
+        card = self.evidence_panel.open_fragment(identifier)
+        if card is None:
+            return
+        ancestor = self.parentWidget()
+        while ancestor is not None:
+            if isinstance(ancestor, QScrollArea):
+                def position_card(scroll=ancestor, target=card) -> None:
+                    top = target.mapTo(scroll.widget(), QPoint(0, 0)).y()
+                    scroll.verticalScrollBar().setValue(max(0, top - 12))
+
+                QTimer.singleShot(0, self, position_card)
+                break
+            ancestor = ancestor.parentWidget()
 
 
 class RunStateMessage(QFrame):

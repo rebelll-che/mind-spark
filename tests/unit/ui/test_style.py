@@ -156,20 +156,14 @@ def test_trace_reader_and_evidence_regions_use_distinct_warm_surfaces(
         ).name()
         claim_block = panel.findChild(QFrame, "evidenceClaimBlock")
         source_block = panel.findChild(QFrame, "evidenceSourceBlock")
-        claim_image = claim_block.grab().toImage()
         source_image = source_block.grab().toImage()
-        claim_color = claim_image.pixelColor(
-            claim_image.width() - 12,
-            claim_image.height() // 2,
-        ).name()
         source_color = source_image.pixelColor(
             source_image.width() - 12,
             source_image.height() // 2,
         ).name()
 
         assert trace_color == "#f0ece4"
-        assert claim_color == "#eee8de"
+        assert claim_block is None
         assert source_color == "#f7f3eb"
-        assert claim_color != source_color
     finally:
         qapp.setStyleSheet(previous_style)

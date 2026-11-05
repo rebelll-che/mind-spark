@@ -3,9 +3,9 @@ import json
 import pytest
 
 from mind_spark.agent.runner import TraceEvent
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QKeySequence, QPaintEvent
-from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QToolButton
+from PySide6.QtCore import QPoint, Qt, QUrl
+from PySide6.QtGui import QFont, QKeySequence, QPaintEvent, QTextCursor
+from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QToolButton, QScrollArea
 
 from mind_spark.ui.messages import AssistantMessage, ReasoningPanel, RunStateMessage, TraceDialog
 
@@ -32,7 +32,7 @@ def test_assistant_message_shows_answer_and_folded_evidence_without_ids(qtbot) -
     )
     qtbot.addWidget(message)
 
-    assert "人的活动会在异化劳动中与自己相分离" in message.answer_label.text()
+    assert "人的活动会在异化劳动中与自己相分离" in message.answer_label.toPlainText()
     assert message.evidence_panel.cards.isHidden()
     assert "frag_1234567890abcdef" not in message.visible_text()
     assert message.trace_button.text() == "查看运行过程"
@@ -314,12 +314,11 @@ def test_trace_dialog_wraps_long_json_without_changing_logical_lines_or_copy(
     assert QApplication.clipboard().text() == expected_json
 
 
-def test_message_text_is_always_shown_as_literal_plain_text(qtbot) -> None:
+def test_html_in_answer_is_shown_as_literal_text(qtbot) -> None:
     message = AssistantMessage("<b>这不是格式</b>")
     qtbot.addWidget(message)
 
-    assert message.answer_label.textFormat() == Qt.TextFormat.PlainText
-    assert message.answer_label.text() == "<b>这不是格式</b>"
+    assert message.answer_label.toPlainText() == "<b>这不是格式</b>"
 
 
 def test_trace_preserves_provider_null_usage(qtbot) -> None:
@@ -401,3 +400,135 @@ def test_in_memory_trace_redacts_authentication_fields(qtbot) -> None:
     assert "secret" not in text
     assert text.count("[REDACTED]") == 2
     assert "保留" in text
+
+
+def test_inline_citations_open_deduplicated_material_cards(qtbot) -> None:
+    first = "frag_1234567890abcdef"
+    second = "frag_abcdef1234567890"
+    message = AssistantMessage(
+        f"第一句。[^{first}]\n\n第二句。[^{first}][^{second}]",
+        ({"fragments": [
+            {"fragment_id": first, "title": "作品甲", "text": "甲材料"},
+            {"fragment_id": second, "title": "作品乙", "text": "乙材料"},
+        ]},),
+    )
+    qtbot.addWidget(message)
+    message.resize(650, 450)
+    message.show()
+    browser = message.answer_label
+    panel = message.evidence_panel
+    assert "frag_" not in message.visible_text()
+    assert "frag_" not in browser.toPlainText()
+    assert "¹, ²" in browser.toPlainText()
+    assert panel.cards.layout().count() == 2
+    assert panel.cards.isHidden()
+
+    cursor = browser.document().find("²")
+    start = cursor.selectionStart()
+    cursor.setPosition(start)
+    left = browser.cursorRect(cursor)
+    cursor.movePosition(QTextCursor.MoveOperation.Right)
+    right = browser.cursorRect(cursor)
+    point = QPoint((left.x() + right.x()) // 2, left.center().y())
+    assert browser.anchorAt(point) == "evidence:2"
+    qtbot.mouseClick(browser.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert not panel.cards.isHidden()
+    target = panel.cards.layout().itemAt(1).widget()
+    assert target.property("highlighted")
+
+    browser.selectAll()
+    browser.copy()
+    assert "第二句" in QApplication.clipboard().text()
+    assert "frag_" not in QApplication.clipboard().text()
+
+
+def test_answer_markdown_renders_but_literal_html_remains_visible(qtbot) -> None:
+    message = AssistantMessage("**关键观点**\n\n<b>字面标签</b>")
+    qtbot.addWidget(message)
+    assert message.answer_label.toPlainText() == "关键观点\n<b>字面标签</b>"
+    cursor = message.answer_label.document().find("关键观点")
+    assert cursor.charFormat().fontWeight() >= QFont.Weight.Bold
+    assert not message.answer_label.openExternalLinks()
+
+
+def test_answer_height_tracks_wrapping_without_inner_scrollbars(qtbot) -> None:
+    message = AssistantMessage("这是一段比较长的回答，需要在变窄时保持内容完整。" * 30)
+    qtbot.addWidget(message)
+    message.resize(800, 600)
+    message.show()
+    qtbot.wait(20)
+    wide_height = message.answer_label.height()
+    message.resize(350, 600)
+    qtbot.wait(20)
+    assert message.answer_label.height() > wide_height
+    assert message.answer_label.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    assert message.answer_label.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+
+
+def test_citation_scrolls_to_top_of_a_long_material_card(qtbot) -> None:
+    identifier = "frag_1234567890abcdef"
+    message = AssistantMessage(
+        f"这句有依据。[^{identifier}]",
+        ({"fragments": [{
+            "fragment_id": identifier,
+            "title": "长材料的标题",
+            "text": "这是一段很长的原文，需要向下滚动阅读。\n" * 150,
+        }]},),
+    )
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(message)
+    scroll.resize(650, 400)
+    qtbot.addWidget(scroll)
+    scroll.show()
+    qtbot.wait(20)
+    message.answer_label.anchorClicked.emit(QUrl("evidence:1"))
+    qtbot.wait(40)
+    heading = message.evidence_panel.findChild(QLabel, "evidenceHeading")
+    point = heading.mapTo(scroll.viewport(), QPoint(0, 0))
+    assert 0 <= point.y() <= 60
+
+
+@pytest.mark.parametrize("wrapper", ["inline", "fenced"])
+def test_citation_inside_markdown_code_is_a_clickable_number(qtbot, wrapper) -> None:
+    identifier = "frag_1234567890abcdef"
+    content = f"这句话。😀[^{identifier}]"
+    if wrapper == "inline":
+        answer = "引用 " + chr(96) + content + chr(96) + "。"
+    else:
+        fence = chr(96) * 3
+        answer = fence + "text\n" + content + "\n" + fence
+    message = AssistantMessage(answer, ({"fragments": [{
+        "fragment_id": identifier, "title": "原文", "text": "材料",
+    }]},))
+    qtbot.addWidget(message)
+    message.resize(650, 300)
+    message.show()
+    browser = message.answer_label
+    assert "frag_" not in browser.toPlainText()
+    assert "evidence:" not in browser.toPlainText()
+    cursor = browser.document().find("¹")
+    assert not cursor.isNull()
+    cursor.setPosition(cursor.selectionStart())
+    left = browser.cursorRect(cursor)
+    cursor.movePosition(QTextCursor.MoveOperation.Right)
+    right = browser.cursorRect(cursor)
+    point = QPoint((left.x() + right.x()) // 2, left.center().y())
+    assert browser.anchorAt(point) == "evidence:1"
+    qtbot.mouseClick(browser.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert not message.evidence_panel.cards.isHidden()
+    assert message.evidence_panel.cards.layout().itemAt(0).widget().property("highlighted")
+
+
+def test_citation_placeholder_does_not_replace_original_answer_text(qtbot) -> None:
+    identifier = "frag_1234567890abcdef"
+    literal = "MINDSPARKCITATION0END"
+    message = AssistantMessage(
+        f"{literal} 是普通文字。它有依据。[^{identifier}]",
+        ({"fragments": [{
+            "fragment_id": identifier, "title": "原文", "text": "材料",
+        }]},),
+    )
+    qtbot.addWidget(message)
+    assert literal in message.answer_label.toPlainText()
+    assert message.answer_label.toPlainText().endswith("¹")

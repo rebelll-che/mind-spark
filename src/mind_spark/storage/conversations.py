@@ -10,7 +10,7 @@ import sqlite3
 from typing import TYPE_CHECKING, Any, Sequence
 from uuid import uuid4
 
-from mind_spark.agent.final_response import FinalResponse
+from mind_spark.agent.final_response import CITATION_MARKER, FinalResponse
 from mind_spark.agent.runner import (
     LegacyTraceEvent,
     TraceEvent,
@@ -434,7 +434,7 @@ class ConversationStore:
                         sequence,
                         kind,
                         _json(api_message),
-                        response.answer if is_last else None,
+                        CITATION_MARKER.sub("", response.answer) if is_last else None,
                         timestamp,
                         _json(metadata_values[index]),
                     ),

@@ -182,9 +182,10 @@ def test_default_system_prompt_states_evidence_output_boundaries(
     prompt = str(plan.messages[0]["content"]).replace("\n", "")
     assert "基于本地材料构建的卡尔·马克思思想模型" in prompt
     assert "不声称有真实历史经历" in prompt
-    assert "claim_text 从 answer 逐字复制" in prompt
+    assert "最终 content 直接输出普通 Markdown 回答" in prompt
+    assert "结束标点之后，紧跟 [^fragment_id]" in prompt
     assert "没有搜到依据不能推出马克思没有相关观点" in prompt
-    assert "使用空数组" in prompt
+    assert "直接回答而不添加引用" in prompt
     assert "引用前轮实际采用的原文块，无需再次查询" in prompt
 
 

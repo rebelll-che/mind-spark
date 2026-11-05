@@ -97,36 +97,39 @@ def test_evidence_expands_below_answer_without_showing_internal_id(qtbot) -> Non
     assert panel.toggle_button.text() == "› 查看依据 · 1 条"
 
 
-def test_evidence_card_separates_answer_statement_from_material(qtbot) -> None:
-    panel = EvidencePanel(evidence())
+def test_evidence_card_only_shows_material_and_deduplicates_old_claims(qtbot) -> None:
+    first = evidence()[0]
+    second = {**first, "claim_text": "另一句回答。"}
+    panel = EvidencePanel((first, second))
     qtbot.addWidget(panel)
     panel.toggle_button.click()
 
-    claim_block = panel.findChild(QFrame, "evidenceClaimBlock")
-    source_block = panel.findChild(QFrame, "evidenceSourceBlock")
-    claim_heading = panel.findChild(QLabel, "evidenceClaimHeading")
-    claim_text = panel.findChild(QLabel, "evidenceClaim")
-    source_heading = panel.findChild(QLabel, "evidenceSourceHeading")
-    source_text = panel.findChild(QLabel, "evidenceExcerpt")
-
-    assert claim_block is not None
-    assert source_block is not None
-    assert claim_heading.text() == "回答中的这句话"
-    assert claim_text.text() == "劳动产品成为一种异己的存在。"
-    assert source_heading.text() == "它所依据的材料"
-    assert source_text.text() == "劳动产品作为一种异己的存在同劳动相对立。"
-
+    assert panel.toggle_button.text() == "⌄ 收起依据 · 1 条"
+    assert panel.cards.layout().count() == 1
+    assert panel.findChild(QFrame, "evidenceClaimBlock") is None
+    assert panel.findChild(QLabel, "evidenceClaimHeading") is None
+    assert panel.findChild(QLabel, "evidenceClaim") is None
+    assert panel.findChild(QFrame, "evidenceSourceBlock") is not None
+    assert panel.findChild(QLabel, "evidenceExcerpt").text() == (
+        "劳动产品作为一种异己的存在同劳动相对立。"
+    )
     for object_name in (
-        "evidenceHeading",
-        "evidenceEdition",
-        "evidenceLocation",
-        "evidenceClaim",
-        "evidenceExcerpt",
+        "evidenceHeading", "evidenceEdition", "evidenceLocation", "evidenceExcerpt",
     ):
         label = panel.findChild(QLabel, object_name)
-        assert label is not None
         assert isinstance(label, _CachedWordWrapLabel)
         assert label.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse
+
+
+def test_open_fragment_expands_and_highlights_its_card(qtbot) -> None:
+    panel = EvidencePanel(evidence())
+    qtbot.addWidget(panel)
+    panel.show()
+    card = panel.open_fragment("frag_1234567890abcdef")
+    assert card is panel.cards.layout().itemAt(0).widget()
+    assert not panel.cards.isHidden()
+    assert card.property("highlighted")
+    qtbot.waitUntil(lambda: not card.property("highlighted"), timeout=2500)
 
 
 def test_location_uses_chapter_and_honest_normalized_paragraph_without_page() -> None:

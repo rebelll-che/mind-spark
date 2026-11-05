@@ -138,10 +138,43 @@ def test_last_iteration_executes_tools_then_wraps_up_without_tools():
     assert request.payload["phase"] == "wrapup"
 
 
+def test_markdown_final_keeps_references_after_search_and_wrapup():
+    item = fragment()
+    raw = f"劳动产品。[^{item.fragment_id}]\n\n工人的处境。[^{item.fragment_id}]"
+    client = FakeClient([
+        tool_response(),
+        [ModelDelta(None, None, content=raw, finish_reason="stop")],
+    ])
+    result = AgentRunner(
+        client, FakeSearch([SearchResponse("异化劳动", (item,), "digest")]),
+        max_iterations=1,
+    ).run([{"role": "user", "content": "请解释"}])
+
+    assert result.response.answer == raw
+    assert len(result.response.evidence) == 1
+    assert result.messages[-1]["content"] == raw
+    assert client.checker_calls == []
+    assert "Markdown" in client.calls[-1][0][-1]["content"]
+
+
+def test_plain_markdown_checker_correction_returns_to_the_agent():
+    client = FakeClient([
+        [ModelDelta(None, None, content="我小时候也这样。", finish_reason="stop")],
+        [ModelDelta(None, None, content="你好，很高兴见到你。", finish_reason="stop")],
+    ], [checker_response("retry", "不要虚构经历"), checker_response("pass")])
+
+    result = AgentRunner(client, FakeSearch([])).run([{"role": "user", "content": "你好"}])
+
+    assert result.response.answer == "你好，很高兴见到你。"
+    assert len(client.checker_calls) == 2
+    assert any(m.get("content") == "我小时候也这样。" for m in client.calls[-1][0])
+    assert all(m.get("content") != "我小时候也这样。" for m in result.messages)
+
+
 def test_main_format_and_network_errors_share_five_retry_budget():
     client = FakeClient([
         RetryableStatusError(503),
-        [ModelDelta(None, None, content="not json", finish_reason="stop")],
+        [ModelDelta(None, None, content="错误引用。[^frag_bad]", finish_reason="stop")],
         [ModelDelta(None, None, content='{"answer": "ok"}', finish_reason="stop")],
         [ModelDelta(None, None, content='{"answer": "", "evidence": []}', finish_reason="stop")],
         RetryableStatusError(503),
@@ -162,7 +195,7 @@ def test_main_format_and_network_errors_share_five_retry_budget():
 def test_wrapup_network_format_checker_and_rewrite_share_budget():
     client = FakeClient([
         tool_response(), RetryableStatusError(503),
-        [ModelDelta(None, None, content="not json", finish_reason="stop")],
+        [ModelDelta(None, None, content="错误引用。[^frag_bad]", finish_reason="stop")],
         [final_delta("未经支持的候选", [])],
         [final_delta("这里只能提供一般分析。", [])],
     ], [RetryableStatusError(503), checker_response("retry", "不能虚构人物观点"),
@@ -228,7 +261,7 @@ def test_default_retry_budget_exhausts_after_six_attempts():
 def test_complete_bad_format_reasoning_is_preserved_during_retry():
     visible, resets = [], []
     client = FakeClient([
-        [ModelDelta(None, None, content="not json", reasoning_content="第一次思考", finish_reason="stop")],
+        [ModelDelta(None, None, content="错误引用。[^frag_bad]", reasoning_content="第一次思考", finish_reason="stop")],
         [ModelDelta(None, None, reasoning_content="第二次思考"), final_delta("你好。", [])],
     ])
     result = AgentRunner(client, FakeSearch([]), on_reasoning_delta=visible.append,

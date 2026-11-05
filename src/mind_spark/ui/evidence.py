@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtWidgets import (
     QFrame,
     QLabel,
@@ -123,6 +123,12 @@ class EvidencePanel(QWidget):
         super().__init__(parent)
         self.reader_buttons: list[QPushButton] = []
         self._on_open_reader = on_open_reader
+        self.fragment_numbers: dict[str, int] = {}
+        self._cards_by_fragment: dict[str, QFrame] = {}
+        self._highlighted_card: QFrame | None = None
+        self._highlight_timer = QTimer(self)
+        self._highlight_timer.setSingleShot(True)
+        self._highlight_timer.timeout.connect(self._clear_highlight)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 6, 0, 0)
@@ -132,18 +138,25 @@ class EvidencePanel(QWidget):
         cards_layout.setContentsMargins(0, 0, 0, 0)
         cards_layout.setSpacing(8)
 
-        if not claims:
+        fragments: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for claim in claims:
+            for fragment in claim.get("fragments") or ():
+                if not isinstance(fragment, Mapping):
+                    continue
+                identifier = str(fragment.get("fragment_id") or "")
+                if identifier and identifier in seen:
+                    continue
+                if identifier:
+                    seen.add(identifier)
+                fragments.append(dict(fragment))
+        self._material_count = len(fragments)
+        if not fragments:
             self.toggle_button = None
             self.cards.hide()
             return
 
-        material_count = sum(
-            1
-            for claim in claims
-            for fragment in claim.get("fragments") or ()
-            if isinstance(fragment, Mapping)
-        )
-        self._material_count = material_count
+        material_count = len(fragments)
         self.toggle_button = QPushButton(
             f"› 查看依据 · {material_count} 条", self
         )
@@ -153,108 +166,82 @@ class EvidencePanel(QWidget):
         layout.addWidget(self.toggle_button, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.cards)
 
-        card_number = 0
-        for claim in claims:
-            claim_text = str(claim.get("claim_text") or "")
-            for raw_fragment in claim.get("fragments") or ():
-                if not isinstance(raw_fragment, Mapping):
-                    continue
-                card_number += 1
-                fragment = dict(raw_fragment)
-                card = QFrame(self.cards)
-                card.setObjectName("evidenceCard")
-                card_layout = QVBoxLayout(card)
-                card_layout.setSpacing(4)
-                heading = _CachedWordWrapLabel(
-                    f"{card_number}. {fragment.get('title', '未命名材料')}",
-                    card,
-                )
-                heading.setTextFormat(Qt.TextFormat.PlainText)
-                heading.setObjectName("evidenceHeading")
-                heading.setWordWrap(True)
-                heading.setTextInteractionFlags(
+        for card_number, fragment in enumerate(fragments, start=1):
+            card = QFrame(self.cards)
+            card.setObjectName("evidenceCard")
+            identifier = str(fragment.get("fragment_id") or "")
+            if identifier:
+                self.fragment_numbers[identifier] = card_number
+                self._cards_by_fragment[identifier] = card
+            card_layout = QVBoxLayout(card)
+            card_layout.setSpacing(4)
+            heading = _CachedWordWrapLabel(
+                f"{card_number}. {fragment.get('title', '未命名材料')}",
+                card,
+            )
+            heading.setTextFormat(Qt.TextFormat.PlainText)
+            heading.setObjectName("evidenceHeading")
+            heading.setWordWrap(True)
+            heading.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+            card_layout.addWidget(heading)
+
+            edition = str(fragment.get("edition") or "")
+            if edition:
+                edition_label = _CachedWordWrapLabel(f"版本：{edition}", card)
+                edition_label.setTextFormat(Qt.TextFormat.PlainText)
+                edition_label.setObjectName("evidenceEdition")
+                edition_label.setWordWrap(True)
+                edition_label.setTextInteractionFlags(
                     Qt.TextInteractionFlag.TextSelectableByMouse
                 )
-                card_layout.addWidget(heading)
+                card_layout.addWidget(edition_label)
 
-                edition = str(fragment.get("edition") or "")
-                if edition:
-                    edition_label = _CachedWordWrapLabel(f"版本：{edition}", card)
-                    edition_label.setTextFormat(Qt.TextFormat.PlainText)
-                    edition_label.setObjectName("evidenceEdition")
-                    edition_label.setWordWrap(True)
-                    edition_label.setTextInteractionFlags(
-                        Qt.TextInteractionFlag.TextSelectableByMouse
-                    )
-                    card_layout.addWidget(edition_label)
-
-                location = format_location(fragment)
-                if location:
-                    location_label = _CachedWordWrapLabel(f"位置：{location}", card)
-                    location_label.setTextFormat(Qt.TextFormat.PlainText)
-                    location_label.setObjectName("evidenceLocation")
-                    location_label.setWordWrap(True)
-                    location_label.setTextInteractionFlags(
-                        Qt.TextInteractionFlag.TextSelectableByMouse
-                    )
-                    card_layout.addWidget(location_label)
-
-                if claim_text:
-                    claim_block = QFrame(card)
-                    claim_block.setObjectName("evidenceClaimBlock")
-                    claim_layout = QVBoxLayout(claim_block)
-                    claim_layout.setContentsMargins(10, 8, 10, 8)
-                    claim_layout.setSpacing(3)
-                    claim_heading = QLabel("回答中的这句话", claim_block)
-                    claim_heading.setObjectName("evidenceClaimHeading")
-                    claim_heading.setTextFormat(Qt.TextFormat.PlainText)
-                    claim_heading.setTextInteractionFlags(
-                        Qt.TextInteractionFlag.TextSelectableByMouse
-                    )
-                    claim_layout.addWidget(claim_heading)
-                    claim_label = _CachedWordWrapLabel(claim_text, claim_block)
-                    claim_label.setTextFormat(Qt.TextFormat.PlainText)
-                    claim_label.setObjectName("evidenceClaim")
-                    claim_label.setWordWrap(True)
-                    claim_label.setTextInteractionFlags(
-                        Qt.TextInteractionFlag.TextSelectableByMouse
-                    )
-                    claim_layout.addWidget(claim_label)
-                    card_layout.addWidget(claim_block)
-
-                source_block = QFrame(card)
-                source_block.setObjectName("evidenceSourceBlock")
-                source_layout = QVBoxLayout(source_block)
-                source_layout.setContentsMargins(10, 8, 10, 8)
-                source_layout.setSpacing(3)
-                source_heading = QLabel("它所依据的材料", source_block)
-                source_heading.setObjectName("evidenceSourceHeading")
-                source_heading.setTextFormat(Qt.TextFormat.PlainText)
-                source_heading.setTextInteractionFlags(
+            location = format_location(fragment)
+            if location:
+                location_label = _CachedWordWrapLabel(f"位置：{location}", card)
+                location_label.setTextFormat(Qt.TextFormat.PlainText)
+                location_label.setObjectName("evidenceLocation")
+                location_label.setWordWrap(True)
+                location_label.setTextInteractionFlags(
                     Qt.TextInteractionFlag.TextSelectableByMouse
                 )
-                source_layout.addWidget(source_heading)
-                excerpt = _CachedWordWrapLabel(
-                    str(fragment.get("text") or ""), source_block
-                )
-                excerpt.setTextFormat(Qt.TextFormat.PlainText)
-                excerpt.setObjectName("evidenceExcerpt")
-                excerpt.setWordWrap(True)
-                excerpt.setTextInteractionFlags(
-                    Qt.TextInteractionFlag.TextSelectableByMouse
-                )
-                source_layout.addWidget(excerpt)
-                card_layout.addWidget(source_block)
+                card_layout.addWidget(location_label)
 
-                if self._on_open_reader is not None:
-                    reader_button = QPushButton("查看完整上下文", card)
-                    reader_button.setObjectName("readerButton")
-                    reader_button.clicked.connect(
-                        lambda _checked=False, value=fragment: self._open_reader(value)
-                    )
-                    card_layout.addWidget(reader_button, alignment=Qt.AlignmentFlag.AlignLeft)
-                    self.reader_buttons.append(reader_button)
-                cards_layout.addWidget(card)
+            source_block = QFrame(card)
+            source_block.setObjectName("evidenceSourceBlock")
+            source_layout = QVBoxLayout(source_block)
+            source_layout.setContentsMargins(10, 8, 10, 8)
+            source_layout.setSpacing(3)
+            source_heading = QLabel("原文材料", source_block)
+            source_heading.setObjectName("evidenceSourceHeading")
+            source_heading.setTextFormat(Qt.TextFormat.PlainText)
+            source_heading.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+            source_layout.addWidget(source_heading)
+            excerpt = _CachedWordWrapLabel(
+                str(fragment.get("text") or ""), source_block
+            )
+            excerpt.setTextFormat(Qt.TextFormat.PlainText)
+            excerpt.setObjectName("evidenceExcerpt")
+            excerpt.setWordWrap(True)
+            excerpt.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+            source_layout.addWidget(excerpt)
+            card_layout.addWidget(source_block)
+
+            if self._on_open_reader is not None:
+                reader_button = QPushButton("查看完整上下文", card)
+                reader_button.setObjectName("readerButton")
+                reader_button.clicked.connect(
+                    lambda _checked=False, value=fragment: self._open_reader(value)
+                )
+                card_layout.addWidget(reader_button, alignment=Qt.AlignmentFlag.AlignLeft)
+                self.reader_buttons.append(reader_button)
+            cards_layout.addWidget(card)
         self.cards.hide()
 
     def _toggle_cards(self) -> None:
@@ -268,6 +255,27 @@ class EvidencePanel(QWidget):
                     else f"› 查看依据 · {self._material_count} 条"
                 )
             )
+
+    def open_fragment(self, fragment_id: str) -> QFrame | None:
+        card = self._cards_by_fragment.get(fragment_id)
+        if card is None:
+            return None
+        if self.cards.isHidden():
+            self._toggle_cards()
+        self._clear_highlight()
+        self._highlighted_card = card
+        card.setProperty("highlighted", True)
+        card.setStyleSheet(
+            "QFrame#evidenceCard { border: 2px solid #9b765e; }"
+        )
+        self._highlight_timer.start(1400)
+        return card
+
+    def _clear_highlight(self) -> None:
+        if self._highlighted_card is not None:
+            self._highlighted_card.setProperty("highlighted", False)
+            self._highlighted_card.setStyleSheet("")
+            self._highlighted_card = None
 
     def _open_reader(self, fragment: dict[str, Any]) -> None:
         if self._on_open_reader is not None:

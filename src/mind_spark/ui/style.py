@@ -129,10 +129,8 @@ QTextEdit#composer { background: #fffdf8; border: 1px solid #cec5b7; border-radi
 QScrollArea, QScrollArea > QWidget > QWidget { border: none; background: #f6f2ea; }
 QFrame#evidenceCard { background: #fbf8f1; border: 1px solid #ddd4c6; border-radius: 8px; }
 QLabel#evidenceHeading { color: #54312f; font-weight: 600; }
-QFrame#evidenceClaimBlock { background: #eee8de; border-left: 3px solid #b69b8d; border-radius: 5px; }
 QFrame#evidenceSourceBlock { background: #f7f3eb; border-left: 3px solid #55766c; border-radius: 5px; }
-QLabel#evidenceClaimHeading, QLabel#evidenceSourceHeading { color: #706b62; font-size: 11px; font-weight: 600; }
-QLabel#evidenceClaim { color: #4b4540; }
+QLabel#evidenceSourceHeading { color: #706b62; font-size: 11px; font-weight: 600; }
 QLabel#evidenceExcerpt { color: #2f413b; }
 QFrame#userMessage { background: #e9e2d6; border-radius: 10px; padding: 6px; margin-left: 90px; }
 QFrame#assistantMessage { padding: 3px; margin-right: 70px; }

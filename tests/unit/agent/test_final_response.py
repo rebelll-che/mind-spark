@@ -31,6 +31,57 @@ def fragment(identifier: str, text: str) -> CorpusFragment:
     )
 
 
+def test_markdown_citations_keep_positions_and_deduplicate_material() -> None:
+    identifier = "frag_1234567890abcdef"
+    item = fragment(identifier, "原文")
+    raw = f"第一句话。[^{identifier}]\n\n第二句话。[^{identifier}]"
+
+    response = parse_final_response(raw, {identifier: item})
+
+    assert response.answer == raw
+    assert len(response.evidence) == 1
+    assert response.evidence[0].claim_text == ""
+    assert response.evidence[0].kind == "citation"
+    assert response.evidence[0].fragments == (item,)
+
+
+def test_markdown_citations_preserve_first_source_order() -> None:
+    first = fragment("frag_1111111111111111", "第一段")
+    second = fragment("frag_2222222222222222", "第二段")
+    raw = (
+        f"观点。[^{second.fragment_id}][^{first.fragment_id}]\n\n"
+        f"继续。[^{second.fragment_id}]"
+    )
+
+    response = parse_final_response(raw, {first.fragment_id: first, second.fragment_id: second})
+
+    assert [claim.fragments[0].fragment_id for claim in response.evidence] == [
+        second.fragment_id, first.fragment_id,
+    ]
+
+
+def test_plain_markdown_without_citations_has_empty_evidence() -> None:
+    response = parse_final_response("你好，今天想聊些什么？", {})
+
+    assert response.answer == "你好，今天想聊些什么？"
+    assert response.evidence == ()
+
+
+@pytest.mark.parametrize("raw", ["观点。[^frag_bad]", "观点。[^frag_1234567890abcdef"])
+def test_markdown_rejects_malformed_material_marker(raw: str) -> None:
+    from mind_spark.agent.final_response import ResponseFormatError
+
+    with pytest.raises(ResponseFormatError, match="citation"):
+        parse_final_response(raw, {})
+
+
+def test_markdown_rejects_unseen_source_and_unmarked_internal_ids() -> None:
+    with pytest.raises(FinalResponseError, match="visible"):
+        parse_final_response("观点。[^frag_1234567890abcdef]", {})
+    with pytest.raises(FinalResponseError, match="internal identifier"):
+        parse_final_response("请看 frag_1234567890abcdef。", {})
+
+
 def test_parse_final_response_accepts_answer_and_visible_evidence() -> None:
     item = fragment("frag_1234567890abcdef", "劳动的对象是人的类生活的对象化。")
     raw = json.dumps(

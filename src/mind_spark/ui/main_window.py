@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 
 from mind_spark.paths import AppPaths, resolve_app_paths
 from mind_spark.agent.context import ConversationSummary
+from mind_spark.agent.final_response import CITATION_MARKER
 from mind_spark.agent.runner import TraceEvent
 from mind_spark.agent.turn import AgentTurnResult
 from mind_spark.llm.configuration import ModelConnectionManager
@@ -477,9 +478,17 @@ class MainWindow(QMainWindow):
                 final_message = by_id.get(run.final_message_id)
                 if final_message is not None and final_message.display_text is not None:
                     claims = self.store.load_evidence(final_message.id)
+                    answer = final_message.display_text
+                    raw_content = final_message.api_message.get("content")
+                    if (
+                        isinstance(raw_content, str)
+                        and not raw_content.lstrip().startswith("{")
+                        and CITATION_MARKER.search(raw_content)
+                    ):
+                        answer = raw_content
                     self.message_layout.addWidget(
                         AssistantMessage(
-                            final_message.display_text,
+                            answer,
                             self._evidence_for_display(claims),
                             on_open_trace=(
                                 (lambda _checked=False, value=run.id: self.open_trace(value))

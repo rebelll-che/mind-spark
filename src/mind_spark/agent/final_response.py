@@ -1,4 +1,4 @@
-"""Parse and validate the Agent's final JSON response."""
+"""Parse Markdown citations and previously supported JSON responses."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from mind_spark.retrieval.search import CorpusFragment
 
 
 _FRAGMENT_ID = re.compile(r"frag_[0-9a-f]{16}")
+CITATION_MARKER = re.compile(r"\[\^(frag_[0-9a-f]{16})\]")
 _EVIDENCE_KINDS = {"direct", "synthesis", "inference"}
 
 
@@ -19,7 +20,7 @@ class FinalResponseError(ValueError):
 
 
 class ResponseFormatError(FinalResponseError):
-    """JSON syntax or required field shape can be retried without changing facts."""
+    """An invalid response format can be retried without changing facts."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +117,9 @@ def parse_final_response(
 ) -> FinalResponse:
     """Return a saveable answer after all deterministic checks pass."""
 
+    if raw.strip() and not raw.lstrip().startswith("{"):
+        return _parse_markdown(raw, visible_fragments, forbidden_identifiers or set())
+
     value = _decode(raw)
     answer = value["answer"]
     evidence = value["evidence"]
@@ -134,3 +138,24 @@ def parse_final_response(
         if claim is not None:
             claims.append(claim)
     return FinalResponse(answer=answer, evidence=tuple(claims))
+
+
+def _parse_markdown(
+    raw: str,
+    visible_fragments: Mapping[str, CorpusFragment],
+    forbidden_identifiers: set[str],
+) -> FinalResponse:
+    plain = CITATION_MARKER.sub("", raw)
+    if "[^frag_" in plain:
+        raise ResponseFormatError("citation marker is malformed")
+    if not plain.strip():
+        raise ResponseFormatError("answer must be non-empty text")
+    _check_display_identifiers(plain, "answer", forbidden_identifiers)
+    claims: dict[str, EvidenceClaim] = {}
+    for match in CITATION_MARKER.finditer(raw):
+        identifier = match.group(1)
+        fragment = visible_fragments.get(identifier)
+        if fragment is None:
+            raise FinalResponseError("fragment_id was not visible to the model")
+        claims.setdefault(identifier, EvidenceClaim("", "citation", (fragment,)))
+    return FinalResponse(answer=raw, evidence=tuple(claims.values()))

@@ -78,11 +78,11 @@ checked_on: 2026-11-03
             if seen:
                 assert fragment == seen
             seen.update(fragment)
-            yield ModelDelta(None, None, content=json.dumps({
-                "answer": answer,
-                "evidence": [{"claim_text": answer, "type": "direct",
-                              "fragment_ids": [fragment["fragment_id"]]}],
-            }, ensure_ascii=False), finish_reason="stop")
+            yield ModelDelta(
+                None, None,
+                content=f"{answer}[^{fragment['fragment_id']}]",
+                finish_reason="stop",
+            )
 
     monkeypatch.setattr(worker, "DeepSeekClient", Client)
     store = ConversationStore(paths.user_db)
@@ -100,6 +100,12 @@ checked_on: 2026-11-03
     [claim] = store.load_evidence(run.final_message_id)
     assert claim.fragments[0].snapshot["fragment_id"] == seen["fragment_id"]
     assert claim.fragments[0].snapshot["text"] == seen["text"]
+    final_message = next(
+        message for message in store.load_messages(conversation_id)
+        if message.id == run.final_message_id
+    )
+    assert final_message.display_text == answer
+    assert final_message.api_message["content"] == f"{answer}[^{seen['fragment_id']}]"
     window.close()
 
     reopened = MainWindow(paths, ConversationStore(paths.user_db), connection_manager=ReadyConnection())
@@ -107,7 +113,7 @@ checked_on: 2026-11-03
     reopened.show()
     reopened.reload_conversations(select_id=conversation_id)
     [widget] = displayed_widgets(reopened, AssistantMessage)
-    assert widget.visible_text() == answer
+    assert widget.visible_text().replace("¹", "").strip() == answer
     panel = widget.evidence_panel
     panel.toggle_button.click()
     assert not panel.cards.isHidden()
