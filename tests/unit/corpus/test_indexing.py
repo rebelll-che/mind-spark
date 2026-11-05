@@ -239,7 +239,7 @@ def test_index_schema_change_requires_rebuild(tmp_path: Path) -> None:
             "UPDATE index_metadata SET value = '1' WHERE key = 'schema_version'"
         )
 
-    assert schema_version == "3"
+    assert schema_version == "4"
     assert not indexing.is_index_current(tmp_path / "works", index_path, tmp_path)
 
 
@@ -305,14 +305,20 @@ def test_notes_with_distinct_content_or_provenance_are_kept(
     assert {row["work_path"] for row in fragment_rows(index_path)} == {"a.md", "b.md"}
 
 
+@pytest.mark.parametrize("notice", [
+    "> 整理候选，尚未进入应用知识库；当前检查结论见收集清单。",
+    "> 整理候选；选版与独立复核完成前不进入应用知识库。",
+    "> 整理候选，尚未入库。",
+])
 def test_collection_work_note_is_excluded_but_real_body_and_quotation_remain(
-    tmp_path: Path,
+    tmp_path: Path, notice: str,
 ) -> None:
     create_work(
         tmp_path,
         "# 正文\n\n"
-        "> 整理候选，尚未进入应用知识库；当前检查结论见收集清单。\n"
+        f"{notice}\n"
         "> 选版与转换检查说明。\n\n"
+        "<!-- source-body-start: https://example.org/body -->\n\n"
         "这是需要保留的作品正文。\n\n"
         "> 这是作者引用的他人观点，不是项目维护说明。",
     )
@@ -324,6 +330,7 @@ def test_collection_work_note_is_excluded_but_real_body_and_quotation_remain(
     content = "\n".join(row["text"] for row in rows)
     assert "整理候选" not in content
     assert "选版与转换检查说明" not in content
+    assert "source-body-start" not in content
     assert "这是需要保留的作品正文" in content
     assert "这是作者引用的他人观点" in content
-    assert rows[0]["paragraph_start"] == 2
+    assert rows[0]["paragraph_start"] == 3

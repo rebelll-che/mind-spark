@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
+from itertools import groupby
 import json
 import logging
 import os
@@ -56,8 +57,11 @@ class _Fragment:
 
 _TARGET_FRAGMENT_LENGTH = 800
 _READING_BLOCK_LENGTH = 2000
-_INDEX_SCHEMA_VERSION = 3
+_INDEX_SCHEMA_VERSION = 4
 _SENTENCE_PATTERN = re.compile(r".+?(?:[。！？!?]+|$)", re.DOTALL)
+_SEGMENT_MARKER = re.compile(r"<!--\s*source-segment-(?:start|end):\s*\d+\s*-->")
+_SOURCE_BODY_MARKER = re.compile(r"<!--\s*source-body-(?:start|end):\s*https?://\S+\s*-->")
+_WORK_NOTE_PREFIX = "> 整理候选"
 
 jieba.setLogLevel(logging.WARNING)
 
@@ -175,6 +179,39 @@ def _load_documents(
         return [load_work_document(path, corpus_root) for path in work_paths]
     except WorkDocumentError as error:
         raise IndexBuildError(str(error)) from error
+
+
+def _prepare_search_documents(documents: list[WorkDocument]) -> list[WorkDocument]:
+    """Keep one copy of shared notes while preserving original paragraph locations."""
+
+    prepared = []
+    seen_notes: set[tuple[int, str]] = set()
+    for document in documents:
+        retained = []
+        for headings, group in groupby(document.paragraphs, key=lambda p: p.heading_path):
+            paragraphs = []
+            for paragraph in group:
+                if _SOURCE_BODY_MARKER.fullmatch(paragraph.text):
+                    continue
+                lines = paragraph.text.splitlines()
+                if paragraph.text.startswith(_WORK_NOTE_PREFIX) and all(
+                    not line.strip() or line.lstrip().startswith(">") for line in lines
+                ):
+                    continue
+                paragraphs.append(paragraph)
+
+            note = re.fullmatch(r"文集卷末注(?:释)?\s*(\d+)", headings[-1]) if headings else None
+            if note is None and len(headings) >= 2 and headings[-2] == "文集卷末注释":
+                note = re.fullmatch(r"〔(\d+)〕", headings[-1])
+            if note is not None:
+                text = "\n\n".join(paragraph.text for paragraph in paragraphs)
+                identity = (int(note.group(1)), _SEGMENT_MARKER.sub("", text).strip())
+                if identity in seen_notes:
+                    continue
+                seen_notes.add(identity)
+            retained.extend(paragraphs)
+        prepared.append(replace(document, paragraphs=tuple(retained)))
+    return prepared
 
 
 def _corpus_digest(
@@ -302,7 +339,7 @@ def build_index(
     documents = _load_documents(works_directory, resolved_root)
     fragments = [
         fragment
-        for document in documents
+        for document in _prepare_search_documents(documents)
         for fragment in _fragments_for_document(document, works_directory)
     ]
     fragment_ids: set[str] = set()
