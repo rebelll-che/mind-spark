@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from html import escape
+import re
 from typing import Any
 
 from PySide6.QtCore import QEvent, QTimer, Qt
@@ -21,6 +23,19 @@ _DATE_LABELS = {
     "published": "发表",
     "revised": "修订",
 }
+
+
+def _format_excerpt(text: str) -> str:
+    paragraphs = re.split(r"\n[ \t]*\n+", text.replace("\r\n", "\n"))
+    formatted = []
+    for index, paragraph in enumerate(paragraphs):
+        spacing = 12 if index < len(paragraphs) - 1 else 0
+        content = escape(paragraph).replace("\n", "<br>")
+        formatted.append(
+            f'<p style="margin-top: 0; margin-bottom: {spacing}px; '
+            f'line-height: 150%; white-space: pre-wrap;">{content}</p>'
+        )
+    return "".join(formatted)
 
 
 class _CachedWordWrapLabel(QLabel):
@@ -174,7 +189,8 @@ class EvidencePanel(QWidget):
                 self.fragment_numbers[identifier] = card_number
                 self._cards_by_fragment[identifier] = card
             card_layout = QVBoxLayout(card)
-            card_layout.setSpacing(4)
+            card_layout.setContentsMargins(16, 14, 16, 14)
+            card_layout.setSpacing(6)
             heading = _CachedWordWrapLabel(
                 f"{card_number}. {fragment.get('title', '未命名材料')}",
                 card,
@@ -212,8 +228,8 @@ class EvidencePanel(QWidget):
             source_block = QFrame(card)
             source_block.setObjectName("evidenceSourceBlock")
             source_layout = QVBoxLayout(source_block)
-            source_layout.setContentsMargins(10, 8, 10, 8)
-            source_layout.setSpacing(3)
+            source_layout.setContentsMargins(14, 12, 14, 12)
+            source_layout.setSpacing(8)
             source_heading = QLabel("原文材料", source_block)
             source_heading.setObjectName("evidenceSourceHeading")
             source_heading.setTextFormat(Qt.TextFormat.PlainText)
@@ -222,9 +238,9 @@ class EvidencePanel(QWidget):
             )
             source_layout.addWidget(source_heading)
             excerpt = _CachedWordWrapLabel(
-                str(fragment.get("text") or ""), source_block
+                _format_excerpt(str(fragment.get("text") or "")), source_block
             )
-            excerpt.setTextFormat(Qt.TextFormat.PlainText)
+            excerpt.setTextFormat(Qt.TextFormat.RichText)
             excerpt.setObjectName("evidenceExcerpt")
             excerpt.setWordWrap(True)
             excerpt.setTextInteractionFlags(

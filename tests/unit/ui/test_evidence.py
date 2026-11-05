@@ -1,4 +1,5 @@
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QTextDocument
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QWidget
 
 from mind_spark.ui.evidence import (
@@ -110,7 +111,9 @@ def test_evidence_card_only_shows_material_and_deduplicates_old_claims(qtbot) ->
     assert panel.findChild(QLabel, "evidenceClaimHeading") is None
     assert panel.findChild(QLabel, "evidenceClaim") is None
     assert panel.findChild(QFrame, "evidenceSourceBlock") is not None
-    assert panel.findChild(QLabel, "evidenceExcerpt").text() == (
+    excerpt = QTextDocument()
+    excerpt.setHtml(panel.findChild(QLabel, "evidenceExcerpt").text())
+    assert excerpt.toPlainText() == (
         "劳动产品作为一种异己的存在同劳动相对立。"
     )
     for object_name in (
