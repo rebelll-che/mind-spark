@@ -47,6 +47,39 @@ def create_store(tmp_path: Path) -> ConversationStore:
     return ConversationStore(paths.user_db)
 
 
+def test_first_question_creates_one_system_conversation_and_persists_subject(tmp_path):
+    store = create_store(tmp_path)
+    conversation, started = store.start_new_conversation("marxism", "劳动为何异化？")
+    assert conversation.subject_id == "marxism"
+    assert conversation.legacy_identity is False
+    assert len(store.list_conversations()) == 1
+    messages = store.load_messages(conversation.id)
+    assert [message.api_message for message in messages] == [
+        {"role": "user", "content": "劳动为何异化？"}
+    ]
+    assert messages[0].run_id == started.run_id
+    assert len(store.list_runs(conversation.id)) == 1
+    store.close()
+    reopened = ConversationStore(resolve_app_paths(tmp_path).user_db)
+    assert reopened.get_conversation(conversation.id).subject_id == "marxism"
+    assert reopened.list_conversations()[0].legacy_identity is False
+    reopened.close()
+
+
+def test_first_question_failure_rolls_back_conversation_and_run(tmp_path):
+    store = create_store(tmp_path)
+    store._connection.executescript("""
+        CREATE TRIGGER reject_question BEFORE INSERT ON messages
+        BEGIN SELECT RAISE(ABORT, 'cannot save question'); END;
+    """)
+    with pytest.raises(sqlite3.IntegrityError, match="cannot save question"):
+        store.start_new_conversation("marxism", "不会留下空会话")
+    assert store.list_conversations() == ()
+    assert store._connection.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
+    assert store._connection.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+    store.close()
+
+
 def test_model_settings_migrate_to_file_without_losing_history(tmp_path):
     store = create_store(tmp_path)
     conversation = store.create_conversation("保留历史")

@@ -19,6 +19,7 @@ from mind_spark.agent.runner import (
     execution_limit_notice,
 )
 from mind_spark.llm.settings import ModelSettings, SettingsError, read_settings, write_settings
+from mind_spark.thought_systems import DEFAULT_SUBJECT_ID, get_thought_system
 
 if TYPE_CHECKING:
     from mind_spark.agent.context import ConversationSummary
@@ -70,6 +71,8 @@ class Conversation:
     title: str
     created_at: str
     updated_at: str
+    subject_id: str = DEFAULT_SUBJECT_ID
+    legacy_identity: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,20 +173,42 @@ class ConversationStore:
             (TraceEvent(0, TraceKind.ERROR, 0, json.loads(row[0])),), completed=completed,
         )
 
-    def create_conversation(self, title: str = "新对话") -> Conversation:
+    def _insert_conversation(self, title: str, subject_id: str) -> Conversation:
+        get_thought_system(subject_id)
         timestamp = _now()
-        conversation = Conversation(_id("conv"), title.strip() or "新对话", timestamp, timestamp)
-        with self._connection:
-            self._connection.execute(
-                "INSERT INTO conversations VALUES (?, ?, ?, ?)",
-                (
-                    conversation.id,
-                    conversation.title,
-                    conversation.created_at,
-                    conversation.updated_at,
-                ),
-            )
+        conversation = Conversation(
+            _id("conv"), title.strip() or "新对话", timestamp, timestamp, subject_id,
+        )
+        self._connection.execute(
+            """INSERT INTO conversations
+               (id, title, created_at, updated_at, subject_id, legacy_identity)
+               VALUES (?, ?, ?, ?, ?, 0)""",
+            (conversation.id, conversation.title, timestamp, timestamp, subject_id),
+        )
         return conversation
+
+    def create_conversation(
+        self, title: str = "新对话", *, subject_id: str = DEFAULT_SUBJECT_ID,
+    ) -> Conversation:
+        with self._connection:
+            return self._insert_conversation(title, subject_id)
+
+    def start_new_conversation(
+        self, subject_id: str, user_content: str,
+    ) -> tuple[Conversation, RunStart]:
+        with self._connection:
+            conversation = self._insert_conversation("新对话", subject_id)
+            started = self._insert_run(conversation.id, user_content)
+            saved = self.get_conversation(conversation.id)
+            assert saved is not None
+            return saved, started
+
+    @staticmethod
+    def _conversation_from_row(row: sqlite3.Row) -> Conversation:
+        return Conversation(
+            row["id"], row["title"], row["created_at"], row["updated_at"],
+            row["subject_id"], bool(row["legacy_identity"]),
+        )
 
     def get_conversation(self, conversation_id: str) -> Conversation | None:
         row = self._connection.execute(
@@ -191,7 +216,7 @@ class ConversationStore:
         ).fetchone()
         if row is None:
             return None
-        return Conversation(row["id"], row["title"], row["created_at"], row["updated_at"])
+        return self._conversation_from_row(row)
 
     def list_conversations(self) -> tuple[Conversation, ...]:
         rows = self._connection.execute(
@@ -206,7 +231,7 @@ class ConversationStore:
             """
         ).fetchall()
         return tuple(
-            Conversation(row["id"], row["title"], row["created_at"], row["updated_at"])
+            self._conversation_from_row(row)
             for row in rows
         )
 
@@ -216,51 +241,42 @@ class ConversationStore:
         return clean if len(clean) <= 30 else f"{clean[:30]}…"
 
     def start_run(self, conversation_id: str, user_content: str) -> RunStart:
+        with self._connection:
+            return self._insert_run(conversation_id, user_content)
+
+    def _insert_run(self, conversation_id: str, user_content: str) -> RunStart:
         if not user_content.strip():
             raise ValueError("user message must not be empty")
         run_id = _id("run")
         message_id = _id("msg")
         timestamp = _now()
-        with self._connection:
-            conversation = self._connection.execute(
-                "SELECT title FROM conversations WHERE id = ?", (conversation_id,)
-            ).fetchone()
-            if conversation is None:
-                raise KeyError("conversation does not exist")
-            sequence = self._next_sequence(conversation_id)
-            self._connection.execute(
-                """
-                INSERT INTO runs (
-                    id, conversation_id, user_message_id, status, started_at
-                ) VALUES (?, ?, ?, 'running', ?)
-                """,
-                (run_id, conversation_id, message_id, timestamp),
-            )
-            message = {"role": "user", "content": user_content}
-            self._connection.execute(
-                """
-                INSERT INTO messages (
-                    id, conversation_id, run_id, sequence, kind,
-                    api_message_json, display_text, created_at
-                ) VALUES (?, ?, ?, ?, 'user', ?, ?, ?)
-                """,
-                (
-                    message_id,
-                    conversation_id,
-                    run_id,
-                    sequence,
-                    _json(message),
-                    user_content,
-                    timestamp,
-                ),
-            )
-            title = conversation["title"]
-            if title == "新对话" and sequence == 0:
-                title = self._title_from_message(user_content)
-            self._connection.execute(
-                "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
-                (title, timestamp, conversation_id),
-            )
+        conversation = self._connection.execute(
+            "SELECT title FROM conversations WHERE id = ?", (conversation_id,)
+        ).fetchone()
+        if conversation is None:
+            raise KeyError("conversation does not exist")
+        sequence = self._next_sequence(conversation_id)
+        self._connection.execute(
+            """INSERT INTO runs
+               (id, conversation_id, user_message_id, status, started_at)
+               VALUES (?, ?, ?, 'running', ?)""",
+            (run_id, conversation_id, message_id, timestamp),
+        )
+        self._connection.execute(
+            """INSERT INTO messages
+               (id, conversation_id, run_id, sequence, kind,
+                api_message_json, display_text, created_at)
+               VALUES (?, ?, ?, ?, 'user', ?, ?, ?)""",
+            (message_id, conversation_id, run_id, sequence,
+             _json({"role": "user", "content": user_content}), user_content, timestamp),
+        )
+        title = conversation["title"]
+        if title == "新对话" and sequence == 0:
+            title = self._title_from_message(user_content)
+        self._connection.execute(
+            "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
+            (title, timestamp, conversation_id),
+        )
         return RunStart(run_id, message_id)
 
     def retry_run(self, run_id: str) -> RunStart:

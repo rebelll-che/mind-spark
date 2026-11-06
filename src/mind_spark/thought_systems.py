@@ -1,0 +1,27 @@
+"""The thought systems available in this application release."""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True)
+class ThoughtSystem:
+    id: str
+    name: str
+    materials_note: str
+
+
+DEFAULT_SUBJECT_ID = "marxism"
+THOUGHT_SYSTEMS = (
+    ThoughtSystem(
+        DEFAULT_SUBJECT_ID,
+        "马克思主义",
+        "当前材料以马克思著作及相关合著为主",
+    ),
+)
+
+
+def get_thought_system(subject_id: str) -> ThoughtSystem:
+    for subject in THOUGHT_SYSTEMS:
+        if subject.id == subject_id:
+            return subject
+    raise ValueError(f"本版不支持该思想体系：{subject_id}")

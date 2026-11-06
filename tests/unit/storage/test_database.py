@@ -13,6 +13,41 @@ def read_schema_version(database_path: Path) -> int:
         return connection.execute("PRAGMA user_version").fetchone()[0]
 
 
+def test_v4_upgrade_assigns_system_without_rewriting_history(tmp_path: Path):
+    paths = resolve_app_paths(tmp_path)
+    paths.root.mkdir(parents=True)
+    tables = ("settings", "runs", "messages", "evidence_claims",
+              "evidence_fragments", "trace_events", "conversation_summaries")
+    with closing(sqlite3.connect(paths.user_db)) as connection:
+        for migration in (database._create_schema_v1, database._create_schema_v2,
+                          database._create_schema_v3, database._create_schema_v4):
+            migration(connection)
+        connection.execute("PRAGMA user_version = 4")
+        connection.execute("INSERT INTO conversations VALUES ('old', '旧标题', 'created', 'updated')")
+        connection.execute("INSERT INTO runs (id, conversation_id, user_message_id, final_message_id, status, started_at) VALUES ('run', 'old', 'user', 'answer', 'completed', 'started')")
+        for sequence, message_id, kind, raw in (
+            (0, "user", "user", '{"role":"user","content":"旧问题"}'),
+            (1, "answer", "assistant_final", '{"role":"assistant","content":"我是马克思。"}'),
+        ):
+            connection.execute("INSERT INTO messages (id, conversation_id, run_id, sequence, kind, api_message_json, display_text, created_at) VALUES (?, 'old', 'run', ?, ?, ?, ?, 'created')", (message_id, sequence, kind, raw, raw))
+        connection.execute("INSERT INTO evidence_claims VALUES (1, 'answer', 0, '旧判断', 'citation')")
+        connection.execute("INSERT INTO evidence_fragments VALUES (1, 0, 'frag_kept', '{\"text\":\"原文\"}')")
+        connection.execute("INSERT INTO trace_events VALUES ('run', 0, 'model_response', 15, '{\"content\":\"原始输出\"}', 0.015)")
+        connection.execute("INSERT INTO conversation_summaries VALUES ('old', '旧人物口吻摘要', 0, 'created')")
+        before = {table: connection.execute(f"SELECT * FROM {table}").fetchall() for table in tables}
+        connection.commit()
+    database.initialize_user_database(paths)
+    database.initialize_user_database(paths)
+    with closing(sqlite3.connect(paths.user_db)) as connection:
+        assert connection.execute("SELECT id,title,created_at,updated_at,subject_id,legacy_identity FROM conversations").fetchall() == [
+            ("old", "旧标题", "created", "updated", "marxism", 1)
+        ]
+        assert {table: connection.execute(f"SELECT * FROM {table}").fetchall() for table in tables} == before
+    backups = list(paths.backups.glob("user-*.db"))
+    assert len(backups) == 1
+    assert read_schema_version(backups[0]) == 4
+
+
 def test_initialize_user_database_creates_current_schema(tmp_path: Path) -> None:
     paths = resolve_app_paths(tmp_path)
 
