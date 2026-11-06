@@ -39,7 +39,7 @@ def make_window(tmp_path: Path, qtbot) -> MainWindow:
 
 def test_wrapup_notice_restores_from_trace_on_completed_and_failed_runs(tmp_path, qtbot):
     window = make_window(tmp_path, qtbot)
-    conversation = window.create_conversation()
+    conversation = window.store.create_conversation()
     event = TraceEvent(0, "error", 0, {"code": "react_iteration_limit",
                        "details": {"max_iterations": 3}})
     started = window.store.start_run(conversation.id, "问题")
@@ -59,7 +59,7 @@ def test_wrapup_notice_restores_from_trace_on_completed_and_failed_runs(tmp_path
 @pytest.mark.parametrize("bad_value", ["invalid_json", None, 7, [], {}])
 def test_bad_settings_file_still_allows_history_reading(tmp_path, qtbot, bad_value):
     window = make_window(tmp_path, qtbot)
-    conversation = window.create_conversation()
+    conversation = window.store.create_conversation()
     raw = "bad json" if bad_value == "invalid_json" else json.dumps({**asdict(ModelSettings()), "base_url": bad_value})
     (window.paths.root / "settings.json").write_text(raw, encoding="utf-8")
     assert window._ready_api_key() is None
@@ -74,7 +74,7 @@ def test_main_window_matches_approved_desktop_structure(tmp_path: Path, qtbot) -
 
     assert window.size() == QSize(1200, 800)
     assert window.minimumSize() == QSize(900, 600)
-    assert window.findChild(object, "conversationList") is not None
+    assert window.findChild(object, "conversationTree") is not None
     assert window.findChild(object, "newConversationButton") is not None
     assert window.findChild(object, "messageScroll") is not None
     assert window.findChild(object, "composer") is not None
@@ -86,21 +86,23 @@ def test_main_window_matches_approved_desktop_structure(tmp_path: Path, qtbot) -
     assert not brand_icon.pixmap().isNull()
     persona_avatar = window.findChild(QLabel, "avatar")
     assert persona_avatar is not None
-    assert persona_avatar.text() == "M"
-    assert "卡尔·马克思" in window.identity_label.text()
-    assert "基于已审材料构建的 AI 思想模型" in window.identity_note.text()
+    assert persona_avatar.text() == "思"
+    assert window.identity_label.text() == "与思想对话"
+    assert "从一个问题开始" in window.identity_note.text()
     assert "语料尚未准备" in window.corpus_status.text()
 
 
 def test_first_local_message_names_and_lists_conversation(tmp_path: Path, qtbot) -> None:
     window = make_window(tmp_path, qtbot)
 
-    conversation = window.create_conversation()
+    conversation = window.store.create_conversation()
     window.store.start_run(conversation.id, "这是一个足够清楚的第一条问题")
     window.reload_conversations(select_id=conversation.id)
 
-    assert window.conversation_list.count() == 1
-    assert "这是一个足够清楚的第一条问题" in window.conversation_list.item(0).text()
+    assert window.conversation_tree.topLevelItemCount() == 1
+    group = window.conversation_tree.topLevelItem(0)
+    assert group.childCount() == 1
+    assert "这是一个足够清楚的第一条问题" in group.child(0).text(0)
 
 
 def test_composer_draft_survives_opening_and_closing_reader(tmp_path: Path, qtbot) -> None:

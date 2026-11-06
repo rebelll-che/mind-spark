@@ -22,13 +22,14 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QTextEdit,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -42,7 +43,8 @@ from mind_spark.llm.configuration import ModelConnectionManager
 from mind_spark.llm.settings import SettingsError
 from mind_spark.agent.runner import execution_limit_notice
 from mind_spark.llm.credentials import ApiKeyStore
-from mind_spark.storage.conversations import Conversation, ConversationStore
+from mind_spark.storage.conversations import ConversationStore
+from mind_spark.thought_systems import DEFAULT_SUBJECT_ID, get_thought_system
 from mind_spark.ui.evidence import format_dates, format_location, format_people
 from mind_spark.ui.icons import load_application_icon
 from mind_spark.ui.messages import (
@@ -200,6 +202,9 @@ class MainWindow(QMainWindow):
         )
         self._worker_factory = worker_factory
         self.current_conversation_id: str | None = None
+        self._new_subject_id = DEFAULT_SUBJECT_ID
+        self._drafts: dict[str, str] = {}
+        self._collapsed_subjects: set[str] = set()
         self._reader_layer: SourceReaderLayer | None = None
         self._dialogs: list[QDialog] = []
         self._ephemeral_failures: dict[str, _EphemeralFailure] = {}
@@ -260,13 +265,24 @@ class MainWindow(QMainWindow):
         self.new_conversation_button.setObjectName("newConversationButton")
         self.new_conversation_button.clicked.connect(self.create_conversation)
         sidebar_layout.addWidget(self.new_conversation_button)
-        recent = QLabel("最近对话", sidebar)
+        recent = QLabel("思想体系", sidebar)
         recent.setObjectName("subtleLabel")
         sidebar_layout.addWidget(recent)
-        self.conversation_list = QListWidget(sidebar)
-        self.conversation_list.setObjectName("conversationList")
-        self.conversation_list.currentItemChanged.connect(self._select_item)
-        sidebar_layout.addWidget(self.conversation_list, 1)
+        self.conversation_tree = QTreeWidget(sidebar)
+        self.conversation_tree.setObjectName("conversationTree")
+        self.conversation_tree.setHeaderHidden(True)
+        self.conversation_tree.setIndentation(18)
+        self.conversation_tree.setUniformRowHeights(True)
+        self.conversation_tree.setExpandsOnDoubleClick(False)
+        self.conversation_tree.currentItemChanged.connect(self._select_item)
+        self.conversation_tree.itemClicked.connect(self._toggle_subject)
+        self.conversation_tree.itemCollapsed.connect(
+            lambda item: self._remember_group(item, collapsed=True)
+        )
+        self.conversation_tree.itemExpanded.connect(
+            lambda item: self._remember_group(item, collapsed=False)
+        )
+        sidebar_layout.addWidget(self.conversation_tree, 1)
         self.settings_button = QPushButton("设置", sidebar)
         self.settings_button.setObjectName("settingsButton")
         self.settings_button.clicked.connect(self.open_settings)
@@ -285,16 +301,17 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(main, 1)
 
         identity = QHBoxLayout()
-        avatar = QLabel("M", main)
+        avatar = QLabel("思", main)
         avatar.setObjectName("avatar")
         avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         avatar.setFixedSize(40, 40)
         identity.addWidget(avatar)
         identity_text = QVBoxLayout()
-        self.identity_label = QLabel("卡尔·马克思", main)
+        self.identity_label = QLabel("与思想对话", main)
         self.identity_label.setObjectName("identityName")
-        self.identity_note = QLabel("基于已审材料构建的 AI 思想模型", main)
+        self.identity_note = QLabel("从一个问题开始，理解、追问，也可以提出不同意见。", main)
         self.identity_note.setObjectName("identityNote")
+        self.identity_note.setWordWrap(True)
         identity_text.addWidget(self.identity_label)
         identity_text.addWidget(self.identity_note)
         identity.addLayout(identity_text)
@@ -309,6 +326,16 @@ class MainWindow(QMainWindow):
         identity.addWidget(self.corpus_status)
         main_layout.addLayout(identity)
 
+        self.legacy_notice = QLabel("历史回答保留原样，后续按思想体系继续讨论。", main)
+        self.legacy_notice.setObjectName("legacyIdentityNotice")
+        self.legacy_notice.setWordWrap(True)
+        self.legacy_notice.hide()
+        main_layout.addWidget(self.legacy_notice)
+
+        self.content_stack = QStackedWidget(main)
+        self.welcome_page = self._build_welcome_page()
+        self.content_stack.addWidget(self.welcome_page)
+
         self.message_scroll = QScrollArea(main)
         self.message_scroll.setObjectName("messageScroll")
         self.message_scroll.setWidgetResizable(True)
@@ -318,7 +345,8 @@ class MainWindow(QMainWindow):
         self.message_layout.setSpacing(16)
         self.message_layout.addStretch(1)
         self.message_scroll.setWidget(self.message_container)
-        main_layout.addWidget(self.message_scroll, 1)
+        self.content_stack.addWidget(self.message_scroll)
+        main_layout.addWidget(self.content_stack, 1)
 
         self.run_status = QLabel("", main)
         self.run_status.setObjectName("subtleLabel")
@@ -333,7 +361,7 @@ class MainWindow(QMainWindow):
         main_layout.addWidget(self.run_status)
         self.composer = ComposerTextEdit(main)
         self.composer.setObjectName("composer")
-        self.composer.setPlaceholderText("输入想和马克思讨论的问题……")
+        self.composer.setPlaceholderText("输入想讨论的问题……")
         self.composer.setFixedHeight(96)
         self.composer.send_requested.connect(self.send_message)
         main_layout.addWidget(self.composer)
@@ -350,41 +378,144 @@ class MainWindow(QMainWindow):
         actions.addWidget(self.send_button)
         main_layout.addLayout(actions)
 
-    def create_conversation(self) -> Conversation:
-        conversation = self.store.create_conversation()
-        self.reload_conversations(select_id=conversation.id)
-        return conversation
+    def _build_welcome_page(self) -> QWidget:
+        page = QWidget(self.content_stack)
+        page.setObjectName("welcomePage")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 12, 0, 12)
+        layout.setSpacing(14)
+        layout.addStretch(2)
+        title = QLabel("你想讨论什么？", page)
+        title.setObjectName("welcomeTitle")
+        layout.addWidget(title)
+        intro = QLabel("选择一种思想体系，开始一次对话。", page)
+        intro.setObjectName("subtleLabel")
+        layout.addWidget(intro)
+        subject = get_thought_system(self._new_subject_id)
+        card = QFrame(page)
+        card.setObjectName("subjectCard")
+        card.setMaximumWidth(500)
+        card_layout = QHBoxLayout(card)
+        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setSpacing(14)
+        badge = QLabel("思", card)
+        badge.setObjectName("subjectBadge")
+        badge.setFixedSize(38, 38)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        card_layout.addWidget(badge)
+        text_layout = QVBoxLayout()
+        choice = QPushButton(subject.name, card)
+        choice.setObjectName("subjectChoice")
+        choice.clicked.connect(lambda: self.composer.setFocus())
+        text_layout.addWidget(choice)
+        note = QLabel(subject.materials_note, card)
+        note.setObjectName("subtleLabel")
+        note.setWordWrap(True)
+        text_layout.addWidget(note)
+        card_layout.addLayout(text_layout, 1)
+        selected = QLabel("✓", card)
+        selected.setObjectName("subjectSelected")
+        card_layout.addWidget(selected)
+        layout.addWidget(card)
+        help_text = QLabel("当前可用体系已选中，可以直接输入问题。", page)
+        help_text.setObjectName("subtleLabel")
+        layout.addWidget(help_text)
+        layout.addStretch(3)
+        return page
+
+    def _draft_key(self) -> str:
+        return self.current_conversation_id or f"new:{self._new_subject_id}"
+
+    def _save_draft(self) -> None:
+        self._drafts[self._draft_key()] = self.composer.toPlainText()
+
+    def _restore_draft(self) -> None:
+        self.composer.setPlainText(self._drafts.get(self._draft_key(), ""))
+
+    def create_conversation(self) -> None:
+        self.show_welcome()
+
+    def show_welcome(self, *, remember_current: bool = True) -> None:
+        if self.active_run_id is not None or self._worker_thread is not None:
+            return
+        if remember_current:
+            self._save_draft()
+        if self._reader_layer is not None:
+            self._reader_layer.close()
+        self.current_conversation_id = None
+        self.conversation_tree.blockSignals(True)
+        self.conversation_tree.setCurrentItem(None)
+        self.conversation_tree.clearSelection()
+        self.conversation_tree.blockSignals(False)
+        self._restore_draft()
+        self.run_status.clear()
+        self.render_conversation()
+        self.composer.setFocus()
 
     def reload_conversations(self, *, select_id: str | None = None) -> None:
+        self._save_draft()
         target_id = select_id or self.current_conversation_id
-        self.conversation_list.blockSignals(True)
-        self.conversation_list.clear()
-        target_item: QListWidgetItem | None = None
+        self.conversation_tree.blockSignals(True)
+        self.conversation_tree.clear()
+        target_item: QTreeWidgetItem | None = None
+        groups: dict[str, QTreeWidgetItem] = {}
         for conversation in self.store.list_conversations():
-            item = QListWidgetItem(conversation.title)
-            item.setData(Qt.ItemDataRole.UserRole, conversation.id)
-            self.conversation_list.addItem(item)
+            if conversation.subject_id not in groups:
+                subject = get_thought_system(conversation.subject_id)
+                group = QTreeWidgetItem([subject.name])
+                group.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                group.setData(0, Qt.ItemDataRole.UserRole + 1, subject.id)
+                font = group.font(0)
+                font.setBold(True)
+                group.setFont(0, font)
+                self.conversation_tree.addTopLevelItem(group)
+                groups[subject.id] = group
+            item = QTreeWidgetItem(groups[conversation.subject_id], [conversation.title])
+            item.setData(0, Qt.ItemDataRole.UserRole, conversation.id)
+            item.setToolTip(0, conversation.title)
             if conversation.id == target_id:
                 target_item = item
-        self.conversation_list.blockSignals(False)
         if target_item is not None:
-            self.conversation_list.setCurrentItem(target_item)
-            self.current_conversation_id = target_id
-        elif self.conversation_list.count():
-            self.conversation_list.setCurrentRow(0)
-        else:
-            self.current_conversation_id = None
+            self.conversation_tree.setCurrentItem(target_item)
+        for subject_id, group in groups.items():
+            group.setExpanded(subject_id not in self._collapsed_subjects)
+        self.conversation_tree.blockSignals(False)
+        next_id = target_id if target_item is not None else None
+        if next_id != self.current_conversation_id and self._reader_layer is not None:
+            self._reader_layer.close()
+        self.current_conversation_id = next_id
+        self._restore_draft()
         self.render_conversation()
 
     def _select_item(
         self,
-        current: QListWidgetItem | None,
-        _previous: QListWidgetItem | None,
+        current: QTreeWidgetItem | None,
+        _previous: QTreeWidgetItem | None,
     ) -> None:
-        self.current_conversation_id = (
-            str(current.data(Qt.ItemDataRole.UserRole)) if current is not None else None
-        )
+        if current is None or self.active_run_id is not None or self._worker_thread is not None:
+            return
+        conversation_id = current.data(0, Qt.ItemDataRole.UserRole)
+        if not conversation_id or conversation_id == self.current_conversation_id:
+            return
+        self._save_draft()
+        if self._reader_layer is not None:
+            self._reader_layer.close()
+        self.current_conversation_id = str(conversation_id)
+        self._restore_draft()
+        self.run_status.clear()
         self.render_conversation()
+
+    def _toggle_subject(self, item: QTreeWidgetItem, _column: int) -> None:
+        if item.data(0, Qt.ItemDataRole.UserRole + 1) is not None:
+            item.setExpanded(not item.isExpanded())
+
+    def _remember_group(self, item: QTreeWidgetItem, *, collapsed: bool) -> None:
+        subject_id = item.data(0, Qt.ItemDataRole.UserRole + 1)
+        if subject_id is not None:
+            if collapsed:
+                self._collapsed_subjects.add(str(subject_id))
+            else:
+                self._collapsed_subjects.discard(str(subject_id))
 
     def _clear_messages(self) -> None:
         while self.message_layout.count():
@@ -410,12 +541,24 @@ class MainWindow(QMainWindow):
         self._clear_messages()
         conversation_id = self.current_conversation_id
         if conversation_id is None:
-            welcome = QLabel("新建对话，开始和马克思讨论。", self.message_container)
-            welcome.setObjectName("subtleLabel")
-            welcome.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.message_layout.addWidget(welcome)
-            self.message_layout.addStretch(1)
+            self.content_stack.setCurrentWidget(self.welcome_page)
+            self.identity_label.setText("与思想对话")
+            self.identity_note.setText("从一个问题开始，理解、追问，也可以提出不同意见。")
+            self.legacy_notice.hide()
+            self.delete_conversation_button.setEnabled(False)
             return
+        conversation = self.store.get_conversation(conversation_id)
+        if conversation is None:
+            self.show_welcome()
+            return
+        subject = get_thought_system(conversation.subject_id)
+        self.content_stack.setCurrentWidget(self.message_scroll)
+        self.identity_label.setText(subject.name)
+        self.identity_note.setText(subject.materials_note)
+        self.legacy_notice.setVisible(conversation.legacy_identity)
+        self.delete_conversation_button.setEnabled(
+            self.active_run_id is None and self._worker_thread is None
+        )
         messages = self.store.load_messages(conversation_id)
         by_id = {message.id: message for message in messages}
         runs = self.store.list_runs(conversation_id)
@@ -560,12 +703,13 @@ class MainWindow(QMainWindow):
             return
 
         if self.current_conversation_id is None:
-            self.create_conversation()
-        conversation_id = self.current_conversation_id
-        if conversation_id is None:
-            return
-        history = self.store.load_messages(conversation_id)
-        started = self.store.start_run(conversation_id, content)
+            conversation, started = self.store.start_new_conversation(self._new_subject_id, content)
+            conversation_id = conversation.id
+            history = ()
+        else:
+            conversation_id = self.current_conversation_id
+            history = self.store.load_messages(conversation_id)
+            started = self.store.start_run(conversation_id, content)
         self._start_worker(conversation_id, content, history, started.run_id, api_key)
 
     def _ready_api_key(self) -> str | None:
@@ -664,6 +808,10 @@ class MainWindow(QMainWindow):
         *,
         clear_composer: bool = True,
     ) -> None:
+        conversation = self.store.get_conversation(conversation_id)
+        if conversation is None:
+            raise KeyError("conversation does not exist")
+        subject_id = conversation.subject_id
         stored_summary = self.store.load_summary(conversation_id)
         summary = (
             ConversationSummary(stored_summary.content, stored_summary.through_sequence)
@@ -674,12 +822,13 @@ class MainWindow(QMainWindow):
         self.active_conversation_id = conversation_id
         if clear_composer:
             self.composer.clear()
+            self._drafts[self._draft_key()] = ""
         self.reload_conversations(select_id=conversation_id)
         self._append_live_reasoning()
         self.run_status.setText("处理中")
         self.send_button.setEnabled(False)
         self.cancel_button.show()
-        self.conversation_list.setEnabled(False)
+        self.conversation_tree.setEnabled(False)
         self.new_conversation_button.setEnabled(False)
         self.delete_conversation_button.setEnabled(False)
         self.settings_button.setEnabled(False)
@@ -693,6 +842,7 @@ class MainWindow(QMainWindow):
             history,
             {"role": "user", "content": content},
             summary,
+            subject_id=subject_id,
         )
         thread = QThread(self)
         worker.moveToThread(thread)
@@ -850,9 +1000,9 @@ class MainWindow(QMainWindow):
         self._worker = None
         if self.active_run_id is None:
             self.send_button.setEnabled(True)
-            self.conversation_list.setEnabled(True)
+            self.conversation_tree.setEnabled(True)
             self.new_conversation_button.setEnabled(True)
-            self.delete_conversation_button.setEnabled(True)
+            self.delete_conversation_button.setEnabled(self.current_conversation_id is not None)
             self.settings_button.setEnabled(True)
             self.developer_action.setEnabled(True)
         if thread is not None:
@@ -913,7 +1063,8 @@ class MainWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             return
         self.store.delete_conversation(conversation_id)
-        self.current_conversation_id = None
+        self._drafts.pop(conversation_id, None)
+        self.show_welcome(remember_current=False)
         self.reload_conversations()
 
     def open_reader(self, fragment: Mapping[str, Any]) -> SourceReaderLayer:

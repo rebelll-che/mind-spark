@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mind-spark"
 version = "0.2.0"
-description = "A source-grounded desktop conversation agent for exploring a person's ideas."
+description = "A source-grounded desktop agent for dialogue with systems of thought."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [

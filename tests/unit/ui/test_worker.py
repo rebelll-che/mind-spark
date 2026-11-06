@@ -14,12 +14,14 @@ def test_runtime_file_settings_reach_runner_context_and_client(tmp_path):
                              max_output_tokens=1000, summary_max_output_tokens=300,
                              checker_max_output_tokens=200, connect_timeout_seconds=7,
                              read_timeout_seconds=31)
-    turn, runner = _default_turn(resolve_app_paths(tmp_path), settings, "fake-key",
+    turn, runner = _default_turn(resolve_app_paths(tmp_path), settings, "fake-key", subject_id="marxism",
                                 on_reasoning_delta=lambda _: None, on_reasoning_reset=lambda _: None,
                                 on_status=lambda _: None, is_cancelled=lambda: False)
     assert runner._max_iterations == 3 and runner._max_auto_retries == 2
     assert runner._max_run_seconds == 99 and runner._max_output_tokens == 1000
     context = turn._context_builder
+    assert "马克思主义" in context._system_prompt
+    assert "当前材料以马克思著作及相关合著为主" in context._system_prompt
     assert context._summary_max_output_tokens == 300 and context._max_output_tokens == 1000
     assert context._max_auto_retries == 2
     client = runner._client
@@ -80,6 +82,7 @@ def test_worker_emits_success_without_touching_ui_database(tmp_path: Path, qtbot
         (),
         {"role": "user", "content": "问题"},
         None,
+        subject_id="marxism",
         turn_factory=lambda *_args, **_kwargs: (SuccessfulTurn(), None),
     )
     results = []
@@ -98,6 +101,7 @@ def test_worker_returns_safe_failure_and_trace(tmp_path: Path, qtbot) -> None:
         (),
         {"role": "user", "content": "问题"},
         None,
+        subject_id="marxism",
         turn_factory=lambda *_args, **_kwargs: (FailedTurn(), None),
     )
     failures: list[tuple[str, object, object]] = []
@@ -120,6 +124,7 @@ def test_worker_initialization_failure_has_a_safe_trace_event(tmp_path: Path, qt
         (),
         {"role": "user", "content": "问题"},
         None,
+        subject_id="marxism",
         turn_factory=fail_to_create,
     )
     failures: list[tuple[str, object, object]] = []
@@ -151,6 +156,7 @@ def test_worker_cancel_during_initialization_is_not_a_program_failure(tmp_path: 
         (),
         {"role": "user", "content": "问题"},
         None,
+        subject_id="marxism",
         turn_factory=cancel_during_setup,
     )
     cancellations = []

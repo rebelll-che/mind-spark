@@ -96,7 +96,7 @@ def test_stream_check_retry_and_reopen_use_same_reasoning(tmp_path: Path, qtbot)
     store = ConversationStore(paths.user_db)
     client = ScriptedClient()
 
-    def turn_factory(_paths, _settings, _key, **callbacks):
+    def turn_factory(_paths, _settings, _key, *, subject_id, **callbacks):
         runner = AgentRunner(client, LocalSearch(), retry_waiter=lambda _delay: False, **callbacks)
 
         class Turn:
@@ -114,7 +114,7 @@ def test_stream_check_retry_and_reopen_use_same_reasoning(tmp_path: Path, qtbot)
 
     window = MainWindow(
         paths, store, connection_manager=ReadyConnection(),
-        worker_factory=lambda *args: AgentWorker(*args, turn_factory=turn_factory),
+        worker_factory=lambda *args, **kwargs: AgentWorker(*args, turn_factory=turn_factory, **kwargs),
     )
     qtbot.addWidget(window)
     window.show()

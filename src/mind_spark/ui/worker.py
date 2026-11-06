@@ -15,6 +15,7 @@ from mind_spark.agent.runner import (
     AgentRunner,
     TraceEvent,
     TraceKind,
+    build_system_prompt,
 )
 from mind_spark.agent.turn import AgentTurn, AgentTurnError, AgentTurnResult
 from mind_spark.llm.client import DeepSeekClient
@@ -22,6 +23,7 @@ from mind_spark.llm.settings import ModelSettings
 from mind_spark.paths import AppPaths
 from mind_spark.retrieval.search import SearchSession
 from mind_spark.storage.conversations import StoredMessage
+from mind_spark.thought_systems import get_thought_system
 
 
 TurnFactory = Callable[..., tuple[Any, AgentRunner | None]]
@@ -32,11 +34,13 @@ def _default_turn(
     settings: ModelSettings,
     api_key: str,
     *,
+    subject_id: str,
     on_reasoning_delta: Callable[[str], None],
     on_reasoning_reset: Callable[[int], None],
     on_status: Callable[[str], None],
     is_cancelled: Callable[[], bool],
 ) -> tuple[AgentTurn, AgentRunner]:
+    subject = get_thought_system(subject_id)
     client = DeepSeekClient(settings, api_key)
     runner = AgentRunner(
         client,
@@ -55,6 +59,7 @@ def _default_turn(
     context = ContextBuilder(
         paths.index_db,
         client,
+        system_prompt=build_system_prompt(subject),
         context_window=settings.context_window,
         max_output_tokens=settings.max_output_tokens,
         redact_values=(api_key,),
@@ -138,6 +143,7 @@ class AgentWorker(QObject):
         current_user_message: dict[str, Any],
         summary: ConversationSummary | None,
         *,
+        subject_id: str,
         turn_factory: TurnFactory = _default_turn,
     ) -> None:
         super().__init__()
@@ -147,6 +153,7 @@ class AgentWorker(QObject):
         self._history = tuple(history)
         self._current_user_message = dict(current_user_message)
         self._summary = summary
+        self._subject_id = subject_id
         self._turn_factory = turn_factory
         self._cancelled = Event()
         self._runner: AgentRunner | None = None
@@ -164,6 +171,7 @@ class AgentWorker(QObject):
                 self._paths,
                 self._settings,
                 self._api_key,
+                subject_id=self._subject_id,
                 on_reasoning_delta=self.reasoning_delta.emit,
                 on_reasoning_reset=self.reasoning_reset.emit,
                 on_status=self.status_changed.emit,
