@@ -62,7 +62,7 @@
 
 ### 7.2 会话归属和旧记录
 
-新增一个小型`src/mind_spark/thought_systems.py`，保存当前可选体系清单：`id="marxism"`、名称“马克思主义”、材料说明“当前材料以马克思著作及相关合著为主”。界面和Agent从这里读取同一份名称与范围，不增加可编辑配置、体系管理表或未来圆桌字段。
+新增一个小型`src/mind_spark/thought_systems.py`，用不可变的`ThoughtSystem`保存当前可选体系清单：`id="marxism"`、名称“马克思主义”、材料说明“当前材料以马克思著作及相关合著为主”。`get_thought_system(subject_id: str) -> ThoughtSystem`负责取得对应项，界面和Agent从这里读取同一份名称与范围，不增加可编辑配置、体系管理表或未来圆桌字段。
 
 数据库现为schema4，按既有迁移机制增到5，仅为`conversations`增加：
 
@@ -90,7 +90,9 @@
 
 ### 7.4 Agent、上下文与Checker
 
-Worker从当前会话取得`subject_id`，通过体系清单确认它是本版支持项，再向`ContextBuilder`已有的`system_prompt`参数传入对应身份文本。主提示词公共的查找、引用和收尾规则保留，角色段改为思想体系视角，说明具体作品、经历和观点要归于实际作者，材料覆盖不等于整个体系已完整收录。搜索工具名称、参数和返回格式不变，描述改为搜索“当前知识库”，仍使用同一随包索引。
+`MainWindow._start_worker`在主线程按本次运行的`conversation_id`读取并固定`subject_id`，通过新增的`AgentWorker(..., *, subject_id: str, ...)`参数传入，再由`turn_factory`把同名参数交给`_default_turn`。首发、续聊和手动重试均走这条路径，不把UI的Store连接或界面对象传到后台。
+
+默认工厂通过`get_thought_system`取得本版支持的体系，并用`agent/runner.py`中的`build_system_prompt(subject: ThoughtSystem) -> str`生成身份与公共规则，传给`ContextBuilder`已有的`system_prompt`参数。默认`SYSTEM_PROMPT`也由同一函数生成，避免直接构造ContextBuilder时仍用旧人物身份。主提示词公共的查找、引用和收尾规则保留，角色段改为思想体系视角，说明具体作品、经历和观点要归于实际作者，材料覆盖不等于整个体系已完整收录。搜索工具名称、参数和返回格式不变，描述改为搜索“当前知识库”，仍使用同一随包索引。
 
 当前只开放`marxism`，不接受任意体系名称并悄悄使用同一材料库。一次运行固定使用开始时的会话主体，界面也禁止运行中切换。体系名称、材料范围和公共规则放在稳定提示词前部，不在每轮塞入变化的时间或状态文字，继续复用既有前缀缓存策略。
 
