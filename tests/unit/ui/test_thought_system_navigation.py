@@ -116,6 +116,8 @@ def test_tree_header_and_arrow_fold_without_changing_active_chat(environment, qt
     group = tree.topLevelItem(0)
     assert group.text(0) == "马克思主义"
     assert group.childCount() == 1
+    assert tree.indentation() == 0
+    assert not group.icon(0).isNull()
     qtbot.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton,
                      pos=tree.visualItemRect(group).center())
     assert not group.isExpanded()
@@ -125,7 +127,7 @@ def test_tree_header_and_arrow_fold_without_changing_active_chat(environment, qt
     assert not group.isExpanded()
     rect = tree.visualItemRect(group)
     qtbot.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton,
-                     pos=QPoint(max(2, rect.left() - 8), rect.center().y()))
+                     pos=QPoint(rect.left() + 14, rect.center().y()))
     assert group.isExpanded()
     assert window.current_conversation_id == stored.id
     assert window.composer.toPlainText() == "未发送的当前草稿"

@@ -81,12 +81,12 @@ def test_main_window_matches_approved_desktop_structure(tmp_path: Path, qtbot) -
     assert window.findChild(object, "sendButton") is not None
     assert window.findChild(object, "settingsButton") is not None
     brand_icon = window.findChild(QLabel, "brandIcon")
-    assert brand_icon is not None
-    assert brand_icon.pixmap() is not None
-    assert not brand_icon.pixmap().isNull()
-    persona_avatar = window.findChild(QLabel, "avatar")
-    assert persona_avatar is not None
-    assert persona_avatar.text() == "思"
+    assert brand_icon is None
+    application_mark = window.findChild(QLabel, "applicationMark")
+    assert application_mark is not None
+    assert not application_mark.pixmap().isNull()
+    assert application_mark.text() == ""
+    assert window.findChild(QLabel, "subjectBadge").text() == "马"
     assert window.identity_label.text() == "与思想对话"
     assert "从一个问题开始" in window.identity_note.text()
     assert "语料尚未准备" in window.corpus_status.text()

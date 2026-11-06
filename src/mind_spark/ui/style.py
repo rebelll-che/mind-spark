@@ -90,23 +90,23 @@ class WindowChromeEventFilter(QObject):
 APP_STYLE = """
 QMainWindow, QWidget#appRoot, QDialog, QMessageBox { background: #f6f2ea; color: #272521; font-family: "Microsoft YaHei UI", "Microsoft YaHei"; }
 QWidget { color: #272521; font-size: 14px; }
-QFrame#sidebar { background: #ebe6dc; border-right: 1px solid #ddd5c8; }
-QLabel#brand { font-size: 19px; font-weight: 600; color: #273b35; }
+QFrame#sidebar { background: #eeeae2; border-right: 1px solid #e2dbcf; }
+QLabel#brand { font-size: 20px; font-weight: 600; color: #273b35; }
+QLabel#sidebarSectionLabel { color: #777168; font-size: 12px; }
 QLabel#dialogTitle { font-size: 24px; font-weight: 600; color: #272521; }
 QLabel#identityName { font-size: 18px; font-weight: 600; }
 QLabel#identityNote, QLabel#subtleLabel, QLabel#evidenceEdition, QLabel#evidenceLocation { color: #706b62; font-size: 12px; }
-QLabel#avatar { background: #214d42; color: white; border-radius: 20px; font-size: 20px; font-weight: 600; }
+QLabel#applicationMark { background: transparent; }
 QFrame#settingsCard { background: #fffdf8; border: 1px solid #ddd4c6; border-radius: 10px; }
 QLabel#readOnlyValue { background: #f0ebe2; border-radius: 6px; padding: 8px 10px; }
 QLabel#keyStatus { background: #e2eee8; color: #315a4d; border-radius: 9px; padding: 3px 8px; font-size: 12px; }
 QLabel#infoNotice { background: #eee9df; color: #4f4a43; border-radius: 8px; padding: 10px 12px; font-size: 12px; }
 QLabel#feedbackLabel { color: #6f2f2c; min-height: 18px; }
 QTreeWidget#conversationTree { background: transparent; border: none; outline: none; }
-QTreeWidget#conversationTree::item { padding: 9px 4px; border-radius: 6px; }
-QTreeWidget#conversationTree::item:selected { background: #ded6c8; color: #272521; }
+QTreeWidget#conversationTree::item { padding: 5px 10px; border-radius: 7px; }
+QTreeWidget#conversationTree::item:hover { background: #e6e0d6; }
+QTreeWidget#conversationTree::item:selected { background: #e0dacf; color: #272521; }
 QTreeWidget#conversationTree::branch { image: none; background: transparent; }
-QTreeWidget#conversationTree::branch:has-children:closed { image: url("__TREE_CLOSED__"); }
-QTreeWidget#conversationTree::branch:has-children:open { image: url("__COMBO_ARROW__"); }
 QLabel#welcomeTitle { font-size: 28px; font-weight: 500; }
 QFrame#subjectCard { background: #fffdf8; border: 1px solid #a89b88; border-radius: 9px; }
 QLabel#subjectBadge { background: #e2ebe5; color: #214d42; border-radius: 9px; font-size: 19px; }
@@ -117,6 +117,10 @@ QLabel#legacyIdentityNotice { color: #706b62; font-size: 12px; }
 QPushButton { border: 1px solid #cfc6b8; border-radius: 7px; padding: 7px 11px; background: #f8f4ed; }
 QPushButton:hover { background: #f0e9de; }
 QPushButton:disabled { color: #9b9489; background: #eee9e0; border-color: #ded6ca; }
+QPushButton#newConversationButton, QPushButton#settingsButton, QPushButton#deleteConversationButton { border: none; background: transparent; text-align: left; padding: 7px 10px; }
+QPushButton#newConversationButton:hover, QPushButton#settingsButton:hover, QPushButton#deleteConversationButton:hover { background: #e6e0d6; }
+QPushButton#deleteConversationButton { color: #777168; font-size: 12px; }
+QPushButton#newConversationButton:disabled, QPushButton#settingsButton:disabled, QPushButton#deleteConversationButton:disabled { color: #9b9489; background: transparent; }
 QPushButton#primaryButton { background: #6f2f2c; color: white; border: none; font-weight: 600; padding: 8px 16px; }
 QPushButton#primaryButton:hover { background: #7b3834; }
 QPushButton#secondaryButton { color: #3f3b35; }
@@ -150,6 +154,4 @@ QLabel#runStateTitle { color: #7b302d; font-weight: 600; }
 QPushButton#traceButton { border: none; background: transparent; color: #726b61; padding: 2px 0; font-size: 12px; }
 QToolButton#reasoningToggle { border: none; background: transparent; color: #726b61; padding: 4px 0; }
 QLabel#reasoningText { color: #706b62; background: #eee8de; border-left: 2px solid #c9bdab; padding: 10px; }
-""".replace("__COMBO_ARROW__", (ASSET_DIRECTORY / "chevron-down.svg").as_posix()).replace(
-    "__TREE_CLOSED__", (ASSET_DIRECTORY / "chevron-right.svg").as_posix(),
-)
+""".replace("__COMBO_ARROW__", (ASSET_DIRECTORY / "chevron-down.svg").as_posix())

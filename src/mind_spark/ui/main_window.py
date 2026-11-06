@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QAction,
     QColor,
     QDesktopServices,
+    QIcon,
     QKeyEvent,
     QTextCharFormat,
     QTextCursor,
@@ -46,7 +47,7 @@ from mind_spark.llm.credentials import ApiKeyStore
 from mind_spark.storage.conversations import ConversationStore
 from mind_spark.thought_systems import DEFAULT_SUBJECT_ID, get_thought_system
 from mind_spark.ui.evidence import format_dates, format_location, format_people
-from mind_spark.ui.icons import load_application_icon
+from mind_spark.ui.icons import ASSET_DIRECTORY, load_application_icon
 from mind_spark.ui.messages import (
     AssistantMessage,
     ContextCompressedMessage,
@@ -247,32 +248,33 @@ class MainWindow(QMainWindow):
         sidebar.setObjectName("sidebar")
         sidebar.setFixedWidth(250)
         sidebar_layout = QVBoxLayout(sidebar)
-        sidebar_layout.setContentsMargins(18, 20, 18, 16)
+        sidebar_layout.setContentsMargins(12, 20, 12, 14)
+        sidebar_layout.setSpacing(0)
         brand_row = QHBoxLayout()
-        brand_row.setSpacing(10)
-        brand_icon = QLabel(sidebar)
-        brand_icon.setObjectName("brandIcon")
-        brand_icon.setFixedSize(32, 32)
-        brand_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        brand_icon.setPixmap(load_application_icon().pixmap(QSize(30, 30)))
-        brand_row.addWidget(brand_icon)
+        brand_row.setContentsMargins(10, 0, 10, 0)
         brand = QLabel("Mind Spark", sidebar)
         brand.setObjectName("brand")
         brand_row.addWidget(brand)
         brand_row.addStretch(1)
         sidebar_layout.addLayout(brand_row)
+        sidebar_layout.addSpacing(18)
         self.new_conversation_button = QPushButton("＋ 新对话", sidebar)
         self.new_conversation_button.setObjectName("newConversationButton")
         self.new_conversation_button.clicked.connect(self.create_conversation)
         sidebar_layout.addWidget(self.new_conversation_button)
+        sidebar_layout.addSpacing(24)
         recent = QLabel("思想体系", sidebar)
-        recent.setObjectName("subtleLabel")
+        recent.setObjectName("sidebarSectionLabel")
+        recent.setContentsMargins(10, 0, 10, 0)
         sidebar_layout.addWidget(recent)
+        sidebar_layout.addSpacing(8)
         self.conversation_tree = QTreeWidget(sidebar)
         self.conversation_tree.setObjectName("conversationTree")
         self.conversation_tree.setHeaderHidden(True)
-        self.conversation_tree.setIndentation(18)
-        self.conversation_tree.setUniformRowHeights(True)
+        self.conversation_tree.setIndentation(0)
+        self.conversation_tree.setRootIsDecorated(False)
+        self.conversation_tree.setIconSize(QSize(12, 12))
+        self.conversation_tree.setUniformRowHeights(False)
         self.conversation_tree.setExpandsOnDoubleClick(False)
         self.conversation_tree.currentItemChanged.connect(self._select_item)
         self.conversation_tree.itemClicked.connect(self._toggle_subject)
@@ -283,6 +285,7 @@ class MainWindow(QMainWindow):
             lambda item: self._remember_group(item, collapsed=False)
         )
         sidebar_layout.addWidget(self.conversation_tree, 1)
+        sidebar_layout.addSpacing(12)
         self.settings_button = QPushButton("设置", sidebar)
         self.settings_button.setObjectName("settingsButton")
         self.settings_button.clicked.connect(self.open_settings)
@@ -301,10 +304,11 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(main, 1)
 
         identity = QHBoxLayout()
-        avatar = QLabel("思", main)
-        avatar.setObjectName("avatar")
+        avatar = QLabel(main)
+        avatar.setObjectName("applicationMark")
         avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         avatar.setFixedSize(40, 40)
+        avatar.setPixmap(load_application_icon().pixmap(QSize(40, 40)))
         identity.addWidget(avatar)
         identity_text = QVBoxLayout()
         self.identity_label = QLabel("与思想对话", main)
@@ -398,7 +402,7 @@ class MainWindow(QMainWindow):
         card_layout = QHBoxLayout(card)
         card_layout.setContentsMargins(18, 16, 18, 16)
         card_layout.setSpacing(14)
-        badge = QLabel("思", card)
+        badge = QLabel(subject.name[0], card)
         badge.setObjectName("subjectBadge")
         badge.setFixedSize(38, 38)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -466,19 +470,22 @@ class MainWindow(QMainWindow):
                 group.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 group.setData(0, Qt.ItemDataRole.UserRole + 1, subject.id)
                 font = group.font(0)
-                font.setBold(True)
+                font.setBold(False)
                 group.setFont(0, font)
+                group.setSizeHint(0, QSize(0, 42))
                 self.conversation_tree.addTopLevelItem(group)
                 groups[subject.id] = group
             item = QTreeWidgetItem(groups[conversation.subject_id], [conversation.title])
             item.setData(0, Qt.ItemDataRole.UserRole, conversation.id)
             item.setToolTip(0, conversation.title)
+            item.setSizeHint(0, QSize(0, 34))
             if conversation.id == target_id:
                 target_item = item
         if target_item is not None:
             self.conversation_tree.setCurrentItem(target_item)
         for subject_id, group in groups.items():
             group.setExpanded(subject_id not in self._collapsed_subjects)
+            self._update_group_icon(group)
         self.conversation_tree.blockSignals(False)
         next_id = target_id if target_item is not None else None
         if next_id != self.current_conversation_id and self._reader_layer is not None:
@@ -512,10 +519,16 @@ class MainWindow(QMainWindow):
     def _remember_group(self, item: QTreeWidgetItem, *, collapsed: bool) -> None:
         subject_id = item.data(0, Qt.ItemDataRole.UserRole + 1)
         if subject_id is not None:
+            self._update_group_icon(item)
             if collapsed:
                 self._collapsed_subjects.add(str(subject_id))
             else:
                 self._collapsed_subjects.discard(str(subject_id))
+
+    @staticmethod
+    def _update_group_icon(item: QTreeWidgetItem) -> None:
+        name = "chevron-down.svg" if item.isExpanded() else "chevron-right.svg"
+        item.setIcon(0, QIcon(str(ASSET_DIRECTORY / name)))
 
     def _clear_messages(self) -> None:
         while self.message_layout.count():
