@@ -891,6 +891,18 @@ class ConversationStore:
             settings.connection_signature(key_revision),
         )
 
+    def rename_conversation(self, conversation_id: str, title: str) -> None:
+        title = title.strip()
+        if not title:
+            raise ValueError("conversation title must not be empty")
+        with self._connection:
+            changed = self._connection.execute(
+                "UPDATE conversations SET title = ? WHERE id = ?",
+                (title, conversation_id),
+            )
+            if changed.rowcount == 0:
+                raise KeyError("conversation does not exist")
+
     def delete_conversation(self, conversation_id: str) -> None:
         with self._connection:
             self._connection.execute(

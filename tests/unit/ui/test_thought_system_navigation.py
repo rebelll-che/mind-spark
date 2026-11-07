@@ -81,7 +81,7 @@ def test_startup_and_new_keep_welcome_without_creating_empty_conversations(envir
     window.send_message(" ")
     assert [chat.id for chat in store.list_conversations()] == [stored.id]
     assert client.requests == []
-    assert not window.delete_conversation_button.isEnabled()
+    assert window.findChild(object, "deleteConversationButton") is None
 
 
 def test_first_send_stores_one_question_and_passes_system_identity(environment, qtbot):
@@ -150,7 +150,7 @@ def test_switch_drafts_and_delete_current_return_to_welcome(environment, qtbot, 
     window.reload_conversations(select_id=first.id)
     assert window.composer.toPlainText() == "会话A草稿"
     monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
-    window.delete_current_conversation()
+    window.delete_conversation(first.id)
     assert window.current_conversation_id is None
     assert window.composer.toPlainText() == "新对话草稿"
     assert store.get_conversation(first.id) is None

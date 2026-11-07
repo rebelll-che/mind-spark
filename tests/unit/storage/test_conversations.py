@@ -47,6 +47,47 @@ def create_store(tmp_path: Path) -> ConversationStore:
     return ConversationStore(paths.user_db)
 
 
+def test_rename_persists_without_changing_activity_order_or_messages(tmp_path):
+    store = create_store(tmp_path)
+    first, _ = store.start_new_conversation("marxism", "这是第一条问题")
+    store.create_conversation("另一个会话")
+    before = store.get_conversation(first.id)
+    messages = store.load_messages(first.id)
+    order = [chat.id for chat in store.list_conversations()]
+
+    store.rename_conversation(first.id, "  我的讨论  ")
+
+    saved = ConversationStore(resolve_app_paths(tmp_path).user_db).get_conversation(first.id)
+    assert saved.title == "我的讨论"
+    assert (saved.created_at, saved.updated_at, saved.subject_id, saved.legacy_identity) == (
+        before.created_at, before.updated_at, before.subject_id, before.legacy_identity,
+    )
+    assert store.load_messages(first.id) == messages
+    assert [chat.id for chat in store.list_conversations()] == order
+    store.start_run(first.id, "这是后续问题")
+    assert store.get_conversation(first.id).title == "我的讨论"
+    store.rename_conversation(first.id, "新对话")
+    store.start_run(first.id, "即使名称为新对话也不能覆盖手动名")
+    assert store.get_conversation(first.id).title == "新对话"
+
+
+@pytest.mark.parametrize("title", ["", "   "])
+def test_rename_rejects_blank_name(tmp_path, title):
+    store = create_store(tmp_path)
+    chat = store.create_conversation("原名称")
+    with pytest.raises(ValueError):
+        store.rename_conversation(chat.id, title)
+    assert store.get_conversation(chat.id).title == "原名称"
+
+
+def test_rename_missing_conversation_does_not_change_others(tmp_path):
+    store = create_store(tmp_path)
+    chat = store.create_conversation("保留")
+    with pytest.raises(KeyError):
+        store.rename_conversation("missing", "新名称")
+    assert store.get_conversation(chat.id).title == "保留"
+
+
 def test_first_question_creates_one_system_conversation_and_persists_subject(tmp_path):
     store = create_store(tmp_path)
     conversation, started = store.start_new_conversation("marxism", "劳动为何异化？")

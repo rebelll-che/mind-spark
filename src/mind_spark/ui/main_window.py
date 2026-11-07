@@ -7,14 +7,16 @@ from pathlib import Path
 from typing import Any, Mapping
 from html import escape
 import logging
+import sqlite3
 
-from PySide6.QtCore import QCoreApplication, QSize, QThread, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QPoint, QSize, QThread, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QColor,
     QDesktopServices,
     QIcon,
     QKeyEvent,
+    QMouseEvent,
     QTextCharFormat,
     QTextCursor,
 )
@@ -22,8 +24,10 @@ from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -100,6 +104,22 @@ class ComposerTextEdit(QTextEdit):
             self.send_requested.emit()
             return
         super().keyPressEvent(event)
+
+
+class ConversationTree(QTreeWidget):
+    """Right-click manages a row without opening it or changing the draft."""
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class SourceReaderLayer(QFrame):
@@ -268,7 +288,7 @@ class MainWindow(QMainWindow):
         recent.setContentsMargins(10, 0, 10, 0)
         sidebar_layout.addWidget(recent)
         sidebar_layout.addSpacing(8)
-        self.conversation_tree = QTreeWidget(sidebar)
+        self.conversation_tree = ConversationTree(sidebar)
         self.conversation_tree.setObjectName("conversationTree")
         self.conversation_tree.setHeaderHidden(True)
         self.conversation_tree.setIndentation(0)
@@ -276,6 +296,8 @@ class MainWindow(QMainWindow):
         self.conversation_tree.setIconSize(QSize(12, 12))
         self.conversation_tree.setUniformRowHeights(False)
         self.conversation_tree.setExpandsOnDoubleClick(False)
+        self.conversation_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.conversation_tree.customContextMenuRequested.connect(self._show_conversation_menu)
         self.conversation_tree.currentItemChanged.connect(self._select_item)
         self.conversation_tree.itemClicked.connect(self._toggle_subject)
         self.conversation_tree.itemCollapsed.connect(
@@ -290,10 +312,6 @@ class MainWindow(QMainWindow):
         self.settings_button.setObjectName("settingsButton")
         self.settings_button.clicked.connect(self.open_settings)
         sidebar_layout.addWidget(self.settings_button)
-        self.delete_conversation_button = QPushButton("删除当前对话", sidebar)
-        self.delete_conversation_button.setObjectName("deleteConversationButton")
-        self.delete_conversation_button.clicked.connect(self.delete_current_conversation)
-        sidebar_layout.addWidget(self.delete_conversation_button)
         root_layout.addWidget(sidebar)
 
         main = QWidget(root)
@@ -456,7 +474,9 @@ class MainWindow(QMainWindow):
         self.render_conversation()
         self.composer.setFocus()
 
-    def reload_conversations(self, *, select_id: str | None = None) -> None:
+    def reload_conversations(
+        self, *, select_id: str | None = None, refresh_content: bool = True,
+    ) -> None:
         self._save_draft()
         target_id = select_id or self.current_conversation_id
         self.conversation_tree.blockSignals(True)
@@ -492,7 +512,8 @@ class MainWindow(QMainWindow):
             self._reader_layer.close()
         self.current_conversation_id = next_id
         self._restore_draft()
-        self.render_conversation()
+        if refresh_content:
+            self.render_conversation()
 
     def _select_item(
         self,
@@ -558,7 +579,6 @@ class MainWindow(QMainWindow):
             self.identity_label.setText("与思想对话")
             self.identity_note.setText("从一个问题开始，理解、追问，也可以提出不同意见。")
             self.legacy_notice.hide()
-            self.delete_conversation_button.setEnabled(False)
             return
         conversation = self.store.get_conversation(conversation_id)
         if conversation is None:
@@ -569,9 +589,6 @@ class MainWindow(QMainWindow):
         self.identity_label.setText(subject.name)
         self.identity_note.setText(subject.materials_note)
         self.legacy_notice.setVisible(conversation.legacy_identity)
-        self.delete_conversation_button.setEnabled(
-            self.active_run_id is None and self._worker_thread is None
-        )
         messages = self.store.load_messages(conversation_id)
         by_id = {message.id: message for message in messages}
         runs = self.store.list_runs(conversation_id)
@@ -843,7 +860,6 @@ class MainWindow(QMainWindow):
         self.cancel_button.show()
         self.conversation_tree.setEnabled(False)
         self.new_conversation_button.setEnabled(False)
-        self.delete_conversation_button.setEnabled(False)
         self.settings_button.setEnabled(False)
         self.developer_action.setEnabled(False)
 
@@ -1015,7 +1031,6 @@ class MainWindow(QMainWindow):
             self.send_button.setEnabled(True)
             self.conversation_tree.setEnabled(True)
             self.new_conversation_button.setEnabled(True)
-            self.delete_conversation_button.setEnabled(self.current_conversation_id is not None)
             self.settings_button.setEnabled(True)
             self.developer_action.setEnabled(True)
         if thread is not None:
@@ -1057,13 +1072,52 @@ class MainWindow(QMainWindow):
         if dialog in self._dialogs:
             self._dialogs.remove(dialog)
 
-    def delete_current_conversation(self) -> None:
-        conversation_id = self.current_conversation_id
-        if (
-            conversation_id is None
-            or self.active_run_id is not None
-            or self._worker_thread is not None
-        ):
+    def _show_conversation_menu(self, position: QPoint) -> None:
+        if self.active_run_id is not None or self._worker_thread is not None:
+            return
+        item = self.conversation_tree.itemAt(position)
+        conversation_id = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        if conversation_id is None:
+            return
+        menu = QMenu(self)
+        menu.setObjectName("conversationMenu")
+        rename_action = menu.addAction("重命名")
+        delete_action = menu.addAction("删除")
+        selected = menu.exec(self.conversation_tree.viewport().mapToGlobal(position))
+        menu.deleteLater()
+        if selected is rename_action:
+            self.rename_conversation(str(conversation_id))
+        elif selected is delete_action:
+            self.delete_conversation(str(conversation_id))
+
+    def rename_conversation(self, conversation_id: str) -> None:
+        if self.active_run_id is not None or self._worker_thread is not None:
+            return
+        conversation = self.store.get_conversation(conversation_id)
+        if conversation is None:
+            return
+        dialog = QInputDialog(self)
+        dialog.setWindowTitle("重命名对话")
+        dialog.setLabelText("对话名称")
+        dialog.setTextValue(conversation.title)
+        dialog.setOkButtonText("保存")
+        dialog.setCancelButtonText("取消")
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        title = dialog.textValue().strip()
+        dialog.deleteLater()
+        if (not accepted or not title
+                or self.active_run_id is not None or self._worker_thread is not None):
+            return
+        try:
+            self.store.rename_conversation(conversation_id, title)
+        except (KeyError, sqlite3.Error):
+            logging.getLogger("mind_spark").exception("conversation rename failed")
+            QMessageBox.warning(self, "未能重命名", "名称未保存，请重试。")
+            return
+        self.reload_conversations(refresh_content=False)
+
+    def delete_conversation(self, conversation_id: str) -> None:
+        if self.active_run_id is not None or self._worker_thread is not None:
             return
         conversation = self.store.get_conversation(conversation_id)
         if conversation is None:
@@ -1073,12 +1127,21 @@ class MainWindow(QMainWindow):
             "删除对话",
             f"确定删除“{conversation.title}”吗？这会同时删除回答、依据和运行过程。",
         )
-        if answer != QMessageBox.StandardButton.Yes:
+        if (answer != QMessageBox.StandardButton.Yes
+                or self.active_run_id is not None or self._worker_thread is not None):
             return
-        self.store.delete_conversation(conversation_id)
+        try:
+            self.store.delete_conversation(conversation_id)
+        except sqlite3.Error:
+            logging.getLogger("mind_spark").exception("conversation deletion failed")
+            QMessageBox.warning(self, "未能删除", "删除失败，请重试。")
+            return
         self._drafts.pop(conversation_id, None)
-        self.show_welcome(remember_current=False)
-        self.reload_conversations()
+        if conversation_id == self.current_conversation_id:
+            self.show_welcome(remember_current=False)
+            self.reload_conversations()
+        else:
+            self.reload_conversations(refresh_content=False)
 
     def open_reader(self, fragment: Mapping[str, Any]) -> SourceReaderLayer:
         if self._reader_layer is not None:

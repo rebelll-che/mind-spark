@@ -117,10 +117,12 @@ QLabel#legacyIdentityNotice { color: #706b62; font-size: 12px; }
 QPushButton { border: 1px solid #cfc6b8; border-radius: 7px; padding: 7px 11px; background: #f8f4ed; }
 QPushButton:hover { background: #f0e9de; }
 QPushButton:disabled { color: #9b9489; background: #eee9e0; border-color: #ded6ca; }
-QPushButton#newConversationButton, QPushButton#settingsButton, QPushButton#deleteConversationButton { border: none; background: transparent; text-align: left; padding: 7px 10px; }
-QPushButton#newConversationButton:hover, QPushButton#settingsButton:hover, QPushButton#deleteConversationButton:hover { background: #e6e0d6; }
-QPushButton#deleteConversationButton { color: #777168; font-size: 12px; }
-QPushButton#newConversationButton:disabled, QPushButton#settingsButton:disabled, QPushButton#deleteConversationButton:disabled { color: #9b9489; background: transparent; }
+QPushButton#newConversationButton, QPushButton#settingsButton { border: none; background: transparent; text-align: left; padding: 7px 10px; }
+QPushButton#newConversationButton:hover, QPushButton#settingsButton:hover { background: #e6e0d6; }
+QPushButton#newConversationButton:disabled, QPushButton#settingsButton:disabled { color: #9b9489; background: transparent; }
+QMenu { background: #fffdf8; color: #272521; border: 1px solid #cfc6b8; padding: 4px; }
+QMenu::item { padding: 7px 20px; border-radius: 5px; }
+QMenu::item:selected { background: #e0dacf; }
 QPushButton#primaryButton { background: #6f2f2c; color: white; border: none; font-weight: 600; padding: 8px 16px; }
 QPushButton#primaryButton:hover { background: #7b3834; }
 QPushButton#secondaryButton { color: #3f3b35; }
