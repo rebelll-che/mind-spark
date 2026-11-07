@@ -508,10 +508,12 @@ class MainWindow(QMainWindow):
             self._update_group_icon(group)
         self.conversation_tree.blockSignals(False)
         next_id = target_id if target_item is not None else None
-        if next_id != self.current_conversation_id and self._reader_layer is not None:
+        conversation_changed = next_id != self.current_conversation_id
+        if conversation_changed and self._reader_layer is not None:
             self._reader_layer.close()
         self.current_conversation_id = next_id
-        self._restore_draft()
+        if conversation_changed:
+            self._restore_draft()
         if refresh_content:
             self.render_conversation()
 

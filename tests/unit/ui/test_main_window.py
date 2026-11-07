@@ -95,8 +95,9 @@ def test_main_window_matches_approved_desktop_structure(tmp_path: Path, qtbot) -
 def test_first_local_message_names_and_lists_conversation(tmp_path: Path, qtbot) -> None:
     window = make_window(tmp_path, qtbot)
 
-    conversation = window.store.create_conversation()
-    window.store.start_run(conversation.id, "这是一个足够清楚的第一条问题")
+    conversation, _ = window.store.start_new_conversation(
+        "marxism", "这是一个足够清楚的第一条问题",
+    )
     window.reload_conversations(select_id=conversation.id)
 
     assert window.conversation_tree.topLevelItemCount() == 1

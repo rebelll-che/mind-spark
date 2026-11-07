@@ -197,7 +197,7 @@ class ConversationStore:
         self, subject_id: str, user_content: str,
     ) -> tuple[Conversation, RunStart]:
         with self._connection:
-            conversation = self._insert_conversation("新对话", subject_id)
+            conversation = self._insert_conversation(self._title_from_message(user_content), subject_id)
             started = self._insert_run(conversation.id, user_content)
             saved = self.get_conversation(conversation.id)
             assert saved is not None
@@ -251,7 +251,7 @@ class ConversationStore:
         message_id = _id("msg")
         timestamp = _now()
         conversation = self._connection.execute(
-            "SELECT title FROM conversations WHERE id = ?", (conversation_id,)
+            "SELECT id FROM conversations WHERE id = ?", (conversation_id,)
         ).fetchone()
         if conversation is None:
             raise KeyError("conversation does not exist")
@@ -270,12 +270,9 @@ class ConversationStore:
             (message_id, conversation_id, run_id, sequence,
              _json({"role": "user", "content": user_content}), user_content, timestamp),
         )
-        title = conversation["title"]
-        if title == "新对话" and sequence == 0:
-            title = self._title_from_message(user_content)
         self._connection.execute(
-            "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
-            (title, timestamp, conversation_id),
+            "UPDATE conversations SET updated_at = ? WHERE id = ?",
+            (timestamp, conversation_id),
         )
         return RunStart(run_id, message_id)
 

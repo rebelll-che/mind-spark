@@ -4,6 +4,7 @@ import sqlite3
 import pytest
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QDialog, QInputDialog, QMenu, QMessageBox
 
 from mind_spark.paths import resolve_app_paths
@@ -165,3 +166,31 @@ def test_run_starting_while_rename_dialog_open_prevents_write(chats, monkeypatch
         assert window.store.get_conversation(second.id).title == "会话B"
     finally:
         window.active_run_id = None
+
+
+@pytest.mark.parametrize("operation", ["rename", "delete"])
+def test_manage_other_chat_keeps_cursor_selection_and_undo(chats, monkeypatch, operation):
+    window, _, second = chats
+    editor = window.composer
+    editor.moveCursor(QTextCursor.MoveOperation.End)
+    editor.insertPlainText("继续写")
+    cursor = editor.textCursor()
+    cursor.setPosition(1)
+    cursor.setPosition(4, QTextCursor.MoveMode.KeepAnchor)
+    editor.setTextCursor(cursor)
+    before = editor.toPlainText()
+    assert editor.document().isUndoAvailable()
+    if operation == "rename":
+        def accept(dialog):
+            dialog.setTextValue("新的名称")
+            return QDialog.DialogCode.Accepted
+        monkeypatch.setattr(QInputDialog, "exec", accept)
+        window.rename_conversation(second.id)
+    else:
+        monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+        window.delete_conversation(second.id)
+    assert editor.toPlainText() == before
+    assert (editor.textCursor().position(), editor.textCursor().anchor()) == (4, 1)
+    assert editor.document().isUndoAvailable()
+    editor.undo()
+    assert editor.toPlainText() == "A的草稿"

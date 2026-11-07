@@ -88,6 +88,14 @@ def test_rename_missing_conversation_does_not_change_others(tmp_path):
     assert store.get_conversation(chat.id).title == "保留"
 
 
+def test_first_message_preserves_manual_title_on_preexisting_empty_chat(tmp_path):
+    store = create_store(tmp_path)
+    empty = store.create_conversation()
+    store.rename_conversation(empty.id, "新对话")
+    store.start_run(empty.id, "首问不能覆盖手动设置的名称")
+    assert store.get_conversation(empty.id).title == "新对话"
+
+
 def test_first_question_creates_one_system_conversation_and_persists_subject(tmp_path):
     store = create_store(tmp_path)
     conversation, started = store.start_new_conversation("marxism", "劳动为何异化？")
