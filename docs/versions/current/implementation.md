@@ -62,7 +62,7 @@
 
 ### 7.2 会话归属和旧记录
 
-新增一个小型`src/mind_spark/thought_systems.py`，用不可变的`ThoughtSystem`保存当前可选体系清单：`id="marxism"`、名称“马克思主义”、材料说明“回答的知识与理论依据来自马克思著作及相关合著。”。`get_thought_system(subject_id: str) -> ThoughtSystem`负责取得对应项，界面和Agent从这里读取同一份名称与范围，不增加可编辑配置、体系管理表或未来圆桌字段。
+新增一个小型`src/mind_spark/thought_systems.py`，用不可变的`ThoughtSystem`保存当前可选体系清单：`id="marxism"`、名称“马克思主义”、材料说明正文“回答的知识与理论依据来自马克思著作及相关合著”（界面及系统提示各补一个句号）。`get_thought_system(subject_id: str) -> ThoughtSystem`负责取得对应项，界面和Agent从这里读取同一份名称与范围，不增加可编辑配置、体系管理表或未来圆桌字段。
 
 数据库现为schema4，按既有迁移机制增到5，仅为`conversations`增加：
 
