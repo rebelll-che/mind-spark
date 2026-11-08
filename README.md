@@ -4,7 +4,7 @@
 
 Mind Spark 是一个基于思想家原始材料的对话应用：帮助初次接触的人理解一种思想，也让已有了解的人通过追问、讨论和质疑深入交流。它希望呈现材料中的思想，而不是冒充历史人物本人。
 
-> 当前源码为 Windows 桌面内部原型 `v0.2.0` 验收候选，见[版本入口](docs/versions/current/README.md)。最近一次已发布版本为 [v0.1.0](docs/versions/v0.1.0/README.md)，以同名 Git 标签为准。本地含完整语料的程序包不公开上传。
+> 当前源码为 Windows 桌面内部原型 `v0.2.0` 验收候选，见[版本入口](docs/versions/current/README.md)。最近一次已发布版本为 [v0.1.0](docs/versions/v0.1.0/README.md)，以同名 Git 标签为准。应用安装包不上传Git；独立原著Skill可按下文生成，本轮没有自动公开发布。
 
 ## 当前能做什么
 
@@ -15,6 +15,18 @@ Mind Spark 是一个基于思想家原始材料的对话应用：帮助初次接
 - 保存历史会话、回答依据和运行记录；支持长上下文压缩、取消和重试。开发者可查看每次模型请求、响应及工具执行的 Trace。
 
 技术上使用 **Python + PySide6** 构建桌面界面，**SQLite + jieba + FTS5/BM25** 完成本地中文检索，由 **LangGraph** 组织模型和工具调用。先检索小块，再返回相关原文，详细机制见[当前实现方案](docs/versions/current/implementation.md)。
+
+## 对外原著 Skill
+
+现有材料也可供其他Agent独立阅读，外部Agent使用自己的文件检索能力。维护者准备好所选语料包后运行：
+
+```powershell
+.\.venv\Scripts\python.exe tools/export_knowledge_skill.py --corpus-package corpus-package
+```
+
+生成`dist/skills/marxism-sources/`及`dist/skills/marxism-sources.zip`。解压后将完整`marxism-sources`文件夹按目标Agent的Skill安装方式导入；包内含原文、书目和必要附件，不需要启动Mind Spark，也不包含应用索引、API Key或会话。仅复制`SKILL.md`会缺少资料。Git中的`skills/marxism-sources/SKILL.md`是使用约定的标准源，不是包含全文的独立分发包；正文仍以现有已选Markdown为准，不手工维护导出副本。
+
+可以尝试提问：“使用marxism-sources，依据原著解释异化劳动与私有财产的关系，并给出作品和章节出处。”格式校验与本地文件可用性不等于所有外部Agent已经实测通过。材料持续更新遵循[工程规范](docs/engineering.md#5-markdown检查通过后的两个用途)。
 
 ## 快速开始（Windows 源码运行）
 
