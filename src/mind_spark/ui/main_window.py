@@ -842,8 +842,9 @@ class MainWindow(QMainWindow):
                     summary_update=failure.summary_update,
                 )
             self._ephemeral_failures.pop(run_id, None)
-            self.render_conversation()
             self.retry_run(run_id, api_key=api_key)
+            if self.active_run_id is None:
+                self.render_conversation()
         except Exception:
             self._ephemeral_failures[run_id] = failure
             self.run_status.setText("本地保存仍不可用，暂时无法重试。")

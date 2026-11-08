@@ -274,3 +274,34 @@ def test_persisted_failure_replaces_ephemeral_retry_action(reading, monkeypatch)
     state = window.message_container.findChildren(RunStateMessage)[-1]
     state.retry_button.click()
     assert dispatched == [run.run_id]
+
+
+def test_ephemeral_retry_stays_usable_after_repeated_write_failures(reading, monkeypatch, qtbot):
+    window, chat = reading
+    run = ephemeral_failure(window, chat, monkeypatch)
+    original_retry = window.store.retry_run
+    attempts = []
+    starts = []
+    def retry_when_disk_recovers(run_id):
+        attempts.append(run_id)
+        if len(attempts) <= 2:
+            raise OSError("isolated retry write failure")
+        return original_retry(run_id)
+    monkeypatch.setattr(window.store, "retry_run", retry_when_disk_recovers)
+    monkeypatch.setattr(window, "_ready_api_key", lambda: "test-key")
+    monkeypatch.setattr(window, "_start_worker", lambda *args, **kwargs: starts.append(args))
+    for _ in range(2):
+        with qtbot.captureExceptions() as exceptions:
+            state = window.message_container.findChildren(RunStateMessage)[-1]
+            state.retry_button.click()
+            settle()
+        assert not exceptions
+        assert run.run_id in window._ephemeral_failures
+        assert window.store.get_run(run.run_id).status == "failed"
+        assert not starts
+    state = window.message_container.findChildren(RunStateMessage)[-1]
+    state.retry_button.click()
+    settle()
+    assert len(starts) == 1
+    assert len(attempts) == 3
+    assert run.run_id not in window._ephemeral_failures
