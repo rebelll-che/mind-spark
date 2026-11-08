@@ -1,4 +1,4 @@
-"""Build the 86 reviewed works for local verification only.
+"""Build the currently selected reviewed works for local verification.
 
 Run from the repository root with the project Python environment. The output
 is staged in a temporary directory and does not replace any installed corpus.
@@ -9,12 +9,14 @@ import hashlib, json, shutil, tempfile, sqlite3
 import yaml
 from mind_spark.corpus.indexing import build_index
 from mind_spark.retrieval.search import SearchSession
-repo = Path.cwd()
+repo = Path(__file__).resolve().parents[1]
 collection = repo / "corpus-collection"
 catalog = json.loads((collection / "catalog.json").read_text(encoding="utf-8"))
 selected = [w for w in catalog["works"] if w.get("use_for_retrieval")]
-assert len(selected) == 86
-target = Path(tempfile.mkdtemp(prefix="mindspark-v020-corpus-")) / "corpus-package"
+assert selected, "No reviewed materials selected for retrieval"
+build_root = repo / ".tmp" / "corpus-builds"
+build_root.mkdir(parents=True, exist_ok=True)
+target = Path(tempfile.mkdtemp(prefix="mindspark-v020-corpus-", dir=build_root)) / "corpus-package"
 (target / "works").mkdir(parents=True)
 (target / "originals").mkdir()
 print("LOCAL_PACKAGE", target, flush=True)
