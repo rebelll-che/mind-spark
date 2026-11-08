@@ -131,4 +131,4 @@ mind-spark/
 
 ## 许可状态
 
-项目尚未选定并添加根目录许可证，不应把上游组件的许可视为整个项目的许可。随源码保留的 [DeepSeek 分词资源许可证](src/mind_spark/llm/deepseek_v41/LICENSE) 适用于对应上游资源；九部作品全文及原始文件不包含在 Git 仓库中。
+项目尚未选定并添加根目录许可证，不应把上游组件的许可视为整个项目的许可。随源码保留的 [DeepSeek 分词资源许可证](src/mind_spark/llm/deepseek_v41/LICENSE) 适用于对应上游资源；作品全文及原始文件不包含在 Git 仓库中；完整原著Skill在本地生成，见上文。

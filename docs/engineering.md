@@ -45,7 +45,7 @@
 
 ### 5. Markdown检查通过后的两个用途
 
-用户于2026-11-08明确要求：材料转为Markdown并通过已有的简化检查后，要同时维护两个用途，不能只更新其中一边。
+材料转为Markdown并通过已有的简化检查后，要同时维护两个用途，不能只更新其中一边。
 
 1. **供Mind Spark使用**：将本次选定的新增、修订或移除同步到应用知识源，重建相关索引，并按现有应用部署流程交付。转换完成不代表索引或正式应用已经更新。
 2. **供外部Agent使用**：从同一份已选Markdown更新完整Skill的原文、书目目录和必要附件。外部Agent使用自己的文件检索能力，Skill只提供材料范围、定位和基于原著回答的约定，不包含我们的检索程序或MCP。
@@ -57,5 +57,7 @@
 ```powershell
 .\.venv\Scripts\python.exe tools/export_knowledge_skill.py --corpus-package corpus-package
 ```
+
+上面的`corpus-package`是本次选定语料包目录；若构建输出在其他位置，参数应使用那个实际目录，避免把旧材料再次导出。
 
 默认输出为`dist/skills/marxism-sources/`及`dist/skills/marxism-sources.zip`；只有完整目录或压缩包才包含正文。导出更新只替换该工具生成的产物，不自动安装到个人Agent目录，不自动推送或公开发布。每次材料工作收尾分别核对：应用索引/部署是否完成，外部Skill是否已同步；未执行的步骤如实注明，不能把“转换完成”当成全部完成。
