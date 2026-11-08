@@ -98,7 +98,7 @@ def test_first_send_stores_one_question_and_passes_system_identity(environment, 
     ]
     request = client.requests[0]
     assert "马克思主义" in request[0]["content"]
-    assert "回答的知识与理论依据来自马克思著作及相关合著。" in request[0]["content"]
+    assert "回答的知识与理论依据来自马克思、恩格斯著作。" in request[0]["content"]
     assert "。。" not in request[0]["content"]
     assert "调用 search_corpus" in request[0]["content"]
     assert [message for message in request if message["role"] == "user"] == [

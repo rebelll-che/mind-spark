@@ -168,7 +168,7 @@ def test_welcome_short_chat_and_switching_history(reading):
 def test_only_material_description_is_shown(reading):
     window, _chat = reading
     labels = [label.text() for label in window.findChildren(QLabel)]
-    assert window.identity_note.text() == "回答的知识与理论依据来自马克思著作及相关合著。"
+    assert window.identity_note.text() == "回答的知识与理论依据来自马克思、恩格斯著作。"
     assert not any("本地语料" in text or "历史回答保留" in text or "当前可用体系已选中" in text for text in labels)
 
 

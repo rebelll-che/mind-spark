@@ -10,7 +10,10 @@ from tools.export_knowledge_skill import export_skill
 
 
 @pytest.fixture
-def materials(tmp_path):
+def materials(tmp_path, monkeypatch):
+    guide = tmp_path / "reading-guide.md"
+    guide.write_text("# 原著导读\n\n按原始章节阅读。\n", encoding="utf-8")
+    monkeypatch.setattr("tools.export_knowledge_skill.GUIDE", guide, raising=False)
     corpus = tmp_path / "corpus"
     works = corpus / "works"
     works.mkdir(parents=True)
@@ -41,7 +44,7 @@ def test_export_is_standalone_and_keeps_selected_original_bytes(materials):
     assert "测试原著甲" in catalog and "原作者" in catalog and "采用版本" in catalog
     assert "works/first.md" in catalog and "works/second.md" in catalog
     assert "not-selected" not in catalog
-    expected = {"SKILL.md", "references/catalog.md", "references/works/first.md", "references/works/second.md", "references/sources/formula.png", "references/checks/first/page.png"}
+    expected = {"SKILL.md", "references/catalog.md", "references/reading-guide.md", "references/works/first.md", "references/works/second.md", "references/sources/formula.png", "references/checks/first/page.png"}
     assert {p.relative_to(result.folder).as_posix() for p in result.folder.rglob("*") if p.is_file()} == expected
     with zipfile.ZipFile(result.archive) as archive:
         assert set(archive.namelist()) == {"marxism-sources/" + name for name in expected}
@@ -122,3 +125,61 @@ def test_catalog_links_work_for_names_with_spaces(materials):
     link = re.search(r"\[读取\]\(([^)]+)\)", catalog)[1]
     assert " " not in link
     assert (result.folder / "references" / unquote(link)).is_file()
+
+
+@pytest.fixture
+def nested_materials(materials, tmp_path):
+    corpus, extra, out = materials
+    for author, old_name in (("marx", "first.md"), ("engels", "second.md")):
+        author_dir = corpus / "works" / author
+        author_dir.mkdir()
+        old = corpus / "works" / old_name
+        text = old.read_text(encoding="utf-8-sig")
+        text = text.replace("../sources/formula.png", "../../sources/公式 图.png")
+        text = text.replace("../checks/first/page.png", "../../checks/first/校对 页.png")
+        (author_dir / "same.md").write_text(text, encoding="utf-8")
+    (extra / "sources/formula.png").rename(extra / "sources/公式 图.png")
+    (extra / "checks/first/page.png").rename(extra / "checks/first/校对 页.png")
+    (corpus / "manifest.json").write_text(json.dumps({"works": [
+        {"work": "marx/same.md"}, {"work": "engels/same.md"}
+    ]}), encoding="utf-8")
+    return corpus, extra, out
+
+
+def test_nested_authors_keep_distinct_names_and_readable_chinese_attachments(nested_materials):
+    corpus, extra, out = nested_materials
+    result = export_skill(corpus, out, asset_roots=(extra,))
+    assert (result.folder / "references/works/marx/same.md").read_bytes() == (corpus / "works/marx/same.md").read_bytes()
+    assert (result.folder / "references/works/engels/same.md").read_bytes() == (corpus / "works/engels/same.md").read_bytes()
+    assert not (result.folder / "references/works/same.md").exists()
+    author = result.folder / "references/works/marx"
+    assert (author / "../../sources/公式 图.png").read_bytes() == b"existing-formula-bytes"
+    assert (author / "../../checks/first/校对 页.png").read_bytes() == b"original-page-image"
+
+
+def test_export_includes_guide_with_links_to_selected_author_and_chapter(nested_materials, tmp_path):
+    corpus, extra, out = nested_materials
+    guide = tmp_path / "chapter-guide.md"
+    guide.write_text("# 导读\n\n[章节](works/marx/same.md#原始章节)\n[合著](works/engels/same.md#原著乙)\n", encoding="utf-8")
+    result = export_skill(corpus, out, asset_roots=(extra,), reading_guide=guide)
+    assert (result.folder / "references/reading-guide.md").read_bytes() == guide.read_bytes()
+    with zipfile.ZipFile(result.archive) as archive:
+        assert archive.read("marxism-sources/references/reading-guide.md") == guide.read_bytes()
+    assert not (result.folder / "references/works/not-selected.md").exists()
+
+
+@pytest.mark.parametrize("link", [
+    "works/not-selected.md", "works/marx/missing.md", "works/marx/same.md#不存在的章节"
+])
+def test_invalid_guide_keeps_previous_export_without_copying_unselected_work(nested_materials, tmp_path, link):
+    corpus, extra, out = nested_materials
+    previous = export_skill(corpus, out, asset_roots=(extra,))
+    old_zip = previous.archive.read_bytes()
+    old_guide = (previous.folder / "references/reading-guide.md").read_bytes()
+    guide = tmp_path / "invalid-guide.md"
+    guide.write_text(f"# 导读\n\n[原著]({link})\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="(?i)(guide|chapter|heading|selection)"):
+        export_skill(corpus, out, asset_roots=(extra,), reading_guide=guide)
+    assert previous.archive.read_bytes() == old_zip
+    assert (previous.folder / "references/reading-guide.md").read_bytes() == old_guide
+    assert not (previous.folder / "references/works/not-selected.md").exists()

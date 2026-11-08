@@ -8,7 +8,7 @@ Mind Spark 是一个基于思想家原始材料的对话应用：帮助初次接
 
 ## 当前能做什么
 
-- 选择当前可用的“马克思主义”进行多轮问答，也支持一般交流；材料暂以马克思著作及相关合著的76份选文为主。
+- 选择当前可用的“马克思主义”进行多轮问答，也支持一般交流；材料暂以马克思、恩格斯著作及相关合著的88份选文为主。
 - 会话按思想体系收纳并可折叠，启动和新建时显示欢迎页；旧会话保留历史内容，后续按体系身份继续。
 - Agent 根据问题与已有对话决定是否搜索本地材料，需要时继续查找，再组织回答；没有联网搜索。
 - 回答用可点击角标关联原文，下方按材料去重展示依据卡片，查看作品和章节出处。
@@ -27,6 +27,8 @@ Mind Spark 是一个基于思想家原始材料的对话应用：帮助初次接
 生成`dist/skills/marxism-sources/`及`dist/skills/marxism-sources.zip`。解压后将完整`marxism-sources`文件夹按目标Agent的Skill安装方式导入；包内含原文、书目和必要附件，不需要启动Mind Spark，也不包含应用索引、API Key或会话。仅复制`SKILL.md`会缺少资料。Git中的`skills/marxism-sources/SKILL.md`是使用约定的标准源，不是包含全文的独立分发包；正文仍以现有已选Markdown为准，不手工维护导出副本。
 
 可以尝试提问：“使用marxism-sources，依据原著解释异化劳动与私有财产的关系，并给出作品和章节出处。”格式校验与本地文件可用性不等于所有外部Agent已经实测通过。材料持续更新遵循[工程规范](docs/engineering.md#5-markdown检查通过后的两个用途)。
+
+完整Skill的`references/works/`按`marx/`、`engels/`、`marx-engels/`存原著；`catalog.md`定位作品，`reading-guide.md`给出问题与原著章节的阅读路径。Agent使用自己的文件工具读取原文，再形成解释和可追溯引用。
 
 ## 快速开始（Windows 源码运行）
 
@@ -56,7 +58,7 @@ corpus-package/
 └─ works/       # 整理后的 Markdown
 ```
 
-v0.2.0 开发分支使用选定的 76 份材料，范围见[当前版本入口](docs/versions/current/README.md)。维护者已有本地选材清单与源文件时，可运行 `.\.venv\Scripts\python.exe tools/build_local_corpus.py` 生成语料包，再将 `MINDSPARK_CORPUS_PACKAGE` 设为命令输出的 `LOCAL_PACKAGE` 路径。该命令使用本地已整理材料，需要先准备清单和源文件。v0.1.0 的运行方式见对应发布标签。
+v0.2.0 开发分支使用选定的 88 份材料，范围见[当前版本入口](docs/versions/current/README.md)。维护者已有本地选材清单与源文件时，可运行 `.\.venv\Scripts\python.exe tools/build_local_corpus.py` 生成语料包，再将 `MINDSPARK_CORPUS_PACKAGE` 设为命令输出的 `LOCAL_PACKAGE` 路径。该命令使用本地已整理材料，需要先准备清单和源文件。v0.1.0 的运行方式见对应发布标签。
 
 ### 3. 启动并设置模型
 
