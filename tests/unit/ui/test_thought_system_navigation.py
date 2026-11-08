@@ -98,7 +98,9 @@ def test_first_send_stores_one_question_and_passes_system_identity(environment, 
     ]
     request = client.requests[0]
     assert "马克思主义" in request[0]["content"]
-    assert "当前材料以马克思著作及相关合著为主" in request[0]["content"]
+    assert "回答的知识与理论依据来自马克思著作及相关合著。" in request[0]["content"]
+    assert "。。" not in request[0]["content"]
+    assert "调用 search_corpus" in request[0]["content"]
     assert [message for message in request if message["role"] == "user"] == [
         {"role": "user", "content": "你好"},
     ]
@@ -176,8 +178,7 @@ def test_legacy_history_and_summary_survive_continue_and_restart(environment, qt
     window = open_window(qtbot, paths, store)
     window.reload_conversations(select_id=old.id)
     notice = window.findChild(QLabel, "legacyIdentityNotice")
-    assert notice.isVisible()
-    assert "历史回答保留原样" in notice.text()
+    assert notice is None
     window.send_message("我们继续聊聊")
     finish_turn(window, qtbot)
     assert store.load_messages(old.id)[:2] == before
@@ -189,7 +190,7 @@ def test_legacy_history_and_summary_survive_continue_and_restart(environment, qt
     reopened = open_window(qtbot, paths, ConversationStore(paths.user_db))
     assert reopened.current_conversation_id is None
     reopened.reload_conversations(select_id=old.id)
-    assert reopened.findChild(QLabel, "legacyIdentityNotice").isVisible()
+    assert reopened.findChild(QLabel, "legacyIdentityNotice") is None
     assert len(reopened.store.load_messages(old.id)) == 4
 
 

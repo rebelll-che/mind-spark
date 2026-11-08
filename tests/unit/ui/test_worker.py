@@ -21,7 +21,7 @@ def test_runtime_file_settings_reach_runner_context_and_client(tmp_path):
     assert runner._max_run_seconds == 99 and runner._max_output_tokens == 1000
     context = turn._context_builder
     assert "马克思主义" in context._system_prompt
-    assert "当前材料以马克思著作及相关合著为主" in context._system_prompt
+    assert "回答的知识与理论依据来自马克思著作及相关合著" in context._system_prompt
     assert context._summary_max_output_tokens == 300 and context._max_output_tokens == 1000
     assert context._max_auto_retries == 2
     client = runner._client

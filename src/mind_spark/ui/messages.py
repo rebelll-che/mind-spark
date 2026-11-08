@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mind_spark.ui.conversation_scroll import ConversationScrollArea
 from mind_spark.agent.final_response import CITATION_MARKER
 from mind_spark.agent.runner import TraceRecord
 from mind_spark.storage.conversations import redact_authentication
@@ -377,7 +378,11 @@ class AssistantMessage(QFrame):
             if isinstance(ancestor, QScrollArea):
                 def position_card(scroll=ancestor, target=card) -> None:
                     top = target.mapTo(scroll.widget(), QPoint(0, 0)).y()
-                    scroll.verticalScrollBar().setValue(max(0, top - 12))
+                    position = max(0, top - 12)
+                    if isinstance(scroll, ConversationScrollArea):
+                        scroll.scroll_to_position(position)
+                    else:
+                        scroll.verticalScrollBar().setValue(position)
 
                 QTimer.singleShot(0, self, position_card)
                 break

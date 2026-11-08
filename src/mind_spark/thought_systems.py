@@ -15,7 +15,7 @@ THOUGHT_SYSTEMS = (
     ThoughtSystem(
         DEFAULT_SUBJECT_ID,
         "马克思主义",
-        "当前材料以马克思著作及相关合著为主",
+        "回答的知识与理论依据来自马克思著作及相关合著",
     ),
 )
 

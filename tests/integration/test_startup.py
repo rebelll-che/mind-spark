@@ -266,7 +266,7 @@ def test_source_startup_uses_explicit_corpus_even_with_ready_old_index(
         qtbot.addWidget(window)
         assert window.paths.index_db == selected_index
         assert window.paths.user_db == paths.user_db
-        assert window.corpus_status.text() == "本地语料已准备"
+        assert window.paths.index_db.read_bytes() == original_index
     else:
         with pytest.raises(RetrievalError, match="corpus metadata"):
             app_main.create_main_window(paths)

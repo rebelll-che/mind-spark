@@ -1,0 +1,213 @@
+"""Keep reading in place while the run grows or finishes; no online API."""
+import pytest
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QUrl
+from PySide6.QtWidgets import QApplication, QLabel, QToolButton
+from mind_spark.agent.final_response import EvidenceClaim, FinalResponse
+from mind_spark.agent.turn import AgentTurnResult
+from mind_spark.paths import resolve_app_paths
+from mind_spark.retrieval.search import CorpusFragment
+from mind_spark.storage.conversations import ConversationStore
+from mind_spark.storage.database import initialize_user_database
+from mind_spark.ui.main_window import MainWindow
+from mind_spark.ui.messages import AssistantMessage
+
+ANSWER = "\n\n".join(["已有回答中的一段内容，用来保留用户的阅读位置。" * 15] * 4)
+
+
+def settle():
+    for _ in range(10):
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QApplication.processEvents()
+
+
+@pytest.fixture
+def reading(tmp_path, qtbot):
+    paths = resolve_app_paths(tmp_path)
+    initialize_user_database(paths)
+    store = ConversationStore(paths.user_db)
+    chat = store.create_conversation("长会话")
+    fragment = CorpusFragment(
+        fragment_id="frag_0123456789abcdef", text="原文材料第一段。\n\n原文材料第二段。",
+        title="测试作品", authors=("马克思",), contributors=(), edition="测试版",
+        dates={}, text_status="", heading_path=("第一章",), paragraph_start=1,
+        paragraph_end=2, character_start=0, character_end=20, page_start=None,
+        page_end=None, work_path="works/test.md", source_file="",
+    )
+    for index in range(7):
+        run = store.start_run(chat.id, f"问题{index}")
+        response = FinalResponse(ANSWER, (EvidenceClaim("已有回答", "direct", (fragment,)),))
+        store.complete_run(run.run_id, [{"role": "assistant", "content": ANSWER}], response, ())
+    window = MainWindow(paths, store)
+    qtbot.addWidget(window)
+    window.show()
+    window.reload_conversations(select_id=chat.id)
+    settle()
+    return window, chat
+
+
+def begin_run(window, chat):
+    run = window.store.start_run(chat.id, "接着讨论")
+    window.active_run_id, window.active_conversation_id = run.run_id, chat.id
+    window.reload_conversations(select_id=chat.id)
+    window._append_live_reasoning()
+    settle()
+    return run
+
+
+def complete(window):
+    window._run_succeeded(AgentTurnResult(
+        FinalResponse(ANSWER, ()), ({"role": "assistant", "content": ANSWER},), (), None, (),
+    ))
+    settle()
+
+
+def test_history_and_completed_answer_follow_bottom(reading):
+    window, chat = reading
+    bar = window.message_scroll.verticalScrollBar()
+    assert bar.maximum() > 1000
+    assert bar.value() == bar.maximum()
+    begin_run(window, chat)
+    window._on_reasoning_delta("思考中的一段内容。" * 100)
+    settle()
+    assert bar.value() == bar.maximum()
+    complete(window)
+    assert bar.value() == bar.maximum()
+    assert not window.findChild(QToolButton, "scrollToBottomButton").isVisible()
+
+
+def test_reading_and_open_material_survive_final_answer(reading):
+    window, chat = reading
+    begin_run(window, chat)
+    first = window.message_container.findChildren(AssistantMessage)[0]
+    first.evidence_panel.toggle_button.click()
+    settle()
+    bar = window.message_scroll.verticalScrollBar()
+    bar.setValue(bar.maximum() // 3)
+    position = bar.value()
+    anchor = first.mapTo(window.message_scroll.viewport(), first.rect().topLeft()).y()
+    window._on_reasoning_delta("生成期间继续思考。" * 150)
+    settle()
+    assert bar.value() == position
+    complete(window)
+    assert window.message_container.findChildren(AssistantMessage)[0] is first
+    assert first.evidence_panel.cards.isVisible()
+    assert bar.value() == position
+    assert first.mapTo(window.message_scroll.viewport(), first.rect().topLeft()).y() == anchor
+
+
+def test_button_returns_to_bottom_and_restores_follow(reading, qtbot):
+    window, chat = reading
+    begin_run(window, chat)
+    bar = window.message_scroll.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    button = window.findChild(QToolButton, "scrollToBottomButton")
+    assert button is not None and button.isVisible()
+    window.resize(1050, 700)
+    settle()
+    assert window.message_scroll.viewport().rect().contains(button.geometry())
+    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+    settle()
+    assert bar.value() == bar.maximum() and not button.isVisible()
+    window._on_reasoning_delta("更多思考内容。" * 300)
+    settle()
+    assert bar.value() == bar.maximum()
+    complete(window)
+    assert bar.value() == bar.maximum()
+
+
+def test_user_returns_to_bottom_before_finish(reading):
+    window, chat = reading
+    begin_run(window, chat)
+    bar = window.message_scroll.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    window._on_reasoning_delta("思考。" * 100)
+    settle()
+    bar.setValue(bar.maximum())
+    complete(window)
+    assert bar.value() == bar.maximum()
+
+
+@pytest.mark.parametrize("status", ["failed", "cancelled"])
+def test_failure_and_retry_keep_reading_position(reading, status):
+    window, chat = reading
+    run = begin_run(window, chat)
+    bar = window.message_scroll.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    position = bar.value()
+    window.store.fail_run(run.run_id, status, "local test", ())
+    window._finish_run_ui("失败")
+    settle()
+    assert bar.value() == position
+    retry = window.store.retry_run(run.run_id)
+    window.active_run_id, window.active_conversation_id = retry.run_id, chat.id
+    window.reload_conversations(select_id=chat.id)
+    window._append_live_reasoning()
+    settle()
+    assert bar.value() == position
+    complete(window)
+    assert bar.value() == position
+
+
+def test_welcome_short_chat_and_switching_history(reading):
+    window, chat = reading
+    bar = window.message_scroll.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    button = window.findChild(QToolButton, "scrollToBottomButton")
+    assert button is not None and button.isVisible()
+    window.show_welcome()
+    assert not button.isVisible()
+    short = window.store.create_conversation("短会话")
+    window.reload_conversations(select_id=short.id)
+    settle()
+    assert bar.maximum() == 0 and not button.isVisible()
+    window.reload_conversations(select_id=chat.id)
+    settle()
+    assert bar.value() == bar.maximum() > 1000
+
+
+def test_only_material_description_is_shown(reading):
+    window, _chat = reading
+    labels = [label.text() for label in window.findChildren(QLabel)]
+    assert window.identity_note.text() == "回答的知识与理论依据来自马克思著作及相关合著。"
+    assert not any("本地语料" in text or "历史回答保留" in text or "当前可用体系已选中" in text for text in labels)
+
+
+def test_citation_jump_is_not_overridden_by_bottom_follow(reading):
+    window, _chat = reading
+    first = window.message_container.findChildren(AssistantMessage)[0]
+    first._open_citation(QUrl("evidence:1"))
+    settle()
+    card = first.evidence_panel.cards
+    assert card.isVisible()
+    bar = window.message_scroll.verticalScrollBar()
+    assert bar.value() < bar.maximum() // 2
+    assert window.findChild(QToolButton, "scrollToBottomButton").isVisible()
+
+
+def test_keyboard_scroll_during_layout_stops_follow(reading, qtbot):
+    window, chat = reading
+    begin_run(window, chat)
+    window.resize(1040, 710)
+    qtbot.keyClick(window.message_scroll, Qt.Key.Key_PageUp)
+    settle()
+    bar = window.message_scroll.verticalScrollBar()
+    position = bar.value()
+    assert position < bar.maximum()
+    window._on_reasoning_delta("新的思考。" * 200)
+    settle()
+    assert bar.value() == position
+
+
+def test_reasoning_reset_does_not_move_history_reader(reading):
+    window, chat = reading
+    begin_run(window, chat)
+    window._on_reasoning_delta("本轮思考。" * 300)
+    settle()
+    bar = window.message_scroll.verticalScrollBar()
+    bar.setValue(bar.maximum() // 4)
+    position = bar.value()
+    window._on_reasoning_reset(0)
+    settle()
+    assert bar.value() == position
+    complete(window)
+    assert bar.value() == position

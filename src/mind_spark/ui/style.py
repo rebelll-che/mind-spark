@@ -113,7 +113,6 @@ QLabel#subjectBadge { background: #e2ebe5; color: #214d42; border-radius: 9px; f
 QLabel#subjectSelected { color: #214d42; font-size: 18px; }
 QPushButton#subjectChoice { background: transparent; border: none; text-align: left; padding: 0; font-weight: 600; }
 QPushButton#subjectChoice:hover { color: #214d42; }
-QLabel#legacyIdentityNotice { color: #706b62; font-size: 12px; }
 QPushButton { border: 1px solid #cfc6b8; border-radius: 7px; padding: 7px 11px; background: #f8f4ed; }
 QPushButton:hover { background: #f0e9de; }
 QPushButton:disabled { color: #9b9489; background: #eee9e0; border-color: #ded6ca; }
@@ -143,6 +142,13 @@ QComboBox QAbstractItemView::item:disabled { color: #9b9489; }
 QCheckBox { spacing: 8px; }
 QTextEdit#composer { background: #fffdf8; border: 1px solid #cec5b7; border-radius: 10px; padding: 8px; }
 QScrollArea, QScrollArea > QWidget > QWidget { border: none; background: #f6f2ea; }
+QScrollBar#conversationScrollBar:vertical { background: transparent; width: 10px; margin: 2px 1px; border: none; }
+QScrollBar#conversationScrollBar::handle:vertical { background: #a4ada3; min-height: 36px; border-radius: 4px; }
+QScrollBar#conversationScrollBar::handle:vertical:hover { background: #71867b; }
+QScrollBar#conversationScrollBar::add-line:vertical, QScrollBar#conversationScrollBar::sub-line:vertical { height: 0; border: none; }
+QScrollBar#conversationScrollBar::add-page:vertical, QScrollBar#conversationScrollBar::sub-page:vertical { background: transparent; }
+QToolButton#scrollToBottomButton { background: #fffdf8; color: #214d42; border: 1px solid #b8c1b7; border-radius: 18px; font-size: 22px; }
+QToolButton#scrollToBottomButton:hover { background: #e2ebe5; border-color: #55766c; }
 QFrame#evidenceCard { background: #fbf8f1; border: 1px solid #ddd4c6; border-radius: 8px; }
 QLabel#evidenceHeading { color: #54312f; font-weight: 600; }
 QFrame#evidenceSourceBlock { background: #f7f3eb; border-left: 3px solid #55766c; border-radius: 5px; }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from html import escape
 import logging
 import sqlite3
@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QStackedWidget,
     QTextEdit,
     QTreeWidget,
@@ -60,6 +59,7 @@ from mind_spark.ui.messages import (
     TraceDialog,
     UserMessage,
 )
+from mind_spark.ui.conversation_scroll import ConversationScrollArea
 from mind_spark.ui.settings_dialog import SettingsDialog
 from mind_spark.ui.worker import AgentWorker, failure_needs_settings
 
@@ -236,6 +236,10 @@ class MainWindow(QMainWindow):
         self.active_conversation_id: str | None = None
         self.developer_mode = False
         self._store_closed = False
+        self._rendered_conversation_id: str | None = None
+        self._rendered_developer_mode = False
+        self._message_widgets: dict[tuple[str, str], QWidget] = {}
+        self._visible_message_keys: set[tuple[str, str]] = set()
 
         self.setWindowTitle("Mind Spark")
         self.setMinimumSize(900, 600)
@@ -336,31 +340,14 @@ class MainWindow(QMainWindow):
         self.identity_note.setWordWrap(True)
         identity_text.addWidget(self.identity_label)
         identity_text.addWidget(self.identity_note)
-        identity.addLayout(identity_text)
-        identity.addStretch(1)
-        self.corpus_status = QLabel(main)
-        self.corpus_status.setObjectName("subtleLabel")
-        self.corpus_status.setText(
-            "本地语料已准备"
-            if self.paths.index_db.is_file()
-            else "语料尚未准备或需要重建"
-        )
-        identity.addWidget(self.corpus_status)
+        identity.addLayout(identity_text, 1)
         main_layout.addLayout(identity)
-
-        self.legacy_notice = QLabel("历史回答保留原样，后续按思想体系继续讨论。", main)
-        self.legacy_notice.setObjectName("legacyIdentityNotice")
-        self.legacy_notice.setWordWrap(True)
-        self.legacy_notice.hide()
-        main_layout.addWidget(self.legacy_notice)
 
         self.content_stack = QStackedWidget(main)
         self.welcome_page = self._build_welcome_page()
         self.content_stack.addWidget(self.welcome_page)
 
-        self.message_scroll = QScrollArea(main)
-        self.message_scroll.setObjectName("messageScroll")
-        self.message_scroll.setWidgetResizable(True)
+        self.message_scroll = ConversationScrollArea(main)
         self.message_container = QWidget(self.message_scroll)
         self.message_layout = QVBoxLayout(self.message_container)
         self.message_layout.setContentsMargins(0, 10, 10, 10)
@@ -430,7 +417,7 @@ class MainWindow(QMainWindow):
         choice.setObjectName("subjectChoice")
         choice.clicked.connect(lambda: self.composer.setFocus())
         text_layout.addWidget(choice)
-        note = QLabel(subject.materials_note, card)
+        note = QLabel(subject.materials_note + "。", card)
         note.setObjectName("subtleLabel")
         note.setWordWrap(True)
         text_layout.addWidget(note)
@@ -439,9 +426,6 @@ class MainWindow(QMainWindow):
         selected.setObjectName("subjectSelected")
         card_layout.addWidget(selected)
         layout.addWidget(card)
-        help_text = QLabel("当前可用体系已选中，可以直接输入问题。", page)
-        help_text.setObjectName("subtleLabel")
-        layout.addWidget(help_text)
         layout.addStretch(3)
         return page
 
@@ -558,7 +542,17 @@ class MainWindow(QMainWindow):
             item = self.message_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()
                 widget.deleteLater()
+        self._message_widgets.clear()
+
+    def _reuse_message(self, key: tuple[str, str], create: Callable[[], QWidget]) -> None:
+        widget = self._message_widgets.get(key)
+        if widget is None:
+            widget = create()
+            self._message_widgets[key] = widget
+        self._visible_message_keys.add(key)
+        self.message_layout.addWidget(widget)
 
     @staticmethod
     def _evidence_for_display(claims) -> tuple[dict[str, Any], ...]:
@@ -574,13 +568,13 @@ class MainWindow(QMainWindow):
     def render_conversation(self) -> None:
         if not hasattr(self, "message_layout"):
             return
-        self._clear_messages()
         conversation_id = self.current_conversation_id
         if conversation_id is None:
+            self._clear_messages()
+            self._rendered_conversation_id = None
             self.content_stack.setCurrentWidget(self.welcome_page)
             self.identity_label.setText("与思想对话")
             self.identity_note.setText("从一个问题开始，理解、追问，也可以提出不同意见。")
-            self.legacy_notice.hide()
             return
         conversation = self.store.get_conversation(conversation_id)
         if conversation is None:
@@ -589,8 +583,19 @@ class MainWindow(QMainWindow):
         subject = get_thought_system(conversation.subject_id)
         self.content_stack.setCurrentWidget(self.message_scroll)
         self.identity_label.setText(subject.name)
-        self.identity_note.setText(subject.materials_note)
-        self.legacy_notice.setVisible(conversation.legacy_identity)
+        self.identity_note.setText(subject.materials_note + "。")
+        changed = conversation_id != self._rendered_conversation_id
+        self.message_scroll.begin_update(reset=changed)
+        if changed or self.developer_mode != self._rendered_developer_mode:
+            self._message_widgets.clear()
+        previous_widgets = []
+        while self.message_layout.count():
+            item = self.message_layout.takeAt(0)
+            if item.widget() is not None:
+                previous_widgets.append(item.widget())
+        self._visible_message_keys.clear()
+        self._rendered_conversation_id = conversation_id
+        self._rendered_developer_mode = self.developer_mode
         messages = self.store.load_messages(conversation_id)
         by_id = {message.id: message for message in messages}
         runs = self.store.list_runs(conversation_id)
@@ -603,12 +608,14 @@ class MainWindow(QMainWindow):
                 continue
             user_message = by_id.get(run.user_message_id)
             if run.user_message_id in compressed_user_messages:
-                self.message_layout.addWidget(
-                    ContextCompressedMessage(self.message_container)
+                self._reuse_message(
+                    (run.user_message_id, "compressed"),
+                    lambda: ContextCompressedMessage(self.message_container),
                 )
             if user_message is not None and user_message.display_text is not None:
-                self.message_layout.addWidget(
-                    UserMessage(user_message.display_text, self.message_container)
+                self._reuse_message(
+                    (user_message.id, "user"),
+                    lambda: UserMessage(user_message.display_text, self.message_container),
                 )
             ephemeral = self._ephemeral_failures.get(run.id)
             limit_notice = (
@@ -626,8 +633,9 @@ class MainWindow(QMainWindow):
                     )
                     else None
                 )
-                self.message_layout.addWidget(
-                    RunStateMessage(
+                self._reuse_message(
+                    (run.id, "state"),
+                    lambda: RunStateMessage(
                         ephemeral.title,
                         "\n".join(filter(None, (limit_notice, ephemeral.detail))),
                         on_retry=(
@@ -661,8 +669,9 @@ class MainWindow(QMainWindow):
                         and CITATION_MARKER.search(raw_content)
                     ):
                         answer = raw_content
-                    self.message_layout.addWidget(
-                        AssistantMessage(
+                    self._reuse_message(
+                        (final_message.id, "answer"),
+                        lambda: AssistantMessage(
                             answer,
                             self._evidence_for_display(claims),
                             on_open_trace=(
@@ -693,8 +702,9 @@ class MainWindow(QMainWindow):
                     )
                     else None
                 )
-                self.message_layout.addWidget(
-                    RunStateMessage(
+                self._reuse_message(
+                    (run.id, "state"),
+                    lambda: RunStateMessage(
                         status,
                         detail,
                         on_retry=(
@@ -711,12 +721,17 @@ class MainWindow(QMainWindow):
                         parent=self.message_container,
                     )
                 )
+        retained = {self._message_widgets[key] for key in self._visible_message_keys}
+        for widget in previous_widgets:
+            if widget not in retained:
+                widget.hide()
+                widget.deleteLater()
+        self._message_widgets = {
+            key: widget for key, widget in self._message_widgets.items()
+            if key in self._visible_message_keys
+        }
         self.message_layout.addStretch(1)
-        self._scroll_to_bottom()
-
-    def _scroll_to_bottom(self) -> None:
-        bar = self.message_scroll.verticalScrollBar()
-        bar.setValue(bar.maximum())
+        self.message_scroll.end_update()
 
     def _append_live_reasoning(self) -> None:
         self._live_reasoning = ReasoningPanel(parent=self.message_container)
@@ -895,7 +910,6 @@ class MainWindow(QMainWindow):
     def _on_reasoning_delta(self, text: str) -> None:
         if self._live_reasoning is not None:
             self._live_reasoning.append_text(text)
-            self._scroll_to_bottom()
 
     @Slot(int)
     def _on_reasoning_reset(self, length: int) -> None:

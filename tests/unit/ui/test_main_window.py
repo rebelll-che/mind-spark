@@ -89,7 +89,7 @@ def test_main_window_matches_approved_desktop_structure(tmp_path: Path, qtbot) -
     assert window.findChild(QLabel, "subjectBadge").text() == "马"
     assert window.identity_label.text() == "与思想对话"
     assert "从一个问题开始" in window.identity_note.text()
-    assert "语料尚未准备" in window.corpus_status.text()
+    assert not any("语料尚未准备" in item.text() for item in window.findChildren(QLabel))
 
 
 def test_first_local_message_names_and_lists_conversation(tmp_path: Path, qtbot) -> None:
