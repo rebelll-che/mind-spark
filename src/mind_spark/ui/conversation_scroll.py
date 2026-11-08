@@ -89,9 +89,19 @@ class ConversationScrollArea(QScrollArea):
         self._adjusting = True
         bar = self.verticalScrollBar()
         bar.setValue(bar.maximum() if self._following else self._read_position)
-        self._read_position = bar.value()
         self._adjusting = False
         self._layout_pending = False
+        self._update_button()
+        maximum = bar.maximum()
+        QTimer.singleShot(0, self, lambda: self._confirm_scroll(maximum))
+
+    def _confirm_scroll(self, maximum):
+        bar = self.verticalScrollBar()
+        if self._layout_pending or self._sync_queued or bar.maximum() != maximum:
+            return
+        # A stable contraction can place the reader at the new bottom.
+        self._read_position = bar.value()
+        self._following = bar.maximum() - bar.value() <= 2
         self._update_button()
 
     def _update_button(self):

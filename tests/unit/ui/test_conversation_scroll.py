@@ -9,7 +9,7 @@ from mind_spark.retrieval.search import CorpusFragment
 from mind_spark.storage.conversations import ConversationStore
 from mind_spark.storage.database import initialize_user_database
 from mind_spark.ui.main_window import MainWindow
-from mind_spark.ui.messages import AssistantMessage
+from mind_spark.ui.messages import AssistantMessage, RunStateMessage
 
 ANSWER = "\n\n".join(["已有回答中的一段内容，用来保留用户的阅读位置。" * 15] * 4)
 
@@ -211,3 +211,66 @@ def test_reasoning_reset_does_not_move_history_reader(reading):
     assert bar.value() == position
     complete(window)
     assert bar.value() == position
+
+
+def test_reasoning_reset_that_reaches_bottom_resumes_follow(reading):
+    window, chat = reading
+    begin_run(window, chat)
+    window._on_reasoning_delta("很长的思考。" * 1800)
+    settle()
+    bar = window.message_scroll.verticalScrollBar()
+    bar.setValue(bar.maximum() - 80)
+    window._on_reasoning_reset(0)
+    settle()
+    assert bar.value() == bar.maximum()
+    assert not window.message_scroll.bottom_button.isVisible()
+    window._on_reasoning_delta("新一轮的思考。" * 500)
+    settle()
+    assert bar.value() == bar.maximum()
+
+
+def ephemeral_failure(window, chat, monkeypatch):
+    run = begin_run(window, chat)
+    original = window.store.fail_run
+    def unavailable(*_args, **_kwargs):
+        raise OSError("isolated write failure")
+    monkeypatch.setattr(window.store, "fail_run", unavailable)
+    window._run_failed("local failure", (), None)
+    monkeypatch.setattr(window.store, "fail_run", original)
+    settle()
+    return run
+
+
+def test_ephemeral_retry_reuses_credentials_and_starts_once(reading, monkeypatch):
+    window, chat = reading
+    run = ephemeral_failure(window, chat, monkeypatch)
+    credentials = []
+    starts = []
+    def ready():
+        credentials.append(True)
+        return "test-key" if len(credentials) == 1 else None
+    monkeypatch.setattr(window, "_ready_api_key", ready)
+    monkeypatch.setattr(window, "_start_worker", lambda *args, **kwargs: starts.append(args))
+    state = window.message_container.findChildren(RunStateMessage)[-1]
+    state.retry_button.click()
+    settle()
+    assert len(credentials) == 1
+    assert len(starts) == 1
+    assert window.store.get_run(run.run_id).status == "failed"
+    assert run.run_id not in window._ephemeral_failures
+    assert len(window.store.list_runs(chat.id)) == 9
+
+
+def test_persisted_failure_replaces_ephemeral_retry_action(reading, monkeypatch):
+    window, chat = reading
+    run = ephemeral_failure(window, chat, monkeypatch)
+    # The disk recovers: a saved failure must use the ordinary retry action.
+    window.store.fail_run(run.run_id, "failed", "local failure", ())
+    window._ephemeral_failures.pop(run.run_id)
+    window.render_conversation()
+    settle()
+    dispatched = []
+    monkeypatch.setattr(window, "retry_run", lambda run_id: dispatched.append(run_id))
+    state = window.message_container.findChildren(RunStateMessage)[-1]
+    state.retry_button.click()
+    assert dispatched == [run.run_id]

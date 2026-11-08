@@ -634,7 +634,7 @@ class MainWindow(QMainWindow):
                     else None
                 )
                 self._reuse_message(
-                    (run.id, "state"),
+                    (run.id, "ephemeral"),
                     lambda: RunStateMessage(
                         ephemeral.title,
                         "\n".join(filter(None, (limit_notice, ephemeral.detail))),
@@ -793,10 +793,11 @@ class MainWindow(QMainWindow):
             f'{escape(message)} <a href="settings">打开设置</a>'
         )
 
-    def retry_run(self, run_id: str) -> None:
+    def retry_run(self, run_id: str, *, api_key: str | None = None) -> None:
         if self.active_run_id is not None or self._worker_thread is not None:
             return
-        api_key = self._ready_api_key()
+        if api_key is None:
+            api_key = self._ready_api_key()
         if not api_key:
             return
         run = self.store.get_run(run_id)
@@ -827,7 +828,8 @@ class MainWindow(QMainWindow):
         failure = self._ephemeral_failures.get(run_id)
         if failure is None:
             return
-        if not self._ready_api_key():
+        api_key = self._ready_api_key()
+        if not api_key:
             return
         try:
             run = self.store.get_run(run_id)
@@ -840,7 +842,8 @@ class MainWindow(QMainWindow):
                     summary_update=failure.summary_update,
                 )
             self._ephemeral_failures.pop(run_id, None)
-            self.retry_run(run_id)
+            self.render_conversation()
+            self.retry_run(run_id, api_key=api_key)
         except Exception:
             self._ephemeral_failures[run_id] = failure
             self.run_status.setText("本地保存仍不可用，暂时无法重试。")
