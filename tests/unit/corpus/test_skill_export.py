@@ -44,7 +44,7 @@ def test_export_is_standalone_and_keeps_selected_original_bytes(materials):
     assert "测试原著甲" in catalog and "原作者" in catalog and "采用版本" in catalog
     assert "works/first.md" in catalog and "works/second.md" in catalog
     assert "not-selected" not in catalog
-    expected = {"SKILL.md", "references/catalog.md", "references/reading-guide.md", "references/works/first.md", "references/works/second.md", "references/sources/formula.png", "references/checks/first/page.png"}
+    expected = {"SKILL.md", "references/catalog.md", "references/reading-guide.md", "references/chapters.md", "references/works/first.md", "references/works/second.md", "references/sources/formula.png", "references/checks/first/page.png"}
     assert {p.relative_to(result.folder).as_posix() for p in result.folder.rglob("*") if p.is_file()} == expected
     with zipfile.ZipFile(result.archive) as archive:
         assert set(archive.namelist()) == {"marxism-sources/" + name for name in expected}
@@ -206,3 +206,52 @@ def test_missing_html_image_does_not_replace_previous_export(materials):
     with pytest.raises(FileNotFoundError):
         export_skill(corpus, out, asset_roots=(extra,))
     assert (result.folder / "references/works/first.md").read_bytes() == previous
+
+
+def test_chapter_navigation_uses_original_lf_lines_and_keeps_full_ancestry(materials):
+    corpus, extra, out = materials
+    work = corpus / "works/first.md"
+    header = work.read_bytes().decode("utf-8-sig").split("# 原著甲")[0]
+    # CRCRLF occurs in real sources: line numbers must agree with rg, not splitlines().
+    body = "# 原著甲\n## 正文\n### 第一章\n正文。\n```md\n## 不是章名\n```\n<h3>第二章\n<em>补充</em>[<sup>[1]</sup>](https://example.org/note)</h3>\n第二章正文。\n## 卷末注释\n### 第一章\n注释。\n"
+    raw = (header + body.replace("\n", "\r\r\n")).encode("utf-8-sig")
+    work.write_bytes(raw)
+    result = export_skill(corpus, out, asset_roots=(extra,))
+    chapters = (result.folder / "references/chapters.md").read_text(encoding="utf-8")
+    assert "原著甲 > 正文 > 第一章 | 9–13" in chapters
+    assert "原著甲 > 正文 > 第二章 补充[1] | 14–16" in chapters
+    assert "原著甲 > 卷末注释 > 第一章 | 18–19" in chapters
+    assert "不是章名" not in chapters
+    assert "https://example.org/note" not in chapters
+    assert (result.folder / "references/works/first.md").read_bytes() == raw
+    # A new export derives ranges again rather than maintaining a stale manual directory.
+    work.write_bytes(raw.replace("正文。".encode(), "新增。\n正文。".encode(), 1))
+    updated = export_skill(corpus, out, asset_roots=(extra,))
+    assert "原著甲 > 正文 > 第二章 补充[1] | 15–17" in (updated.folder / "references/chapters.md").read_text(encoding="utf-8")
+
+
+def test_chapter_navigation_links_distinguish_authors_and_encoded_paths(nested_materials):
+    from tools.export_knowledge_skill import _validate_guide
+    corpus, extra, out = nested_materials
+    named = corpus / "works/engels/书 名.md"
+    (corpus / "works/engels/same.md").rename(named)
+    (corpus / "manifest.json").write_text(json.dumps({"works": [
+        {"work": "marx/same.md"}, {"work": "engels/书 名.md"}
+    ]}), encoding="utf-8")
+    result = export_skill(corpus, out, asset_roots=(extra,))
+    refs = result.folder / "references"
+    catalog = (refs / "catalog.md").read_text(encoding="utf-8")
+    assert catalog.count("[章目](chapters.md#") == 2
+    _validate_guide(refs, catalog)
+    chapters = (refs / "chapters.md").read_text(encoding="utf-8")
+    assert "works/marx/same.md" in chapters and "works/engels/书 名.md" in chapters
+    _validate_guide(refs, chapters)
+
+
+def test_work_without_headings_has_a_generated_full_text_range(materials):
+    corpus, extra, out = materials
+    work = corpus / "works/second.md"
+    work.write_bytes(work.read_bytes().replace(b"# " + "原著乙".encode(), "没有原文章名的短篇".encode()))
+    result = export_skill(corpus, out, asset_roots=(extra,))
+    chapters = (result.folder / "references/chapters.md").read_text(encoding="utf-8")
+    assert "全文（无原文章名） | 6–8" in chapters

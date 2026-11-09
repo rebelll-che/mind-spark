@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import json
+from html import unescape
 from pathlib import Path
 import re
 import shutil
@@ -66,6 +67,75 @@ def _validate_guide(references: Path, body: str):
                 raise ValueError(f"Guide chapter heading does not exist: {link}")
 
 
+def _chapter_ranges(raw: bytes):
+    """Use original LF positions, including frontmatter; never normalize source bytes."""
+    text = raw.decode("utf-8-sig")
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    frontmatter = FRONTMATTER.match(text)
+    start = text.count("\n", 0, frontmatter.end()) if frontmatter else 0
+    headings, stack = [], []
+    fence = None
+    index = start
+    while index < len(lines):
+        line = lines[index].rstrip("\r")
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if fence:
+            if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}\s*", line):
+                fence = None
+            index += 1
+            continue
+        if marker:
+            fence = marker[1]
+            index += 1
+            continue
+        markdown = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+?)\s*#*\s*$", line)
+        html = re.match(r"^\s*<h([1-6])\b[^>]*>", line, re.I)
+        heading_line = index + 1
+        if markdown:
+            level, title = len(markdown[1]), markdown[2]
+        elif html:
+            closing = re.compile(r"</h" + html[1] + r">", re.I)
+            end = index
+            while end < len(lines) and not closing.search(lines[end]):
+                end += 1
+            if end == len(lines):
+                index += 1
+                continue
+            title = "\n".join(lines[index:end + 1])
+            title = closing.split(title, maxsplit=1)[0][html.end():]
+            level, index = int(html[1]), end
+        else:
+            index += 1
+            continue
+        title = re.sub(r"<br\s*/?>", " ", title, flags=re.I)
+        title = re.sub(r"<[^>]+>", "", title)
+        title = re.sub(r"!?\[(.*?)\]\([^)]+\)", r"\1", title)
+        title = " ".join(unescape(title).split())
+        while stack and stack[-1]["level"] >= level:
+            stack.pop()["end"] = heading_line - 1
+        path = " > ".join([item["title"] for item in stack] + [title])
+        row = {"level": level, "title": title, "path": path, "start": heading_line, "end": len(lines)}
+        headings.append(row)
+        stack.append(row)
+        index += 1
+    return headings or [{"path": "全文（无原文章名）", "start": start + 1, "end": len(lines)}]
+
+
+def _chapter_anchor(relative: Path):
+    return quote(relative.as_posix(), safe="/._-")
+
+
+def _chapter_directory(selected):
+    lines = ["# 原文章目与文件行号", "", "自动从本包最终原文件生成；只用于定位，不是理论依据。先按作品路径或章名查找，勿整份加载。", "", "行号从文件第一行起按LF（与rg -n一致）计数，包含YAML头。范围截至下一同级或更高标题之前，父级包含子节；它用于缩小搜索，不要求整章通读。保留原有标题级别，未替作者重排结构。", ""]
+    for relative, raw, meta, _body in selected:
+        lines += [f'<a id="{_chapter_anchor(relative)}"></a>', f"## {_cell(meta['title'])}", "", f"文件：`{relative.as_posix()}` · [原文]({quote(relative.as_posix(), safe='/')})", "", "| 原有标题路径 | 文件行号范围 |", "| --- | --- |"]
+        lines += [f"| {_cell(row['path'])} | {row['start']}–{row['end']} |" for row in _chapter_ranges(raw)]
+        lines.append("")
+    return "\n".join(lines)
+
+
 def export_skill(corpus_package: Path, output_directory: Path, *, asset_roots=(), reading_guide: Path | None = None) -> ExportResult:
     corpus = Path(corpus_package).resolve()
     output = Path(output_directory).resolve()
@@ -110,19 +180,24 @@ def export_skill(corpus_package: Path, output_directory: Path, *, asset_roots=()
         works.mkdir(parents=True)
         (bundle / "SKILL.md").write_bytes(TEMPLATE.read_bytes())
         (bundle / "references/reading-guide.md").write_bytes(guide_raw)
-        lines = [CATALOG_HEADER, "", "自动生成自当前选定的Markdown材料；请修改材料标准源后重新导出，不手工维护本目录。", "", f"本包包含 {len(selected)} 份马克思、恩格斯原著及相关文献，不代表完整收录马克思主义。", "", "原著正文、原有章节及元信息按原文件保留。来源、版本、原稿/修订等说明见各文件开头；整理检查记录不作为理论依据。用当前Agent自己的工具读取需要的章节，不必一次加载全库。正文和目录内链接均相对各自文件解析。头部source_file记录转换原件的位置，原件不随本包打包；需要对照来源时使用source字段已有的公共来源。", "", "| 作品 | 作者 | 采用版本 | 正文 |", "| --- | --- | --- | --- |"]
+        lines = [CATALOG_HEADER, "", "自动生成自当前选定的Markdown材料；请修改材料标准源后重新导出，不手工维护本目录。", "", f"本包包含 {len(selected)} 份马克思、恩格斯原著及相关文献，不代表完整收录马克思主义。", "", "原著正文、原有章节及元信息按原文件保留。来源、版本、原稿/修订等说明见各文件开头；整理检查记录不作为理论依据。用当前Agent自己的工具读取需要的章节，不必一次加载全库。正文和目录内链接均相对各自文件解析。头部source_file记录转换原件的位置，原件不随本包打包；需要对照来源时使用source字段已有的公共来源。", "", "| 作品 | 作者 | 采用版本 | 正文 | 章目 |", "| --- | --- | --- | --- | --- |"]
         for relative, raw, meta, _body in selected:
             target = bundle / "references" / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
             link = quote(relative.as_posix(), safe="/")
-            lines.append(f"| {_cell(meta['title'])} | {_cell(meta['authors'])} | {_cell(meta['edition'])} | [读取]({link}) |")
+            chapter_link = "chapters.md#" + quote(_chapter_anchor(relative), safe="/._-")
+            lines.append(f"| {_cell(meta['title'])} | {_cell(meta['authors'])} | {_cell(meta['edition'])} | [读取]({link}) | [章目]({chapter_link}) |")
         for relative, source in assets.items():
             target = bundle / "references" / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
         (bundle / "references/catalog.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        chapter_text = _chapter_directory(selected)
+        (bundle / "references/chapters.md").write_text(chapter_text, encoding="utf-8")
         _validate_guide(bundle / "references", guide_raw.decode("utf-8-sig"))
+        _validate_guide(bundle / "references", "\n".join(lines))
+        _validate_guide(bundle / "references", chapter_text)
         built_archive = stage / (NAME + ".zip")
         with zipfile.ZipFile(built_archive, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for path in sorted(bundle.rglob("*")):
