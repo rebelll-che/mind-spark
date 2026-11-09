@@ -183,3 +183,26 @@ def test_invalid_guide_keeps_previous_export_without_copying_unselected_work(nes
     assert previous.archive.read_bytes() == old_zip
     assert (previous.folder / "references/reading-guide.md").read_bytes() == old_guide
     assert not (previous.folder / "references/works/not-selected.md").exists()
+
+
+def test_export_includes_html_images_in_original_tables(materials):
+    corpus, extra, out = materials
+    image = extra / "sources/brace.png"
+    image.write_bytes(b"original-brace-image")
+    work = corpus / "works/first.md"
+    with work.open("a", encoding="utf-8") as stream:
+        stream.write('\n<table><tr><td><img src="../sources/brace.png" alt="value-form brace" /></td></tr></table>\n')
+    result = export_skill(corpus, out, asset_roots=(extra,))
+    assert (result.folder / "references/sources/brace.png").read_bytes() == image.read_bytes()
+    assert (result.folder / "references/works/first.md").read_bytes() == work.read_bytes()
+
+
+def test_missing_html_image_does_not_replace_previous_export(materials):
+    corpus, extra, out = materials
+    result = export_skill(corpus, out, asset_roots=(extra,))
+    previous = (result.folder / "references/works/first.md").read_bytes()
+    with (corpus / "works/first.md").open("a", encoding="utf-8") as stream:
+        stream.write('\n<details><summary>source page</summary><img src="../sources/missing.png" /></details>\n')
+    with pytest.raises(FileNotFoundError):
+        export_skill(corpus, out, asset_roots=(extra,))
+    assert (result.folder / "references/works/first.md").read_bytes() == previous

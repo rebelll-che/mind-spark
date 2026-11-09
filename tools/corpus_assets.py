@@ -5,11 +5,12 @@ import re
 from urllib.parse import unquote, urlsplit
 
 LINK = re.compile(r"!?\[[^\]\r\n]*\]\(([^)\r\n]+)\)")
+HTML_IMAGE = re.compile(r"""<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>""", re.I)
 
 
 def local_links(relative: Path, body: str):
     """Yield package-relative file targets, optional fragments and original links."""
-    for link in LINK.findall(body):
+    for link in dict.fromkeys(LINK.findall(body) + HTML_IMAGE.findall(body)):
         parsed = urlsplit(link.strip().strip("<>"))
         if parsed.scheme or parsed.netloc or not (parsed.path or parsed.fragment):
             continue
