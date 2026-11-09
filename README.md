@@ -28,7 +28,7 @@ Mind Spark 是一个基于思想家原始材料的对话应用：帮助初次接
 
 可以尝试提问：“使用marxism-sources，依据原著解释异化劳动与私有财产的关系，并给出作品和章节出处。”格式校验与本地文件可用性不等于所有外部Agent已经实测通过。材料持续更新遵循[工程规范](docs/engineering.md#5-markdown检查通过后的两个用途)。
 
-完整Skill的`references/works/`按`marx/`、`engels/`、`marx-engels/`存原著；`catalog.md`定位作品，`reading-guide.md`给出问题与原著章节的阅读路径，自动生成的`chapters.md`提供完整标题层级及原文件行号；按需查找，不必整库加载。Agent使用自己的文件工具读取原文，再形成解释和可追溯引用。
+完整Skill的`references/works/`按`marx/`、`engels/`、`marx-engels/`存原著；`catalog.md`定位作品，`reading-guide.md`给出问题与原著章节的阅读路径，自动生成的`chapters.md`提供完整标题层级及原文件行号；按需查找，不必整库加载。Agent使用自己的文件工具读取原文，再形成解释和可追溯引用。材料统一使用UTF-8；Windows命令行若显示乱码，请用UTF-8模式重读，例如`python -X utf8`，再核对引文。
 
 ## 快速开始（Windows 源码运行）
 
