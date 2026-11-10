@@ -6,7 +6,7 @@
 
 原著、阅读附件、外置Skill指令与导读的唯一维护源已迁入独立[marxism-skill仓库](https://github.com/rebelll-che/marxism-skill)。材料选择、可靠全文确认、转换与简化检查的当前规则见该仓库[AGENTS.md](https://github.com/rebelll-che/marxism-skill/blob/main/AGENTS.md)，本项目不再维护另一份同职责流程。
 
-常用工作目录下，两个仓库同级：`mind-spark/`保存应用，`marxism-skill/`保存原著与Skill。作品在Skill的`marxism-sources/references/works/`下按作者存一份；主题通过导读引用，不复制正文。历史下载、候选与检查缓存保存在Skill仓库忽略的`collection/`，旧收集清单不再决定活动选择。
+常用工作目录下，两个仓库同级：`mind-spark/`保存应用，`marxism-skill/`保存原著与Skill。作品在Skill的`marxism-skill/references/works/`下按作者存一份；主题通过导读引用，不复制正文。历史下载、候选与检查缓存保存在Skill仓库忽略的`collection/`，旧收集清单不再决定活动选择。
 
 原著修订在Skill仓库完成并提交，应用任务随后决定是否导入新快照。Skill新发布不等于应用已更新。应用不反向导出或维护第二套原著，不在运行时联网更新材料。
 
@@ -18,7 +18,7 @@
 .\.venv\Scripts\python.exe tools/build_local_corpus.py
 ```
 
-默认读取同级`../marxism-skill/marxism-sources`；其他位置通过`--skill-directory`显式指定。构建前确认实际HEAD与指定提交一致、Skill安装目录无未提交改动，不从旧应用包或同名文件兜底。`--source-revision`可为明确测试或升级显式指定完整提交，最终产物记录实际SHA与原文摘要。
+默认读取同级`../marxism-skill/marxism-skill`；其他位置通过`--skill-directory`显式指定。构建前确认实际HEAD与指定提交一致、Skill安装目录无未提交改动，不从旧应用包或同名文件兜底。`--source-revision`可为明确测试或升级显式指定完整提交，最终产物记录实际SHA与原文摘要。
 
 构建读取Skill选定的Markdown与实际引用附件，复制到独立临时产物，建立现有小块索引和原文块。manifest记录材料集合、来源Git提交及摘要。检查SQLite、作品集合和离线搜索后，才用于应用打包；生成路径只打印为`LOCAL_PACKAGE`，不会自动覆盖安装或用户数据。应用普通使用者不需要收集和转换材料。
 

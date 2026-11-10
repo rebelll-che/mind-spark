@@ -69,7 +69,7 @@ def _compile_metadata(raw: bytes, digest: str) -> tuple[bytes, str, dict]:
 def build_local_corpus(repo: Path = REPO, *, skill_directory: Path | None = None,
                        source_revision: str | None = None) -> Path:
     repo = Path(repo).resolve()
-    skill = Path(skill_directory if skill_directory is not None else repo.parent / "marxism-skill/marxism-sources").resolve()
+    skill = Path(skill_directory if skill_directory is not None else repo.parent / "marxism-skill/marxism-skill").resolve()
     revision = _source_revision(repo, skill, source_revision)
     references = skill / "references"
     tracked = {Path(name) for name in _git(skill, "ls-files", "-z", "--", "references").split("\0") if name}
@@ -105,7 +105,7 @@ def build_local_corpus(repo: Path = REPO, *, skill_directory: Path | None = None
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(compiled)
         manifest.append({"work": relative.relative_to("works").as_posix(), "reviewed_sha256": digest,
-                         "source_path": (Path("marxism-sources/references") / relative).as_posix(),
+                         "source_path": (Path("marxism-skill/references") / relative).as_posix(),
                          "sources": [meta["source"]]})
     for relative, source in assets.items():
         destination = target / relative
@@ -127,7 +127,7 @@ def build_local_corpus(repo: Path = REPO, *, skill_directory: Path | None = None
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--skill-directory", type=Path, default=REPO.parent / "marxism-skill/marxism-sources")
+    parser.add_argument("--skill-directory", type=Path, default=REPO.parent / "marxism-skill/marxism-skill")
     parser.add_argument("--source-revision", help="Exact committed Skill SHA; defaults to pyproject.toml")
     args = parser.parse_args(argv)
     target = build_local_corpus(skill_directory=args.skill_directory, source_revision=args.source_revision)

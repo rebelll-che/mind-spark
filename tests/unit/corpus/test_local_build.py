@@ -21,7 +21,7 @@ def source_skill(tmp_path):
     repo = tmp_path / "app"
     repo.mkdir()
     source = tmp_path / "marxism-skill"
-    refs = source / "marxism-sources/references"
+    refs = source / "marxism-skill/references"
     for author, body in (("marx", "剩余价值来自剩余劳动。"), ("engels", "自然辩证法讨论自然和运动。")):
         path = refs / "works" / author / "same.md"
         path.parent.mkdir(parents=True)
@@ -39,7 +39,7 @@ def source_skill(tmp_path):
     _git(source, "config", "core.autocrlf", "false")
     _git(source, "add", ".")
     _git(source, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "source")
-    return repo, source / "marxism-sources", _git(source, "rev-parse", "HEAD")
+    return repo, source / "marxism-skill", _git(source, "rev-parse", "HEAD")
 
 
 def _build(source_skill):

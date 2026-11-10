@@ -18,7 +18,7 @@ Mind Spark 是一个基于思想家原始材料的对话应用：帮助初次接
 
 ## 对外原著 Skill
 
-原著、阅读指引和对外Skill已独立维护在[marxism-skill](https://github.com/rebelll-che/marxism-skill)。外部Agent直接安装其中完整的`marxism-sources/`文件夹，使用自己的文件工具阅读原著，不需要启动Mind Spark或使用应用的索引。
+原著、阅读指引和对外Skill已独立维护在[marxism-skill](https://github.com/rebelll-che/marxism-skill)。外部Agent直接安装其中完整的`marxism-skill/`文件夹，使用自己的文件工具阅读原著，不需要启动Mind Spark或使用应用的索引。
 
 本应用不再保存另一套Skill入口和导读，也不反向生成外置Skill。材料维护规则在独立仓库，应用只在构建时导入固定Git提交，见[工程规范](docs/engineering.md)。
 
