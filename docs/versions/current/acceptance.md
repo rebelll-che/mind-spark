@@ -440,4 +440,4 @@ CLI报告累计输入83530 token，其中62336缓存输入，输出287（思考1
 
 独立审查者split_publication_final_review发现并复现固定快照混入忽略文件的重要问题，主Agent接受并修复；另修正两处旧材料流程锚点及其标签。复核独立再跑3项忽略文件/中文附件检查通过，当前无剩余阻断或重要问题；最终提交与原始意见保存在本地.tmp/skill-repo-split/final-review.md。
 
-证据：迁移baseline.json、实际构建actual-build-verification.json、干净克隆日志、app-tests-final.txt及新库.tmp/skill-real-verification.json、skill-inventory.json。已有真实查读与本机原生CLI试用继续沿用；本轮0次在线模型调用，不把结构与字节检查说成所有模型理解效果已验证。发布结果在完成远端核对后补记，当前Skill候选仍仅本地。
+证据：迁移baseline.json、实际构建actual-build-verification.json、干净克隆日志、app-tests-final.txt及新库.tmp/skill-real-verification.json、skill-inventory.json。已有真实查读与本机原生CLI试用继续沿用；本轮0次在线模型调用，不把结构与字节检查说成所有模型理解效果已验证。上传已完成：远端main及本地验证提交均为98a2225e374e7184cd063b288a8dd1e09c18e468，ls-remote与fetch一致；完整5478文件已进入新仓库，不发布应用版本。应用最终实施审查绑定a1360da7358555950a17fa75c61f99175e460026。旧生成包与本次部分测试副本清理被自动审批拒绝，已保留并排除上传。
