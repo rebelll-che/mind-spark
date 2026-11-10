@@ -1,7 +1,9 @@
-"""Author directories survive the collection-to-index build with their attachments."""
+"""Compile a pinned original-source Skill without a private collection."""
 from hashlib import sha256
 import json
+from pathlib import Path
 import sqlite3
+import subprocess
 
 import pytest
 import yaml
@@ -10,122 +12,159 @@ from mind_spark.corpus.work_document import load_work_document
 from mind_spark.retrieval.search import SearchSession
 
 
-def _collection(tmp_path):
-    repo = tmp_path / "repo"
-    collection = repo / "corpus-collection"
-    entries = []
+def _git(root, *args):
+    return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+
+
+@pytest.fixture
+def source_skill(tmp_path):
+    repo = tmp_path / "app"
+    repo.mkdir()
+    source = tmp_path / "marxism-skill"
+    refs = source / "marxism-sources/references"
     for author, body in (("marx", "剩余价值来自剩余劳动。"), ("engels", "自然辩证法讨论自然和运动。")):
-        path = collection / "works" / author / "same.md"
+        path = refs / "works" / author / "same.md"
         path.parent.mkdir(parents=True)
-        path.write_text(
-            f"---\ntitle: {author}原著\nauthors: [{author}]\nedition: 测试版\n---\n"
-            f"# 正文\n\n{body}\n\n![公式](../../sources/公式 图.png)\n\n[校对](../../checks/校对 页.png)\n",
-            encoding="utf-8",
-        )
-        entries.append({"path": f"works/{author}/same.md", "title": f"{author}原著", "author": author,
-                        "edition": "测试版", "status": "已复核", "writing_date": "1848",
-                        "use_for_retrieval": True, "sha256": sha256(path.read_bytes()).hexdigest()})
+        metadata = dict(title=f"{author}原著", authors=[author], edition="测试版", publisher="出版社",
+                        dates={"written": "1848"}, text_status="已复核", source="https://example.test/original",
+                        source_file="originals/" + "a" * 64 + ".pdf", source_sha256="a" * 64, checked_on="2026-11-10")
+        path.write_bytes(("---\r\n" + yaml.safe_dump(metadata, allow_unicode=True).replace("\n", "\r\n") +
+                          "---\r\n# 正文\r\n\r\n" + body +
+                          "\r\n\r\n![公式](../../sources/公式 图.png)\r\n\r\n<img src=\"../../checks/校对 页.png\">\r\n").encode("utf-8-sig"))
     for name, content in (("sources/公式 图.png", b"formula"), ("checks/校对 页.png", b"checked page")):
-        path = collection / name
+        path = refs / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-    (collection / "catalog.json").write_text(json.dumps({"updated_at": "2026-11-08", "works": entries}), encoding="utf-8")
-    return repo
+    _git(source, "init", "-b", "main")
+    _git(source, "config", "core.autocrlf", "false")
+    _git(source, "add", ".")
+    _git(source, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "source")
+    return repo, source / "marxism-sources", _git(source, "rev-parse", "HEAD")
 
 
-def test_build_keeps_same_names_under_authors_and_existing_search_reads_nested_paths(tmp_path):
-    from tools import build_local_corpus as builder
+def _build(source_skill):
+    from tools.build_local_corpus import build_local_corpus
+    repo, source, revision = source_skill
+    return build_local_corpus(repo, skill_directory=source, source_revision=revision)
 
-    repo = _collection(tmp_path)
-    target = builder.build_local_corpus(repo)
 
-    assert target.is_relative_to(repo / ".tmp" / "corpus-builds")
+def test_pinned_skill_builds_without_collection_and_preserves_authors_and_search(source_skill):
+    repo, source, revision = source_skill
+    target = _build(source_skill)
+    assert target.is_relative_to(repo / ".tmp/corpus-builds")
+    assert not (repo / "corpus-collection").exists()
     manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
-    assert [entry["work"] for entry in manifest["works"]] == ["marx/same.md", "engels/same.md"]
-    assert not (target / "works/same.md").exists()
+    assert manifest["source"]["revision"] == revision
+    assert {row["work"] for row in manifest["works"]} == {"marx/same.md", "engels/same.md"}
     with sqlite3.connect(target / "index.db") as db:
-        assert {row[0] for row in db.execute("SELECT DISTINCT work_path FROM fragments")} == {"marx/same.md", "engels/same.md"}
         assert db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
-    document = load_work_document(target / "works/marx/same.md", target)
-    assert document.metadata.authors == ("marx",)
-    assert (target / document.metadata.source_file).is_file()
+        assert db.execute("SELECT COUNT(DISTINCT work_path) FROM fragments").fetchone()[0] == 2
     response = SearchSession(target / "index.db").search("剩余价值")
     assert response.fragments and response.fragments[0].title == "marx原著"
     assert "剩余劳动" in response.fragments[0].text
 
 
-def test_build_carries_chinese_attachments_at_the_locations_in_nested_body(tmp_path):
-    from tools import build_local_corpus as builder
+def test_compilation_preserves_body_and_metadata_except_local_snapshot_references(source_skill):
+    _repo, source, _revision = source_skill
+    raw = (source / "references/works/marx/same.md").read_bytes()
+    target = _build(source_skill)
+    compiled = (target / "works/marx/same.md").read_bytes()
+    before = yaml.safe_load(raw.decode("utf-8-sig").split("---", 2)[1])
+    after = yaml.safe_load(compiled.decode("utf-8-sig").split("---", 2)[1])
+    assert {k: v for k, v in before.items() if k not in {"source_file", "source_sha256"}} == {
+        k: v for k, v in after.items() if k not in {"source_file", "source_sha256"}}
+    assert raw.split(b"---", 2)[2] == compiled.split(b"---", 2)[2]
+    assert compiled.startswith(b"\xef\xbb\xbf")
+    doc = load_work_document(target / "works/marx/same.md", target)
+    assert doc.metadata.source_sha256 == sha256(raw).hexdigest()
+    assert (target / doc.metadata.source_file).read_bytes() == raw
+    assert (source / "references/works/marx/same.md").read_bytes() == raw
 
-    target = builder.build_local_corpus(_collection(tmp_path))
+
+def test_build_keeps_chinese_and_html_attachments_at_original_relative_paths(source_skill):
+    target = _build(source_skill)
     author = target / "works/marx"
     assert (author / "../../sources/公式 图.png").read_bytes() == b"formula"
     assert (author / "../../checks/校对 页.png").read_bytes() == b"checked page"
 
 
-
-def _collection_with_original(tmp_path, relative=None):
-    repo = _collection(tmp_path)
-    collection = repo / "corpus-collection"
-    path = collection / "works/marx/same.md"
-    _opening, header, body = path.read_text(encoding="utf-8").split("---", 2)
-    metadata = yaml.safe_load(header)
-    original = b"canonical original PDF bytes"
-    relative = relative or f"originals/volume-1/{sha256(original).hexdigest()}.pdf"
-    metadata.update(source_file=relative, source_sha256=sha256(original).hexdigest(),
-                    source="https://example.test/original", dates={"written": "1848"},
-                    text_status="已复核", checked_on="2026-11-08")
-    path.write_text("---\n" + yaml.safe_dump(metadata, allow_unicode=True) + "---" + body, encoding="utf-8")
-    catalog = json.loads((collection / "catalog.json").read_text(encoding="utf-8"))
-    catalog["works"][0]["sha256"] = sha256(path.read_bytes()).hexdigest()
-    (collection / "catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
-    return repo, original, relative
+def test_wrong_pinned_revision_is_rejected_before_any_build(source_skill):
+    from tools.build_local_corpus import build_local_corpus
+    repo, source, _revision = source_skill
+    with pytest.raises(ValueError, match="revision"):
+        build_local_corpus(repo, skill_directory=source, source_revision="0" * 40)
+    assert not (repo / ".tmp/corpus-builds").exists()
 
 
-@pytest.mark.parametrize("fallback", ["corpus-package/originals/volume-1", "corpus-collection/other"])
-def test_build_requires_exact_collection_original_even_when_old_package_or_same_name_exists(tmp_path, fallback):
-    from tools import build_local_corpus as builder
-
-    repo, original, relative = _collection_with_original(tmp_path)
-    old = repo / fallback / (sha256(original).hexdigest() + ".pdf")
-    old.parent.mkdir(parents=True)
-    old.write_bytes(original)
-    with pytest.raises(FileNotFoundError, match="Canonical source missing"):
-        builder.build_local_corpus(repo)
+def test_uncommitted_material_change_is_rejected(source_skill):
+    repo, source, _revision = source_skill
+    (source / "references/works/marx/same.md").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="uncommitted"):
+        _build(source_skill)
+    assert not (repo / ".tmp/corpus-builds").exists()
 
 
-def test_build_uses_exact_collection_original_without_any_generated_package(tmp_path):
-    from tools import build_local_corpus as builder
-
-    repo, original, relative = _collection_with_original(tmp_path)
-    source = repo / "corpus-collection" / relative
-    source.parent.mkdir(parents=True)
-    source.write_bytes(original)
-    assert not (repo / "corpus-package").exists()
-    target = builder.build_local_corpus(repo)
-    document = load_work_document(target / "works/marx/same.md", target)
-    assert document.metadata.source_file == relative
-    assert (target / document.metadata.source_file).read_bytes() == original
-    assert (target / "works/marx/same.md").read_bytes() == (repo / "corpus-collection/works/marx/same.md").read_bytes()
-
-
-def test_build_rejects_original_paths_outside_collection_originals(tmp_path):
-    from tools import build_local_corpus as builder
-
-    repo, original, _relative = _collection_with_original(tmp_path, "../private.pdf")
-    (repo / "private.pdf").write_bytes(original)
-    with pytest.raises(ValueError, match="Source file must stay inside collection/originals"):
-        builder.build_local_corpus(repo)
-
-
-def test_build_does_not_fill_missing_collection_attachment_from_generated_package(tmp_path):
-    from tools import build_local_corpus as builder
-
-    repo = _collection(tmp_path)
-    attachment = repo / "corpus-collection/sources/公式 图.png"
+def test_missing_attachment_does_not_fall_back_to_previous_app_package(source_skill):
+    repo, source, _revision = source_skill
+    missing = source / "references/sources/公式 图.png"
+    missing.unlink()
     old = repo / "corpus-package/sources/公式 图.png"
     old.parent.mkdir(parents=True)
-    old.write_bytes(attachment.read_bytes())
-    attachment.unlink()
+    old.write_bytes(b"unrelated old asset")
+    git_root = source.parent
+    _git(git_root, "add", ".")
+    _git(git_root, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "missing")
+    new_revision = _git(git_root, "rev-parse", "HEAD")
     with pytest.raises(FileNotFoundError, match="Missing attachment"):
-        builder.build_local_corpus(repo)
+        from tools.build_local_corpus import build_local_corpus
+        build_local_corpus(repo, skill_directory=source, source_revision=new_revision)
+
+
+def test_untracked_material_is_rejected_as_not_part_of_pinned_snapshot(source_skill):
+    _repo, source, _revision = source_skill
+    (source / "references/works/marx/new.md").write_text("not committed", encoding="utf-8")
+    with pytest.raises(ValueError, match="uncommitted"):
+        _build(source_skill)
+
+
+def test_configured_revision_is_used_when_caller_does_not_override_it(source_skill):
+    from tools.build_local_corpus import build_local_corpus
+    repo, source, revision = source_skill
+    (repo / "pyproject.toml").write_text('[tool.mind-spark.corpus]\nrevision = "' + revision + '"\n', encoding="utf-8")
+    target = build_local_corpus(repo, skill_directory=source)
+    assert json.loads((target / "manifest.json").read_text(encoding="utf-8"))["source"]["revision"] == revision
+
+
+def test_ignored_extra_markdown_does_not_enter_a_pinned_snapshot(source_skill):
+    from tools.build_local_corpus import build_local_corpus
+    repo, source, _revision = source_skill
+    root = source.parent
+    (root / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    _git(root, "add", ".gitignore")
+    _git(root, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "ignore cache")
+    revision = _git(root, "rev-parse", "HEAD")
+    extra = source / "references/works/__pycache__/hidden.md"
+    extra.parent.mkdir()
+    extra.write_bytes((source / "references/works/marx/same.md").read_bytes())
+    assert not _git(root, "status", "--porcelain", "--untracked-files=all")
+    target = build_local_corpus(repo, skill_directory=source, source_revision=revision)
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    assert {row["work"] for row in manifest["works"]} == {"engels/same.md", "marx/same.md"}
+
+
+def test_ignored_attachment_cannot_be_used_as_a_committed_source(source_skill):
+    from tools.build_local_corpus import build_local_corpus
+    repo, source, _revision = source_skill
+    root = source.parent
+    (root / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    extra = source / "references/checks/__pycache__/hidden.png"
+    extra.parent.mkdir()
+    extra.write_bytes(b"not part of pinned Git revision")
+    work = source / "references/works/marx/same.md"
+    work.write_bytes(work.read_bytes() + b"\n![extra](../../checks/__pycache__/hidden.png)\n")
+    _git(root, "add", ".")
+    _git(root, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "reference ignored asset")
+    revision = _git(root, "rev-parse", "HEAD")
+    assert not _git(root, "status", "--porcelain", "--untracked-files=all")
+    with pytest.raises(ValueError, match="not in pinned Git snapshot"):
+        build_local_corpus(repo, skill_directory=source, source_revision=revision)

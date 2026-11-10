@@ -51,3 +51,7 @@ mind_spark = [
 addopts = "-ra --basetemp=.pytest-tmp"
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[tool.mind-spark.corpus]
+repository = "https://github.com/rebelll-che/marxism-skill.git"
+revision = "98a2225e374e7184cd063b288a8dd1e09c18e468"

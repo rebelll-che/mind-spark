@@ -420,3 +420,24 @@ CLI报告累计输入83530 token，其中62336缓存输入，输出287（思考1
 已核正式Skill、ZIP、Mind Spark EXE/索引及用户Codex配置、rules哈希不变；仅README外置Skill说明补充UTF8阅读提示。临时宿主安装在验通后移除，保留原始事件、答案、参数、用量、源码定位与独立复核，不保留含整份项目/个人提示上下文的离线预览副本。Github未上传。本结论为本机该CLI版本及正确配置/UTF8读取方式下的初步可用，不替代其他客户端、多模型和长期稳定性验证，也不代表v0.2.0整版通过。
 
 证据集中在项目.tmp/skill-native-fix，acceptance.json为汇总；policy-research.json提供固定提交c40729ea5cf8e947481b130c59807273eda2f8e9的官方源码定位；utf8-events.jsonl、utf8-answer.md、final-review.json保留实际验收与独立意见。正式原文位置为dist/skills/marxism-sources/references/works/marx/09-critique-gotha-programme.md的74—77行；历史临时源路径可据此核对，不改写原始回答。
+
+
+## 外置Skill独立仓库验收（2026-11-10）
+
+对应CHG-0.2.0-009及PD-018。用户已确认同一工作目录下独立管理两个仓库，并授权整理后上传marxism-skill；本轮不改变应用产品行为，不代表v0.2.0整版验收或发布。
+
+| 验证对象 | 实际结果 |
+| --- | --- |
+| 目录与Git历史 | 应用整体下移到mind-spark子目录，原HEAD为603e786，Git fsck通过；同级新仓库main候选为98a2225e374e7184cd063b288a8dd1e09c18e468。外层不再作为仓库。虚拟环境editable和49个入口按新位置恢复，pip/pytest启动正常。 |
+| 原著接收与归属 | 110份统一Markdown与此前活动原著正文逐篇一致；新库入口、导读、原著与5355附件合计5467受保护文件和迁移前哈希完全相同，仅重算两份导航。旧收集目录整体转为新库忽略的collection，不再决定活动选择。 |
+| 独立Skill维护 | quick_validate通过；新工具17项回归通过，真实--check为110作品、5355附件，全部本地文件引用可访问、无孤立附件。新库目录不依赖应用manifest或SQLite。 |
+| 干净克隆 | --no-local克隆只包含提交文件；在无collection/应用清单的克隆中，以Python隔离模式执行真实--check和17项测试通过，测试后Git无改动。 |
+| 应用输入与检索 | 从固定Git提交的110份Markdown构建7246原文块、17361索引小块；完整MD输入快照逐份字节/SHA一致，编译正文和除两来源字段外的元信息保持。新旧索引正文、路径、作者、章节、版本逐行一致，4组离线关键词检索均成功。 |
+| 实际窗口 | 新构建知识库及隔离用户库成功创建、显示并关闭Qt主窗口；未读取真实会话内容、修改Key或发送模型请求。 |
+| 应用回归 | 初次481项通过；独立审查实证忽略的额外MD可混入固定快照，补两项先失败的回归后改为仅读Git跟踪原著及附件，最终483项全通过。 |
+| 原有安装 | src、旧随包index.db及EXE与迁移基线一致；现有安装语料与私人运行数据不替换。 |
+| 待上传文件 | 5478个文件，含完整110份原著和必需附件；敏感模式0命中，最大文件6752529字节。collection、临时评测、私密请求、数据库、程序包和历史PDF不提交。 |
+
+独立审查者split_publication_final_review发现并复现固定快照混入忽略文件的重要问题，主Agent接受并修复；另修正两处旧材料流程锚点及其标签。复核独立再跑3项忽略文件/中文附件检查通过，当前无剩余阻断或重要问题；最终提交与原始意见保存在本地.tmp/skill-repo-split/final-review.md。
+
+证据：迁移baseline.json、实际构建actual-build-verification.json、干净克隆日志、app-tests-final.txt及新库.tmp/skill-real-verification.json、skill-inventory.json。已有真实查读与本机原生CLI试用继续沿用；本轮0次在线模型调用，不把结构与字节检查说成所有模型理解效果已验证。发布结果在完成远端核对后补记，当前Skill候选仍仅本地。

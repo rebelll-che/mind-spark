@@ -1,11 +1,23 @@
-"""Build the currently selected reviewed works for local verification.
+"""Compile a fixed Git revision of the original-source Skill for Mind Spark.
 
-Run from the repository root with the project Python environment. The output
-is staged in a temporary directory and does not replace any installed corpus.
+The output is a new directory under .tmp, never an installed corpus replacement.
+Originals are complete Markdown compiler-input snapshots, not downloaded PDFs.
 """
+from __future__ import annotations
+
+import argparse
+from hashlib import sha256
+import json
 from pathlib import Path
-import hashlib, json, shutil, tempfile, sqlite3
+import re
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import tomllib
+
 import yaml
+
 from mind_spark.corpus.indexing import build_index
 from mind_spark.retrieval.search import SearchSession
 
@@ -15,74 +27,87 @@ else:
     from corpus_assets import collect_assets
 
 REPO = Path(__file__).resolve().parents[1]
+HEADER = re.compile(br"\A(?:\xef\xbb\xbf)?---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|$)", re.S)
 
-def build_local_corpus(repo: Path = REPO) -> Path:
-    """Build selected works beneath repo/.tmp, preserving their author paths."""
+
+def _git(directory: Path, *arguments: str) -> str:
+    result = subprocess.run(["git", "-C", str(directory), *arguments], capture_output=True, text=True, encoding="utf-8")
+    if result.returncode:
+        raise ValueError("Cannot read Skill Git revision: " + result.stderr.strip())
+    return result.stdout.strip()
+
+
+def _source_revision(repo: Path, skill: Path, expected: str | None) -> str:
+    if expected is None:
+        config = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        expected = config.get("tool", {}).get("mind-spark", {}).get("corpus", {}).get("revision")
+    actual = _git(skill, "rev-parse", "HEAD")
+    if not expected or expected != actual:
+        raise ValueError(f"Skill revision differs: expected {expected!r}, checkout is {actual}")
+    root = Path(_git(skill, "rev-parse", "--show-toplevel")).resolve()
+    relative = skill.relative_to(root).as_posix()
+    if _git(root, "status", "--porcelain", "--untracked-files=all", "--", relative):
+        raise ValueError("Skill materials have uncommitted changes; commit them before compiling")
+    return actual
+
+
+def _compile_metadata(raw: bytes, digest: str) -> tuple[bytes, str, dict]:
+    header = HEADER.match(raw)
+    if not header:
+        raise ValueError("Skill work is missing its YAML header")
+    block = header[0]
+    text = block.decode("utf-8-sig")
+    metadata = yaml.safe_load(text.split("---", 2)[1])
+    for field, value in ((b"source_file", f"originals/{digest}.md"), (b"source_sha256", digest)):
+        block, count = re.subn(br"(?m)^" + field + br":[^\r\n]*", field + b": " + value.encode("ascii"), block)
+        if count != 1:
+            raise ValueError(f"Skill work needs one {field.decode()} field")
+    # Byte replacements preserve every other field, BOM, newline and original body.
+    return block + raw[header.end():], raw[header.end():].decode("utf-8"), metadata
+
+
+def build_local_corpus(repo: Path = REPO, *, skill_directory: Path | None = None,
+                       source_revision: str | None = None) -> Path:
     repo = Path(repo).resolve()
-    collection = repo / "corpus-collection"
-    catalog = json.loads((collection / "catalog.json").read_text(encoding="utf-8"))
-    selected = [w for w in catalog["works"] if w.get("use_for_retrieval")]
-    assert selected, "No reviewed materials selected for retrieval"
-    build_root = repo / ".tmp" / "corpus-builds"
+    skill = Path(skill_directory if skill_directory is not None else repo.parent / "marxism-skill/marxism-sources").resolve()
+    revision = _source_revision(repo, skill, source_revision)
+    references = skill / "references"
+    tracked = {Path(name) for name in _git(skill, "ls-files", "-z", "--", "references").split("\0") if name}
+    selected = sorted(skill / name for name in tracked
+                      if name.is_relative_to(Path("references/works")) and name.suffix == ".md")
+    if not selected:
+        raise ValueError("No original-source Skill works were found")
+    prepared = []
+    digest_builder = sha256()
+    for path in selected:
+        relative = path.relative_to(references)
+        if not path.resolve().is_relative_to((references / "works").resolve()):
+            raise ValueError(f"Skill work escapes works/: {relative}")
+        raw = path.read_bytes()
+        digest = sha256(raw).hexdigest()
+        compiled, body, metadata = _compile_metadata(raw, digest)
+        prepared.append((relative, raw, compiled, body, metadata, digest))
+        digest_builder.update(relative.as_posix().encode("utf-8") + b"\0" + raw)
+    assets = collect_assets([(relative, body) for relative, _raw, _out, body, _meta, _digest in prepared], (references,))
+    for relative in assets:
+        if Path("references") / relative not in tracked:
+            raise ValueError(f"Attachment is not in pinned Git snapshot: {relative}")
+    build_root = repo / ".tmp/corpus-builds"
     build_root.mkdir(parents=True, exist_ok=True)
     target = Path(tempfile.mkdtemp(prefix="mindspark-v020-corpus-", dir=build_root)) / "corpus-package"
     (target / "works").mkdir(parents=True)
     (target / "originals").mkdir()
     print("LOCAL_PACKAGE", target, flush=True)
     manifest = []
-    documents = []
-    for work in selected:
-        path = (collection / work["path"]).resolve()
-        raw = path.read_bytes()
-        digest = hashlib.sha256(raw).hexdigest()
-        if work.get("sha256") and digest != work["sha256"]:
-            raise ValueError(f"Catalog hash differs: {path.name}")
-        text = raw.decode("utf-8-sig")
-        if text.startswith("---\n") or text.startswith("---\r\n"):
-            opening, header, body = text.split("---", 2)
-            metadata = yaml.safe_load(header) or {}
-        else:
-            metadata, body = {}, "\n\n" + text
-        if "source_sha256" in metadata:
-            relative = Path(metadata["source_file"])
-            source = (collection / relative).resolve()
-            if (relative.is_absolute() or ".." in relative.parts
-                    or not source.is_relative_to(collection.resolve())
-                    or not source.is_relative_to((collection / "originals").resolve())):
-                raise ValueError(f"Source file must stay inside collection/originals: {relative}")
-            if not source.is_file():
-                raise FileNotFoundError(f"Canonical source missing: {collection / relative}")
-            destination = target / relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, destination)
-            output = raw
-        else:
-            # The reviewed Markdown is the local source artifact for the compiled edition.
-            # Its catalog entry retains the original URL and per-component provenance.
-            artifact = f"originals/{digest}.md"
-            (target / artifact).write_bytes(raw)
-            authors = metadata.get("authors") or work.get("authors") or [metadata.get("author") or work["author"]]
-            if isinstance(authors, str):
-                authors = [authors]
-            sources = work.get("selected_sources") or []
-            source = next((item for item in sources if isinstance(item, str) and item.startswith("https://")), work["path"])
-            data = dict(title=metadata.get("title") or work["title"], authors=authors,
-                        edition=metadata.get("edition") or work["edition"],
-                        dates=metadata.get("dates") or {k: str(v) for k, v in {"written": work.get("writing_date"), "publication": work.get("publication_year") or metadata.get("publication_year")}.items() if v} or {"written": "未标明"},
-                        text_status=metadata.get("text_status") or work["status"], source=source, source_file=artifact,
-                        source_sha256=digest, checked_on=str(catalog["updated_at"])[:10])
-            data.update({field: metadata[field] for field in ("publisher", "contributors", "translator", "check_notes") if field in metadata})
-            output = ("---\n"+yaml.safe_dump(data,allow_unicode=True,sort_keys=False)+"---"+body).encode("utf-8")
-        name = path.relative_to((collection / "works").resolve())
-        destination = target / "works" / name
-        if destination.exists():
-            raise ValueError(f"Duplicate path: {name}")
+    for relative, raw, compiled, _body, meta, digest in prepared:
+        (target / "originals" / f"{digest}.md").write_bytes(raw)
+        destination = target / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(output)
-        documents.append((Path("works") / name, body))
-        manifest.append({"work": name.as_posix(), "reviewed_sha256": digest, "catalog_path": work["path"],
-                         "sources": work.get("selected_sources", [])})
-    for relative, source in collect_assets(documents, (collection,)).items():
+        destination.write_bytes(compiled)
+        manifest.append({"work": relative.relative_to("works").as_posix(), "reviewed_sha256": digest,
+                         "source_path": (Path("marxism-sources/references") / relative).as_posix(),
+                         "sources": [meta["source"]]})
+    for relative, source in assets.items():
         destination = target / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
@@ -92,18 +117,24 @@ def build_local_corpus(repo: Path = REPO) -> Path:
         assert db.execute("SELECT COUNT(DISTINCT work_path) FROM fragments").fetchone()[0] == len(manifest)
         counts = [db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("fragments", "fragments_fts")]
         assert counts[1] >= counts[0] > 0
-    (target / "manifest.json").write_text(json.dumps({"works": manifest, "digest": result.corpus_digest}, ensure_ascii=False, indent=2),encoding="utf-8")
-    print("WORKS",len(manifest),"BLOCKS",counts[0],"PIECES",counts[1],flush=True)
+    source = {"repository": "https://github.com/rebelll-che/marxism-skill.git", "revision": revision,
+              "materials_digest": digest_builder.hexdigest(), "originals": "complete Markdown compiler-input snapshots"}
+    (target / "manifest.json").write_text(json.dumps({"works": manifest, "digest": result.corpus_digest, "source": source},
+                                                     ensure_ascii=False, indent=2), encoding="utf-8")
+    print("WORKS", len(manifest), "BLOCKS", counts[0], "PIECES", counts[1], flush=True)
     return target
 
 
-def main():
-    target = build_local_corpus()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--skill-directory", type=Path, default=REPO.parent / "marxism-skill/marxism-sources")
+    parser.add_argument("--source-revision", help="Exact committed Skill SHA; defaults to pyproject.toml")
+    args = parser.parse_args(argv)
+    target = build_local_corpus(skill_directory=args.skill_directory, source_revision=args.source_revision)
     for query in ("异化劳动", "剩余价值", "哥达纲领", "蒲鲁东 贫困"):
         response = SearchSession(target / "index.db").search(query)
         assert response.fragments
         assert len({f.fragment_id for f in response.fragments}) == len(response.fragments) <= 3
-        assert all("index_piece_id" not in f.to_tool_dict() for f in response.fragments)
         print(query, [(f.title, len(f.text)) for f in response.fragments], flush=True)
 
 

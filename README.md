@@ -4,11 +4,11 @@
 
 Mind Spark 是一个基于思想家原始材料的对话应用：帮助初次接触的人理解一种思想，也让已有了解的人通过追问、讨论和质疑深入交流。它希望呈现材料中的思想，而不是冒充历史人物本人。
 
-> 当前源码为 Windows 桌面内部原型 `v0.2.0` 验收候选，见[版本入口](docs/versions/current/README.md)。最近一次已发布版本为 [v0.1.0](docs/versions/v0.1.0/README.md)，以同名 Git 标签为准。应用安装包不上传Git；独立原著Skill可按下文生成，本轮没有自动公开发布。
+> 当前源码为 Windows 桌面内部原型 `v0.2.0` 验收候选，见[版本入口](docs/versions/current/README.md)。最近一次已发布版本为 [v0.1.0](docs/versions/v0.1.0/README.md)，以同名 Git 标签为准。应用安装包不上传Git；外置原著Skill在独立仓库维护，见下文。
 
 ## 当前能做什么
 
-- 选择当前可用的“马克思主义”进行多轮问答，也支持一般交流；材料暂以马克思、恩格斯著作及相关合著的88份选文为主。
+- 选择当前可用的“马克思主义”进行多轮问答，也支持一般交流；材料暂以马克思、恩格斯著作及相关合著的110份选文为主。
 - 会话按思想体系收纳并可折叠，启动和新建时显示欢迎页；旧会话保留历史内容，后续按体系身份继续。
 - Agent 根据问题与已有对话决定是否搜索本地材料，需要时继续查找，再组织回答；没有联网搜索。
 - 回答用可点击角标关联原文，下方按材料去重展示依据卡片，查看作品和章节出处。
@@ -18,23 +18,15 @@ Mind Spark 是一个基于思想家原始材料的对话应用：帮助初次接
 
 ## 对外原著 Skill
 
-现有材料也可供其他Agent独立阅读，外部Agent使用自己的文件检索能力。维护者准备好所选语料包后运行：
+原著、阅读指引和对外Skill已独立维护在[marxism-skill](https://github.com/rebelll-che/marxism-skill)。外部Agent直接安装其中完整的`marxism-sources/`文件夹，使用自己的文件工具阅读原著，不需要启动Mind Spark或使用应用的索引。
 
-```powershell
-.\.venv\Scripts\python.exe tools/export_knowledge_skill.py --corpus-package corpus-package
-```
-
-生成`dist/skills/marxism-sources/`及`dist/skills/marxism-sources.zip`。解压后将完整`marxism-sources`文件夹按目标Agent的Skill安装方式导入；包内含原文、书目和必要附件，不需要启动Mind Spark，也不包含应用索引、API Key或会话。仅复制`SKILL.md`会缺少资料。Git中的`skills/marxism-sources/SKILL.md`是使用约定的标准源，不是包含全文的独立分发包；正文仍以现有已选Markdown为准，不手工维护导出副本。
-
-可以尝试提问：“使用marxism-sources，依据原著解释异化劳动与私有财产的关系，并给出作品和章节出处。”格式校验与本地文件可用性不等于所有外部Agent已经实测通过。材料持续更新遵循[工程规范](docs/engineering.md#5-markdown检查通过后的两个用途)。
-
-完整Skill的`references/works/`按`marx/`、`engels/`、`marx-engels/`存原著；`catalog.md`定位作品，`reading-guide.md`给出问题与原著章节的阅读路径，自动生成的`chapters.md`提供完整标题层级及原文件行号；按需查找，不必整库加载。Agent使用自己的文件工具读取原文，再形成解释和可追溯引用。材料统一使用UTF-8；Windows命令行若显示乱码，请用UTF-8模式重读，例如`python -X utf8`，再核对引文。
+本应用不再保存另一套Skill入口和导读，也不反向生成外置Skill。材料维护规则在独立仓库，应用只在构建时导入固定Git提交，见[工程规范](docs/engineering.md)。
 
 ## 快速开始（Windows 源码运行）
 
 需要 Git、**Python 3.12.x** 和可用的在线模型 API Key；以下命令在 PowerShell 中执行。当前已有实机验证针对 Windows 11，不宣称其他系统已经适配。
 
-**先了解一个限制：仓库不包含配套作品全文及其原始文件。** 新环境只有源码和 API Key 仍不能启动主界面，还需要下面第 2 步的完整语料包。目前没有一键下载语料或通用资料导入界面；只想阅读代码或运行自动测试，可以跳过语料准备。
+作品全文在独立的原著Skill仓库维护。源码启动前按第2步取得配套材料并生成本地语料包；只阅读代码或运行离线自动测试，可以跳过语料准备。打包应用已随包带有知识库，普通用户不需要执行这些维护命令。
 
 ### 1. 获取代码并安装依赖
 
@@ -49,16 +41,22 @@ py -3.12 -m venv .venv
 
 ### 2. 准备本地语料
 
-源码运行需要当前分支配套的预构建语料包。下列结构默认位于项目根目录，也可以通过环境变量 `MINDSPARK_CORPUS_PACKAGE` 指向其他位置。
+将原著仓库放在应用仓库的同级目录，并检出应用`pyproject.toml`指定的固定提交：
 
-```text
-corpus-package/
-├─ index.db     # 预构建的 SQLite 检索索引
-├─ originals/   # 原始材料
-└─ works/       # 整理后的 Markdown
+```powershell
+git clone https://github.com/rebelll-che/marxism-skill.git ..\marxism-skill
+$skillRevision = .\.venv\Scripts\python.exe -c "import pathlib,tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['tool']['mind-spark']['corpus']['revision'])"
+git -C ..\marxism-skill checkout $skillRevision
+.\.venv\Scripts\python.exe tools/build_local_corpus.py
 ```
 
-v0.2.0 开发分支使用选定的 88 份材料，范围见[当前版本入口](docs/versions/current/README.md)。维护者已有本地选材清单与源文件时，可运行 `.\.venv\Scripts\python.exe tools/build_local_corpus.py` 生成语料包，再将 `MINDSPARK_CORPUS_PACKAGE` 设为命令输出的 `LOCAL_PACKAGE` 路径。该命令使用本地已整理材料，需要先准备清单和源文件。v0.1.0 的运行方式见对应发布标签。
+构建使用当前110份选文，不依赖历史下载缓存或私人的收集清单。命令打印`LOCAL_PACKAGE`和生成路径；将下面的值替换为实际输出路径：
+
+```powershell
+$env:MINDSPARK_CORPUS_PACKAGE = '<LOCAL_PACKAGE输出的完整路径>'
+```
+
+生成包包含`index.db`、`works/`、必要附件及`originals/`中的Markdown编译输入快照。环境变量用于本次源码启动或PyInstaller打包；已有项目根目录`corpus-package/`也可继续使用。工具只生成新包，不覆盖已安装语料或会话。材料升级、验证和交付见[工程规范](docs/engineering.md)。
 
 ### 3. 启动并设置模型
 
@@ -115,11 +113,10 @@ mind-spark/
 ├─ docs/                  # 产品、技术、面试、复盘与版本文档
 │  └─ versions/v0.1.0/    # 已验收版本的设计、实现、验收及重要变更
 ├─ corpus-package/       # 本地语料，不进入 Git
-├─ corpus-collection/    # 新材料的收集与核对，不进入 Git 或程序包
 └─ dist/                 # 本地生成的程序包，不进入 Git
 ```
 
-`.venv/`、构建与测试缓存、`.tmp/`、`dist/`、`corpus-package/` 和 `corpus-collection/` 已由 `.gitignore` 排除。不要把 API Key、个人会话数据库或原始调试日志添加进仓库。部分验收文档引用本机保存的证据文件，这些文件不随源码分发。
+`.venv/`、构建与测试缓存、`.tmp/`、`dist/`和`corpus-package/` 已由 `.gitignore` 排除。不要把 API Key、个人会话数据库或原始调试日志添加进仓库。部分验收文档引用本机保存的证据文件，这些文件不随源码分发。
 
 ## 文档导航
 
@@ -133,4 +130,4 @@ mind-spark/
 
 ## 许可状态
 
-项目尚未选定并添加根目录许可证，不应把上游组件的许可视为整个项目的许可。随源码保留的 [DeepSeek 分词资源许可证](src/mind_spark/llm/deepseek_v41/LICENSE) 适用于对应上游资源；作品全文及原始文件不包含在 Git 仓库中；完整原著Skill在本地生成，见上文。
+项目尚未选定并添加根目录许可证，不应把上游组件的许可视为整个项目的许可。随源码保留的 [DeepSeek 分词资源许可证](src/mind_spark/llm/deepseek_v41/LICENSE) 适用于对应上游资源；作品全文在独立的原著仓库维护，见上文；其来源和许可说明以材料仓库为准。
