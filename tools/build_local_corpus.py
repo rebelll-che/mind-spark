@@ -66,11 +66,19 @@ def _compile_metadata(raw: bytes, digest: str) -> tuple[bytes, str, dict]:
     return block + raw[header.end():], raw[header.end():].decode("utf-8"), metadata
 
 
+def _default_skill_directory(repo: Path) -> Path:
+    source = Path(repo).parent / "marxism-skill"
+    if (source / "SKILL.md").is_file() and (source / "references").is_dir():
+        return source
+    return source / "marxism-skill"
+
+
 def build_local_corpus(repo: Path = REPO, *, skill_directory: Path | None = None,
                        source_revision: str | None = None) -> Path:
     repo = Path(repo).resolve()
-    skill = Path(skill_directory if skill_directory is not None else repo.parent / "marxism-skill/marxism-skill").resolve()
+    skill = Path(skill_directory if skill_directory is not None else _default_skill_directory(repo)).resolve()
     revision = _source_revision(repo, skill, source_revision)
+    source_prefix = skill.relative_to(Path(_git(skill, "rev-parse", "--show-toplevel")))
     references = skill / "references"
     tracked = {Path(name) for name in _git(skill, "ls-files", "-z", "--", "references").split("\0") if name}
     selected = sorted(skill / name for name in tracked
@@ -105,7 +113,7 @@ def build_local_corpus(repo: Path = REPO, *, skill_directory: Path | None = None
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(compiled)
         manifest.append({"work": relative.relative_to("works").as_posix(), "reviewed_sha256": digest,
-                         "source_path": (Path("marxism-skill/references") / relative).as_posix(),
+                         "source_path": (source_prefix / "references" / relative).as_posix(),
                          "sources": [meta["source"]]})
     for relative, source in assets.items():
         destination = target / relative
@@ -127,7 +135,7 @@ def build_local_corpus(repo: Path = REPO, *, skill_directory: Path | None = None
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--skill-directory", type=Path, default=REPO.parent / "marxism-skill/marxism-skill")
+    parser.add_argument("--skill-directory", type=Path, default=_default_skill_directory(REPO))
     parser.add_argument("--source-revision", help="Exact committed Skill SHA; defaults to pyproject.toml")
     args = parser.parse_args(argv)
     target = build_local_corpus(skill_directory=args.skill_directory, source_revision=args.source_revision)

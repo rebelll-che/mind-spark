@@ -168,3 +168,26 @@ def test_ignored_attachment_cannot_be_used_as_a_committed_source(source_skill):
     assert not _git(root, "status", "--porcelain", "--untracked-files=all")
     with pytest.raises(ValueError, match="not in pinned Git snapshot"):
         build_local_corpus(repo, skill_directory=source, source_revision=revision)
+
+@pytest.mark.parametrize("layout", ["nested", "root"])
+def test_default_skill_directory_supports_both_layouts_with_correct_source_paths(source_skill, layout):
+    from tools.build_local_corpus import build_local_corpus
+    repo, source, revision = source_skill
+    git_root = source.parent
+    if layout == "root":
+        (source / "references").rename(git_root / "references")
+        source.rmdir()
+        (git_root / "SKILL.md").write_text("---\nname: marxism-skill\ndescription: Read originals\n---\n", encoding="utf-8")
+        _git(git_root, "add", "-A")
+        _git(git_root, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "root skill")
+        revision = _git(git_root, "rev-parse", "HEAD")
+    target = build_local_corpus(repo, source_revision=revision)
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    prefix = Path("references") if layout == "root" else Path("marxism-skill/references")
+    assert {row["source_path"] for row in manifest["works"]} == {
+        (prefix / "works/marx/same.md").as_posix(),
+        (prefix / "works/engels/same.md").as_posix(),
+    }
+    assert manifest["source"]["revision"] == revision
+    response = SearchSession(target / "index.db").search("剩余价值")
+    assert response.fragments and "剩余劳动" in response.fragments[0].text
