@@ -1,4 +1,5 @@
 """Compile a pinned original-source Skill without a private collection."""
+from datetime import date
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -79,6 +80,69 @@ def test_compilation_preserves_body_and_metadata_except_local_snapshot_reference
     assert doc.metadata.source_sha256 == sha256(raw).hexdigest()
     assert (target / doc.metadata.source_file).read_bytes() == raw
     assert (source / "references/works/marx/same.md").read_bytes() == raw
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
+@pytest.mark.parametrize("retain_description", [False, True])
+def test_slim_header_compiles_to_valid_local_document_without_changing_body(
+    tmp_path, newline, bom, retain_description,
+):
+    from tools.build_local_corpus import _compile_metadata
+
+    metadata = dict(title="手稿", authors=["马克思"], edition="测试版", dates={"written": "1844"},
+                    source="https://example.test/manuscript")
+    if retain_description:
+        metadata.update(text_status="未完成手稿", checked_on="2026-11-10", check_notes="沿用来源记录")
+    body = ("# 正文" + newline + newline + "原著段落。  " + newline + "第二行。末尾无换行").encode("utf-8")
+    raw = bom + ("---" + newline + yaml.safe_dump(metadata, allow_unicode=True).replace("\n", newline) +
+                 "---" + newline).encode("utf-8") + body
+    digest = sha256(raw).hexdigest()
+    before_import = date.today().isoformat()
+
+    compiled, returned_body, returned_metadata = _compile_metadata(raw, digest)
+
+    assert compiled.split(b"---", 2)[2] == raw.split(b"---", 2)[2]
+    assert compiled.startswith(b"\xef\xbb\xbf") == bool(bom)
+    assert returned_body.encode("utf-8") == body
+    assert returned_metadata["source"] == metadata["source"]
+    (tmp_path / "originals").mkdir()
+    (tmp_path / "originals" / f"{digest}.md").write_bytes(raw)
+    work = tmp_path / "works/manuscript.md"
+    work.parent.mkdir()
+    work.write_bytes(compiled)
+    document = load_work_document(work, tmp_path)
+    assert document.metadata.source_file == f"originals/{digest}.md"
+    assert document.metadata.source_sha256 == digest
+    assert document.metadata.source == metadata["source"]
+    if retain_description:
+        assert document.metadata.text_status == "未完成手稿"
+        assert document.metadata.checked_on == "2026-11-10"
+        assert document.metadata.check_notes == "沿用来源记录"
+    else:
+        assert document.metadata.text_status == "原著文本"
+        assert before_import <= document.metadata.checked_on <= date.today().isoformat()
+        assert document.metadata.check_notes is None
+
+
+def test_pinned_skill_build_accepts_slim_and_legacy_headers_together(source_skill):
+    repo, source, _revision = source_skill
+    work = source / "references/works/marx/same.md"
+    raw = work.read_bytes()
+    for field in ("source_file", "source_sha256", "checked_on", "check_notes", "text_status"):
+        raw = b"".join(line for line in raw.splitlines(keepends=True) if not line.startswith(field.encode() + b":"))
+    work.write_bytes(raw)
+    _git(source.parent, "add", ".")
+    _git(source.parent, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "slim header")
+    target = _build((repo, source, _git(source.parent, "rev-parse", "HEAD")))
+
+    assert (target / "originals" / f"{sha256(raw).hexdigest()}.md").read_bytes() == raw
+    assert load_work_document(target / "works/marx/same.md", target).metadata.text_status == "原著文本"
+    assert load_work_document(target / "works/engels/same.md", target).metadata.text_status == "已复核"
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    assert all(row["sources"] == ["https://example.test/original"] for row in manifest["works"])
+    response = SearchSession(target / "index.db").search("剩余价值")
+    assert response.fragments and "剩余劳动" in response.fragments[0].text
 
 
 def test_build_keeps_chinese_and_html_attachments_at_original_relative_paths(source_skill):

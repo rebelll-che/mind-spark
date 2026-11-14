@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 
+from PySide6.QtGui import QTextDocument
 from PySide6.QtWidgets import QLabel
 
 from mind_spark.corpus.indexing import build_index
@@ -118,8 +119,11 @@ checked_on: 2026-11-03
     panel.toggle_button.click()
     assert not panel.cards.isHidden()
     assert not panel.reader_buttons
-    labels = [label.text() for label in panel.cards.findChildren(QLabel)]
-    assert any(seen["text"] in label for label in labels)
+    excerpt = QTextDocument()
+    excerpt.setHtml(panel.cards.findChild(QLabel, "evidenceExcerpt").text())
+    assert excerpt.toPlainText().splitlines() == [
+        line.lstrip(" \t\u3000") for line in seen["text"].splitlines() if line.strip()
+    ]
     reopened.composer.setPlainText("继续解释刚才那一段")
     reopened.send_button.click()
     qtbot.waitUntil(lambda: reopened.active_run_id is None and reopened._worker_thread is None)

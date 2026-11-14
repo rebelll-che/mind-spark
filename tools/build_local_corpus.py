@@ -6,6 +6,7 @@ Originals are complete Markdown compiler-input snapshots, not downloaded PDFs.
 from __future__ import annotations
 
 import argparse
+from datetime import date
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -58,11 +59,29 @@ def _compile_metadata(raw: bytes, digest: str) -> tuple[bytes, str, dict]:
     block = header[0]
     text = block.decode("utf-8-sig")
     metadata = yaml.safe_load(text.split("---", 2)[1])
-    for field, value in ((b"source_file", f"originals/{digest}.md"), (b"source_sha256", digest)):
-        block, count = re.subn(br"(?m)^" + field + br":[^\r\n]*", field + b": " + value.encode("ascii"), block)
-        if count != 1:
-            raise ValueError(f"Skill work needs one {field.decode()} field")
-    # Byte replacements preserve every other field, BOM, newline and original body.
+    if not isinstance(metadata, dict):
+        raise ValueError("Skill work YAML header must be a mapping")
+    local_fields = {"source_file": f"originals/{digest}.md", "source_sha256": digest}
+    if "text_status" not in metadata:
+        local_fields["text_status"] = "原著文本"
+    if "checked_on" not in metadata:
+        # For slim Skill headers this is the local structure-check/import date,
+        # not a claim about when the historical source was reviewed.
+        local_fields["checked_on"] = date.today().isoformat()
+    newline = b"\r\n" if block.split(b"\n", 1)[0].endswith(b"\r") else b"\n"
+    additions = []
+    for field, value in local_fields.items():
+        key = field.encode("ascii")
+        line = key + b": " + value.encode("utf-8")
+        block, count = re.subn(br"(?m)^" + key + br":[^\r\n]*", line, block)
+        if count == 0 and field not in metadata:
+            additions.append(line + newline)
+        elif count != 1:
+            raise ValueError(f"Skill work needs one {field} field")
+        metadata[field] = value
+    closing = block.rfind(b"\n---") + 1
+    block = block[:closing] + b"".join(additions) + block[closing:]
+    # Byte edits preserve every other field, BOM, newline and original body.
     return block + raw[header.end():], raw[header.end():].decode("utf-8"), metadata
 
 

@@ -54,4 +54,4 @@ pythonpath = ["src"]
 
 [tool.mind-spark.corpus]
 repository = "https://github.com/rebelll-che/marxism-skill.git"
-revision = "d8a134210b808f810d59ba9829a100a176eabf67"
+revision = "d2d570595483e0d242d6282a8d6a9c4bc185ce6a"
