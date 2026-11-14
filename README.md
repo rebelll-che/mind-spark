@@ -4,7 +4,7 @@
 
 Mind Spark 是一个基于思想家原始材料的对话应用：帮助初次接触的人理解一种思想，也让已有了解的人通过追问、讨论和质疑深入交流。它希望呈现材料中的思想，而不是冒充历史人物本人。
 
-> 当前源码为 Windows 桌面内部原型 `v0.2.0` 验收候选，见[版本入口](docs/versions/current/README.md)。最近一次已发布版本为 [v0.1.0](docs/versions/v0.1.0/README.md)，以同名 Git 标签为准。应用安装包不上传Git；外置原著Skill在独立仓库维护，见下文。
+> 当前版本为已验收的Windows桌面内部原型 **v0.2.0**，见[版本归档](docs/versions/v0.2.0/README.md)，历史代码以同名Git标签为准。应用安装包不上传Git；外置原著Skill独立维护，见下文。
 
 ## 当前能做什么
 
@@ -14,11 +14,11 @@ Mind Spark 是一个基于思想家原始材料的对话应用：帮助初次接
 - 回答用可点击角标关联原文，下方按材料去重展示依据卡片，查看作品和章节出处。
 - 保存历史会话、回答依据和运行记录；支持长上下文压缩、取消和重试。开发者可查看每次模型请求、响应及工具执行的 Trace。
 
-技术上使用 **Python + PySide6** 构建桌面界面，**SQLite + jieba + FTS5/BM25** 完成本地中文检索，由 **LangGraph** 组织模型和工具调用。先检索小块，再返回相关原文，详细机制见[当前实现方案](docs/versions/current/implementation.md)。
+技术上使用 **Python + PySide6** 构建桌面界面，**SQLite + jieba + FTS5/BM25** 完成本地中文检索，由 **LangGraph** 组织模型和工具调用。先检索小块，再返回相关原文，详细机制见[当前实现方案](docs/versions/v0.2.0/implementation.md)。
 
 ## 对外原著 Skill
 
-原著、阅读指引和对外Skill已独立维护在[marxism-skill](https://github.com/rebelll-che/marxism-skill)。外部Agent直接安装其中完整的`marxism-skill/`文件夹，使用自己的文件工具阅读原著，不需要启动Mind Spark或使用应用的索引。
+原著、阅读指引和对外Skill已独立维护在[marxism-skill](https://github.com/rebelll-che/marxism-skill)。外部Agent将该仓库根目录作为完整Skill安装，使用自己的文件工具阅读原著，不需要启动Mind Spark或使用应用的索引。
 
 本应用不再保存另一套Skill入口和导读，也不反向生成外置Skill。材料维护规则在独立仓库，应用只在构建时导入固定Git提交，见[工程规范](docs/engineering.md)。
 
@@ -111,7 +111,7 @@ mind-spark/
 ├─ src/mind_spark/        # 产品代码、图标和分词资源
 ├─ tests/                 # 自动测试
 ├─ docs/                  # 产品、技术、面试、复盘与版本文档
-│  └─ versions/v0.1.0/    # 已验收版本的设计、实现、验收及重要变更
+│  └─ versions/          # v0.2.0、v0.1.0等已验收版本的冻结文档
 ├─ corpus-package/       # 本地语料，不进入 Git
 └─ dist/                 # 本地生成的程序包，不进入 Git
 ```
@@ -124,7 +124,7 @@ mind-spark/
 - [当前技术结构](docs/architecture.md)：Agent、上下文、检索、依据和 Trace 怎样配合。
 - [技术与开发规范](docs/engineering.md)：材料来源核实、转换、复核和记录的长期工作方法。
 - [项目讲解与面试准备](docs/interview-guide.md)：产品、AI Coding 方法、工程选择和典型问题。
-- [v0.1.0 版本归档](docs/versions/v0.1.0/README.md)：设计、实现、验收结果与已接受的限制。
+- [v0.2.0版本归档](docs/versions/v0.2.0/README.md)：当前版本的设计、实现、验收和限制；[v0.1.0归档](docs/versions/v0.1.0/README.md)保留首版记录。
 - [阶段总结与复盘](docs/retrospectives.md)：已做能力、关键问题和后续改进。
 - [项目协作规则](AGENTS.md)与[管理方法变更](docs/management-log.md)：项目怎样推进、审查与记录。
 
