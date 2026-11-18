@@ -2,7 +2,7 @@
 
 > 状态：Current
 >
-> 当前依据：v0.3.0已实施候选，包含共用表达指南、动态体系简介及134份选定原著；既有LangGraph、检索和历史机制沿用。最近已发布版本仍为v0.2.0；阶段、待批事项和下一步见[当前版本入口](versions/current/README.md)。
+> 适用版本 v0.3.0，包含共用表达指南、动态体系简介及134份选定原著。既有LangGraph、检索和历史机制沿用，项目记录见[版本说明](versions/current/README.md)。
 >
 > 当前源码使用Skill提交`b747c8e8ee60d1195a7e71d6e415b7e3c2fda63e`。回答正文、会话显示和知识库实测范围见[v0.3.0验收](versions/current/acceptance.md)，已发布基线见Git标签v0.2.0。
 
