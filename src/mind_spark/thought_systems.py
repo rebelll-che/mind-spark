@@ -15,7 +15,7 @@ THOUGHT_SYSTEMS = (
     ThoughtSystem(
         DEFAULT_SUBJECT_ID,
         "马克思主义",
-        "回答的知识与理论依据来自马克思、恩格斯著作",
+        "回答的知识与理论依据来自马克思、恩格斯及列宁著作",
     ),
 )
 

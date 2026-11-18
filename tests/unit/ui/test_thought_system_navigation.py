@@ -51,6 +51,9 @@ class LocalModel:
 @pytest.fixture
 def environment(tmp_path, monkeypatch):
     paths = resolve_app_paths(tmp_path)
+    (paths.corpus / "guides/marxism").mkdir(parents=True)
+    (paths.corpus / "guides/expression-guide.md").write_text("共同表达指引", encoding="utf-8")
+    (paths.corpus / "guides/marxism/overview.md").write_text("体系简介", encoding="utf-8")
     initialize_user_database(paths)
     store = ConversationStore(paths.user_db)
     client = LocalModel()
@@ -98,7 +101,7 @@ def test_first_send_stores_one_question_and_passes_system_identity(environment, 
     ]
     request = client.requests[0]
     assert "马克思主义" in request[0]["content"]
-    assert "回答的知识与理论依据来自马克思、恩格斯著作。" in request[0]["content"]
+    assert "回答的知识与理论依据来自马克思、恩格斯及列宁著作。" in request[0]["content"]
     assert "。。" not in request[0]["content"]
     assert "调用 search_corpus" in request[0]["content"]
     assert [message for message in request if message["role"] == "user"] == [

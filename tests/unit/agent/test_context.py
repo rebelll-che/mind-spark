@@ -180,7 +180,8 @@ def test_default_system_prompt_states_evidence_output_boundaries(
     )
 
     prompt = str(plan.messages[0]["content"]).replace("\n", "")
-    assert "基于本地材料构建的马克思主义思想体系对话模型" in prompt
+    assert "基于本地材料构建的思想体系对话模型" in prompt
+    assert "马克思" not in prompt
     assert "不把自己当成历史人物" in prompt
     assert "最终 content 直接输出普通 Markdown 回答" in prompt
     assert "结束标点之后，紧跟 [^fragment_id]" in prompt

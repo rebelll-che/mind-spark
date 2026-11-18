@@ -14,14 +14,20 @@ def test_runtime_file_settings_reach_runner_context_and_client(tmp_path):
                              max_output_tokens=1000, summary_max_output_tokens=300,
                              checker_max_output_tokens=200, connect_timeout_seconds=7,
                              read_timeout_seconds=31)
-    turn, runner = _default_turn(resolve_app_paths(tmp_path), settings, "fake-key", subject_id="marxism",
+    paths = resolve_app_paths(tmp_path)
+    (paths.corpus / "guides/marxism").mkdir(parents=True)
+    (paths.corpus / "guides/expression-guide.md").write_text("共用表达方法标记", encoding="utf-8")
+    (paths.corpus / "guides/marxism/overview.md").write_text("当前体系简介标记", encoding="utf-8")
+    turn, runner = _default_turn(paths, settings, "fake-key", subject_id="marxism",
                                 on_reasoning_delta=lambda _: None, on_reasoning_reset=lambda _: None,
                                 on_status=lambda _: None, is_cancelled=lambda: False)
     assert runner._max_iterations == 3 and runner._max_auto_retries == 2
     assert runner._max_run_seconds == 99 and runner._max_output_tokens == 1000
     context = turn._context_builder
+    assert "共用表达方法标记" in context._system_prompt
+    assert "当前体系简介标记" in context._system_prompt
     assert "马克思主义" in context._system_prompt
-    assert "回答的知识与理论依据来自马克思、恩格斯著作" in context._system_prompt
+    assert "回答的知识与理论依据来自马克思、恩格斯及列宁著作" in context._system_prompt
     assert context._summary_max_output_tokens == 300 and context._max_output_tokens == 1000
     assert context._max_auto_retries == 2
     client = runner._client
@@ -211,3 +217,20 @@ def test_model_failures_explain_whether_settings_can_help() -> None:
     )
     assert failure_needs_settings("provider_error", authentication)
     assert not failure_needs_settings("provider_error", limited)
+
+
+def test_missing_prompt_resources_fail_without_creating_model_client(tmp_path, qtbot, monkeypatch):
+    import mind_spark.ui.worker as module
+    calls = []
+    monkeypatch.setattr(module, "DeepSeekClient", lambda *args: calls.append(args))
+    worker = AgentWorker(resolve_app_paths(tmp_path), ModelSettings(enabled=True), "key", (),
+                         {"role": "user", "content": "你好"}, None, subject_id="marxism")
+    failures = []
+    worker.failed.connect(lambda message, trace, summary: failures.append((message, trace, summary)))
+    worker.run()
+    assert not calls
+    message, trace, summary = failures[0]
+    assert "思想体系资料" in message
+    assert trace[0].payload["code"] == "material_error"
+    assert trace[0].payload["stage"] == "prompt_preparation"
+    assert "expression-guide.md" in str(trace[0].payload)

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mind-spark"
-version = "0.2.0"
+version = "0.3.0"
 description = "A source-grounded desktop agent for dialogue with systems of thought."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -15,6 +15,7 @@ dependencies = [
   "jieba>=0.42,<1",
   "keyring>=25.6,<26",
   "langgraph==1.2.19",
+  "markdown-it-py>=3,<5",
   "openai>=2,<3",
   "pypdf>=6,<7",
   "PySide6>=6.8,<7",
@@ -54,4 +55,4 @@ pythonpath = ["src"]
 
 [tool.mind-spark.corpus]
 repository = "https://github.com/rebelll-che/marxism-skill.git"
-revision = "d2d570595483e0d242d6282a8d6a9c4bc185ce6a"
+revision = "b747c8e8ee60d1195a7e71d6e415b7e3c2fda63e"

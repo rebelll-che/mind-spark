@@ -15,8 +15,8 @@ from mind_spark.agent.runner import (
     AgentRunner,
     TraceEvent,
     TraceKind,
-    build_system_prompt,
 )
+from mind_spark.agent.prompts import PromptResourcesError, build_system_prompt, load_prompt_guides
 from mind_spark.agent.turn import AgentTurn, AgentTurnError, AgentTurnResult
 from mind_spark.llm.client import DeepSeekClient
 from mind_spark.llm.settings import ModelSettings
@@ -41,6 +41,8 @@ def _default_turn(
     is_cancelled: Callable[[], bool],
 ) -> tuple[AgentTurn, AgentRunner]:
     subject = get_thought_system(subject_id)
+    expression_guide, overview = load_prompt_guides(paths.corpus, subject.id)
+    system_prompt = build_system_prompt(subject, expression_guide=expression_guide, overview=overview)
     client = DeepSeekClient(settings, api_key)
     runner = AgentRunner(
         client,
@@ -59,7 +61,7 @@ def _default_turn(
     context = ContextBuilder(
         paths.index_db,
         client,
-        system_prompt=build_system_prompt(subject),
+        system_prompt=system_prompt,
         context_window=settings.context_window,
         max_output_tokens=settings.max_output_tokens,
         redact_values=(api_key,),
@@ -87,6 +89,8 @@ def _safe_failure(
     details: Mapping[str, Any],
 ) -> str:
     if code == AgentErrorCode.MATERIAL_ERROR:
+        if details.get("reason") == "prompt_resources":
+            return "本版思想体系资料缺失或不可读，请使用完整应用包。"
         return "本地材料库暂时不可用，请检查材料库后重试。"
     if code == AgentErrorCode.CONTEXT_ERROR:
         return "当前对话内容过长，请缩短问题后重试。"
@@ -198,19 +202,22 @@ class AgentWorker(QObject):
                 )
         except Exception as error:
             cancelled = self._cancelled.is_set()
+            prompt_error = isinstance(error, PromptResourcesError)
+            code = (AgentErrorCode.CANCELLED if cancelled else
+                    AgentErrorCode.MATERIAL_ERROR if prompt_error else AgentErrorCode.UNEXPECTED_ERROR)
+            details = {"error_type": type(error).__name__}
+            if prompt_error:
+                details.update(reason="prompt_resources", message=str(error))
             trace = (
                 TraceEvent(
                     0,
                     TraceKind.ERROR,
                     int((monotonic() - started) * 1000),
                     {
-                        "stage": stage,
-                        "code": (
-                            AgentErrorCode.CANCELLED.value
-                            if cancelled else AgentErrorCode.UNEXPECTED_ERROR.value
-                        ),
+                        "stage": "prompt_preparation" if prompt_error else stage,
+                        "code": code.value,
                         "message": "运行已取消。" if cancelled else "回答没有完整生成，可以重试。",
-                        "details": {"error_type": type(error).__name__},
+                        "details": details,
                     },
                 ),
             )
@@ -218,7 +225,7 @@ class AgentWorker(QObject):
                 self.cancelled.emit(trace, None)
             else:
                 self.failed.emit(
-                    _safe_failure(AgentErrorCode.UNEXPECTED_ERROR, {}),
+                    _safe_failure(code, details),
                     trace,
                     None,
                 )

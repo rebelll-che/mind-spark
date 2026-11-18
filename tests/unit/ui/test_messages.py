@@ -4,10 +4,17 @@ import pytest
 
 from mind_spark.agent.runner import TraceEvent
 from PySide6.QtCore import QPoint, Qt, QUrl
-from PySide6.QtGui import QFont, QKeySequence, QPaintEvent, QTextCursor
+from PySide6.QtGui import QFont, QKeySequence, QPaintEvent
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QToolButton, QScrollArea
 
-from mind_spark.ui.messages import AssistantMessage, ReasoningPanel, RunStateMessage, TraceDialog
+from mind_spark.ui.messages import (
+    AssistantMessage,
+    ReasoningPanel,
+    RunStateMessage,
+    TraceDialog,
+    _render_answer,
+)
 
 
 def test_assistant_message_shows_answer_and_folded_evidence_without_ids(qtbot) -> None:
@@ -415,54 +422,135 @@ def test_inline_citations_open_deduplicated_material_cards(qtbot) -> None:
     qtbot.addWidget(message)
     message.resize(650, 450)
     message.show()
-    browser = message.answer_label
     panel = message.evidence_panel
     assert "frag_" not in message.visible_text()
-    assert "frag_" not in browser.toPlainText()
-    assert "¹, ²" in browser.toPlainText()
+    assert "frag_" not in message.answer_label.toPlainText()
+    assert "1, 2" in message.answer_label.toPlainText()
     assert panel.cards.layout().count() == 2
     assert panel.cards.isHidden()
 
-    cursor = browser.document().find("²")
-    start = cursor.selectionStart()
-    cursor.setPosition(start)
-    left = browser.cursorRect(cursor)
-    cursor.movePosition(QTextCursor.MoveOperation.Right)
-    right = browser.cursorRect(cursor)
-    point = QPoint((left.x() + right.x()) // 2, left.center().y())
-    assert browser.anchorAt(point) == "evidence:2"
-    qtbot.mouseClick(browser.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    message.answer_label.citation_activated.emit(QUrl("evidence:2"))
     assert not panel.cards.isHidden()
     target = panel.cards.layout().itemAt(1).widget()
     assert target.property("highlighted")
-
-    browser.selectAll()
-    browser.copy()
-    assert "第二句" in QApplication.clipboard().text()
-    assert "frag_" not in QApplication.clipboard().text()
 
 
 def test_answer_markdown_renders_but_literal_html_remains_visible(qtbot) -> None:
     message = AssistantMessage("**关键观点**\n\n<b>字面标签</b>")
     qtbot.addWidget(message)
     assert message.answer_label.toPlainText() == "关键观点\n<b>字面标签</b>"
-    cursor = message.answer_label.document().find("关键观点")
-    assert cursor.charFormat().fontWeight() >= QFont.Weight.Bold
-    assert not message.answer_label.openExternalLinks()
+    page_html, _ = _render_answer("**关键观点**\n\n<b>字面标签</b>", {})
+    assert "<strong>关键观点</strong>" in page_html
+    assert "<b>字面标签</b>" not in page_html  # literal HTML stays escaped, inert text
+    assert "&lt;b&gt;字面标签&lt;/b&gt;" in page_html
+    assert "<script" not in page_html
 
 
-def test_answer_height_tracks_wrapping_without_inner_scrollbars(qtbot) -> None:
-    message = AssistantMessage("这是一段比较长的回答，需要在变窄时保持内容完整。" * 30)
+def test_markdown_comparison_table_renders_rows_with_citations() -> None:
+    identifier = "frag_1234567890abcdef"
+    answer = f"| 作品 | 主题 |\n| --- | --- |\n| 国家与革命[^{identifier}] | 国家理论 |"
+
+    page_html, plain_text = _render_answer(answer, {identifier: 1})
+
+    assert "<table>" in page_html
+    assert "<th>作品</th>" in page_html
+    assert '<td>国家与革命<sup class="citation"><a href="evidence:1">1</a></sup></td>' in page_html
+    assert "国家与革命1" in plain_text
+
+
+def test_citations_in_markdown_link_titles_leave_the_link_intact() -> None:
+    identifier = "frag_1234567890abcdef"
+    answer = f'[章节](https://example.com/ "章节说明 [^{identifier}]")和依据[^{identifier}]'
+
+    page_html, plain_text = _render_answer(answer, {identifier: 1})
+
+    assert f'<a href="https://example.com/" title="章节说明 [^{identifier}]">章节</a>' in page_html
+    assert page_html.count('<sup class="citation">') == 1
+    assert plain_text == "章节和依据1"
+
+
+@pytest.mark.parametrize("answer, emphasized", [
+    ("**效率提高了，省下来的时间却不归你支配——这是问题的关键。**工具把一件活压缩了。",
+     "效率提高了，省下来的时间却不归你支配——这是问题的关键。"),
+    ("这是**“重点”**后面的解释。", "“重点”"),
+    ("这是**（重点）**后面的解释。", "（重点）"),
+    ("这是**重点。**Next", "重点。"),
+])
+def test_chinese_emphasis_beside_punctuation_renders_without_changing_text(answer, emphasized):
+    page_html, plain = _render_answer(answer, {})
+    assert f"<strong>{emphasized}</strong>" in page_html
+    assert plain == answer.replace("**", "")
+
+
+@pytest.mark.parametrize("answer, literal", [
+    (r"\*\*重点。\*\*继续", "**重点。**继续"),
+    ("`**重点。**继续`", "**重点。**继续"),
+    ("```text\n**重点。**继续\n```", "**重点。**继续"),
+    ("**foo.**bar", "**foo.**bar"),
+    ("中__文。__继续", "中__文。__继续"),
+])
+def test_chinese_emphasis_keeps_literal_markers_and_english_rules(answer, literal):
+    page_html, plain = _render_answer(answer, {})
+    assert "<strong>" not in page_html
+    assert plain == literal
+
+
+def test_citation_link_is_the_only_navigation_the_answer_page_allows(qtbot) -> None:
+    message = AssistantMessage("正式回答")
     qtbot.addWidget(message)
-    message.resize(800, 600)
-    message.show()
-    qtbot.wait(20)
-    wide_height = message.answer_label.height()
-    message.resize(350, 600)
-    qtbot.wait(20)
-    assert message.answer_label.height() > wide_height
-    assert message.answer_label.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-    assert message.answer_label.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    page = message.answer_label.page()
+    received: list[QUrl] = []
+    page.citation_activated.connect(received.append)
+
+    allowed = page.acceptNavigationRequest(
+        QUrl("evidence:1"), QWebEnginePage.NavigationType.NavigationTypeLinkClicked, True,
+    )
+    assert allowed is False
+    assert received == [QUrl("evidence:1")]
+
+    received.clear()
+    blocked = page.acceptNavigationRequest(
+        QUrl("https://example.com"), QWebEnginePage.NavigationType.NavigationTypeLinkClicked, True,
+    )
+    assert blocked is False
+    assert received == []
+    assert page.settings().testAttribute(
+        QWebEngineSettings.WebAttribute.LocalStorageEnabled
+    ) is False
+
+
+def test_answer_height_follows_actual_browser_reflow_in_both_directions(qtbot) -> None:
+    # Run with QT_QPA_PLATFORM=windows for native viewport/compositor coverage.
+    # The former mock-only test hid a real ordering bug: resizeEvent queried
+    # the OLD Chromium layout and nothing measured again after reflow.
+    message = AssistantMessage("这是一段比较长的回答，需要在变窄时保持内容完整。" * 80)
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(message)
+    qtbot.addWidget(scroll)
+    scroll.resize(1050, 650)
+    scroll.show()
+    answer = message.answer_label
+    qtbot.waitUntil(lambda: answer.height() > 100, timeout=8000)
+    wide_height = answer.height()
+    scroll.resize(500, 650)
+    qtbot.waitUntil(lambda: answer.height() > wide_height * 1.5, timeout=3000)
+    scroll.resize(1050, 650)
+    qtbot.waitUntil(lambda: abs(answer.height() - wide_height) <= 2, timeout=3000)
+
+
+def test_answer_applies_the_measured_height_once_rounded(qtbot) -> None:
+    message = AssistantMessage("正式回答")
+    qtbot.addWidget(message)
+    message.answer_label._apply_height(123.4)
+    assert message.answer_label.height() == 124
+    message.answer_label._apply_height("not a number")
+    assert message.answer_label.height() == 124
+
+
+def test_answer_page_disables_its_own_internal_scrollbar(qtbot) -> None:
+    page_html, _ = _render_answer("正文", {})
+    assert "overflow: hidden" in page_html
 
 
 def test_citation_scrolls_to_top_of_a_long_material_card(qtbot) -> None:
@@ -482,7 +570,7 @@ def test_citation_scrolls_to_top_of_a_long_material_card(qtbot) -> None:
     qtbot.addWidget(scroll)
     scroll.show()
     qtbot.wait(20)
-    message.answer_label.anchorClicked.emit(QUrl("evidence:1"))
+    message.answer_label.citation_activated.emit(QUrl("evidence:1"))
     qtbot.wait(40)
     heading = message.evidence_panel.findChild(QLabel, "evidenceHeading")
     point = heading.mapTo(scroll.viewport(), QPoint(0, 0))
@@ -498,24 +586,16 @@ def test_citation_inside_markdown_code_is_a_clickable_number(qtbot, wrapper) -> 
     else:
         fence = chr(96) * 3
         answer = fence + "text\n" + content + "\n" + fence
+    page_html, plain_text = _render_answer(answer, {identifier: 1})
+    assert "frag_" not in plain_text
+    assert "evidence:" not in plain_text
+    assert '<sup class="citation"><a href="evidence:1">1</a></sup>' in page_html
+
     message = AssistantMessage(answer, ({"fragments": [{
         "fragment_id": identifier, "title": "原文", "text": "材料",
     }]},))
     qtbot.addWidget(message)
-    message.resize(650, 300)
-    message.show()
-    browser = message.answer_label
-    assert "frag_" not in browser.toPlainText()
-    assert "evidence:" not in browser.toPlainText()
-    cursor = browser.document().find("¹")
-    assert not cursor.isNull()
-    cursor.setPosition(cursor.selectionStart())
-    left = browser.cursorRect(cursor)
-    cursor.movePosition(QTextCursor.MoveOperation.Right)
-    right = browser.cursorRect(cursor)
-    point = QPoint((left.x() + right.x()) // 2, left.center().y())
-    assert browser.anchorAt(point) == "evidence:1"
-    qtbot.mouseClick(browser.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    message.answer_label.citation_activated.emit(QUrl("evidence:1"))
     assert not message.evidence_panel.cards.isHidden()
     assert message.evidence_panel.cards.layout().itemAt(0).widget().property("highlighted")
 
@@ -531,4 +611,4 @@ def test_citation_placeholder_does_not_replace_original_answer_text(qtbot) -> No
     )
     qtbot.addWidget(message)
     assert literal in message.answer_label.toPlainText()
-    assert message.answer_label.toPlainText().endswith("¹")
+    assert message.answer_label.toPlainText().endswith("1")

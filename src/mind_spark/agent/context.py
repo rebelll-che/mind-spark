@@ -14,10 +14,10 @@ from mind_spark.agent.runner import (
     AgentErrorCode,
     AgentRunError,
     SEARCH_TOOL,
-    SYSTEM_PROMPT,
     provider_retry_delay,
     provider_error_details,
 )
+from mind_spark.agent.prompts import SYSTEM_PROMPT
 from mind_spark.llm.client import ModelRequestCancelled, SummaryResult
 from mind_spark.retrieval.search import (
     CorpusFragment,

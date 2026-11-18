@@ -545,6 +545,7 @@ class MainWindow(QMainWindow):
                 widget.hide()
                 widget.deleteLater()
         self._message_widgets.clear()
+        self._visible_message_keys.clear()
 
     def _reuse_message(self, key: tuple[str, str], create: Callable[[], QWidget]) -> None:
         widget = self._message_widgets.get(key)
@@ -570,8 +571,9 @@ class MainWindow(QMainWindow):
             return
         conversation_id = self.current_conversation_id
         if conversation_id is None:
-            self._clear_messages()
-            self._rendered_conversation_id = None
+            # The stack hides the last chat. Keep its loaded browser pages so
+            # returning from welcome does not destroy/reload every answer.
+            # Selecting another chat still releases them in the normal path.
             self.content_stack.setCurrentWidget(self.welcome_page)
             self.identity_label.setText("与思想对话")
             self.identity_note.setText("从一个问题开始，理解、追问，也可以提出不同意见。")
@@ -1157,6 +1159,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "未能删除", "删除失败，请重试。")
             return
         self._drafts.pop(conversation_id, None)
+        if conversation_id == self._rendered_conversation_id:
+            self._clear_messages()
+            self._rendered_conversation_id = None
         if conversation_id == self.current_conversation_id:
             self.show_welcome(remember_current=False)
             self.reload_conversations()

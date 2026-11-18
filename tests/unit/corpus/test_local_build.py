@@ -36,6 +36,8 @@ def source_skill(tmp_path):
         path = refs / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
+    (refs / "expression-guide.md").write_bytes("共同表达，指导独有词。\r\n".encode("utf-8"))
+    (refs / "overview.md").write_bytes("马克思主义介绍，导航独有词。\n".encode("utf-8"))
     _git(source, "init", "-b", "main")
     _git(source, "config", "core.autocrlf", "false")
     _git(source, "add", ".")
@@ -255,3 +257,34 @@ def test_default_skill_directory_supports_both_layouts_with_correct_source_paths
     assert manifest["source"]["revision"] == revision
     response = SearchSession(target / "index.db").search("剩余价值")
     assert response.fragments and "剩余劳动" in response.fragments[0].text
+
+
+def test_guides_are_copied_from_the_same_snapshot_without_becoming_search_material(source_skill):
+    _repo, source, revision = source_skill
+    target = _build(source_skill)
+    assert (target / "guides/expression-guide.md").read_bytes() == (source / "references/expression-guide.md").read_bytes()
+    assert (target / "guides/marxism/overview.md").read_bytes() == (source / "references/overview.md").read_bytes()
+    assert not SearchSession(target / "index.db").search("指导独有词 导航独有词").fragments
+    assert json.loads((target / "manifest.json").read_text(encoding="utf-8"))["source"]["revision"] == revision
+
+
+@pytest.mark.parametrize("problem", ["missing", "empty", "ignored"])
+def test_invalid_guide_cannot_produce_a_candidate_package(source_skill, problem):
+    from tools.build_local_corpus import build_local_corpus
+    repo, source, _revision = source_skill
+    path = source / "references/overview.md"
+    git_root = source.parent
+    if problem == "missing":
+        path.unlink()
+    elif problem == "empty":
+        path.write_bytes(b" ")
+    else:
+        relative = path.relative_to(git_root).as_posix()
+        _git(git_root, "rm", "--cached", "--", relative)
+        (git_root / ".gitignore").write_text(relative + "\n", encoding="utf-8")
+    _git(git_root, "add", "-A")
+    _git(git_root, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "guide fixture")
+    revision = _git(git_root, "rev-parse", "HEAD")
+    with pytest.raises((ValueError, FileNotFoundError), match="overview.md"):
+        build_local_corpus(repo, skill_directory=source, source_revision=revision)
+    assert not (repo / ".tmp/corpus-builds").exists()

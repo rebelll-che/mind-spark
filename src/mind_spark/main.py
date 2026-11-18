@@ -21,6 +21,7 @@ from mind_spark.storage.conversations import ConversationStore
 from mind_spark.storage.database import initialize_user_database
 from mind_spark.ui.icons import load_application_icon
 from mind_spark.ui.main_window import MainWindow
+from mind_spark.ui.messages import configure_answer_rendering, prepare_answer_renderer
 from mind_spark.ui.style import APP_STYLE, WindowChromeEventFilter
 
 
@@ -57,12 +58,15 @@ def create_main_window(paths: AppPaths | None = None) -> MainWindow:
         logging.getLogger("mind_spark").info(
             "recovered %d interrupted run(s)", recovered
         )
-    return MainWindow(resolved_paths, store)
+    window = MainWindow(resolved_paths, store)
+    prepare_answer_renderer(window)
+    return window
 
 
 def main() -> int:
     """Start the desktop application."""
 
+    configure_answer_rendering()
     application = QApplication(sys.argv)
     configure_application_appearance(application)
     paths: AppPaths | None = None

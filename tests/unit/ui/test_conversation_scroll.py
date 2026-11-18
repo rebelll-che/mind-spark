@@ -1,7 +1,9 @@
 """Keep reading in place while the run grows or finishes; no online API."""
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, Qt, QUrl
-from PySide6.QtWidgets import QApplication, QLabel, QToolButton
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLabel, QToolButton, QMessageBox
+import shiboken6
 from mind_spark.agent.final_response import EvidenceClaim, FinalResponse
 from mind_spark.agent.turn import AgentTurnResult
 from mind_spark.paths import resolve_app_paths
@@ -15,9 +17,15 @@ ANSWER = "\n\n".join(["已有回答中的一段内容，用来保留用户的阅
 
 
 def settle():
+    # Each answer bubble measures its height via an async round trip to the
+    # separate QtWebEngineProcess; processEvents() alone never lets real wall
+    # time pass for that reply to arrive, so this also does a few short,
+    # event-pumping waits (QTest.qWait), not just a tight event-loop spin.
     for _ in range(10):
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         QApplication.processEvents()
+    for _ in range(10):
+        QTest.qWait(30)
 
 
 @pytest.fixture
@@ -73,6 +81,37 @@ def test_history_and_completed_answer_follow_bottom(reading):
     complete(window)
     assert bar.value() == bar.maximum()
     assert not window.findChild(QToolButton, "scrollToBottomButton").isVisible()
+
+
+def test_welcome_round_trip_keeps_the_loaded_answer_page(reading):
+    window, chat = reading
+    original = window.message_container.findChildren(AssistantMessage)[0]
+    original.evidence_panel.toggle_button.click()
+    window.show_welcome()
+    settle()
+    assert window.welcome_page.isVisible()
+    window.reload_conversations(select_id=chat.id)
+    settle()
+    reopened = window.message_container.findChildren(AssistantMessage)[0]
+    assert reopened is original, "reopening the same chat must not reload its browser pages"
+    assert reopened.evidence_panel.cards.isVisible()
+    other = window.store.create_conversation("另一会话")
+    window.reload_conversations(select_id=other.id)
+    settle()
+    assert not shiboken6.isValid(original), "only the most recently displayed chat is retained"
+
+
+def test_deleting_a_chat_while_on_welcome_releases_its_answer_views(reading, monkeypatch):
+    window, chat = reading
+    original = window.message_container.findChildren(AssistantMessage)[0]
+    window.show_welcome()
+    settle()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+    window.delete_conversation(chat.id)
+    settle()
+    assert window.welcome_page.isVisible()
+    assert window.store.get_conversation(chat.id) is None
+    assert not shiboken6.isValid(original)
 
 
 def test_reading_and_open_material_survive_final_answer(reading):
@@ -168,7 +207,7 @@ def test_welcome_short_chat_and_switching_history(reading):
 def test_only_material_description_is_shown(reading):
     window, _chat = reading
     labels = [label.text() for label in window.findChildren(QLabel)]
-    assert window.identity_note.text() == "回答的知识与理论依据来自马克思、恩格斯著作。"
+    assert window.identity_note.text() == "回答的知识与理论依据来自马克思、恩格斯及列宁著作。"
     assert not any("本地语料" in text or "历史回答保留" in text or "当前可用体系已选中" in text for text in labels)
 
 

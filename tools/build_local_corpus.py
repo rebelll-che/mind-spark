@@ -104,6 +104,18 @@ def build_local_corpus(repo: Path = REPO, *, skill_directory: Path | None = None
                       if name.is_relative_to(Path("references/works")) and name.suffix == ".md")
     if not selected:
         raise ValueError("No original-source Skill works were found")
+    guides = []
+    for source_name, output_name in (
+        ("expression-guide.md", "guides/expression-guide.md"),
+        ("overview.md", "guides/marxism/overview.md"),
+    ):
+        relative = Path("references") / source_name
+        if relative not in tracked:
+            raise ValueError(f"Guide is not in pinned Git snapshot: {relative}")
+        raw = (references / source_name).read_bytes()
+        if not raw.decode("utf-8-sig").strip():
+            raise ValueError(f"Guide is empty: {relative}")
+        guides.append((Path(output_name), raw))
     prepared = []
     digest_builder = sha256()
     for path in selected:
@@ -121,7 +133,7 @@ def build_local_corpus(repo: Path = REPO, *, skill_directory: Path | None = None
             raise ValueError(f"Attachment is not in pinned Git snapshot: {relative}")
     build_root = repo / ".tmp/corpus-builds"
     build_root.mkdir(parents=True, exist_ok=True)
-    target = Path(tempfile.mkdtemp(prefix="mindspark-v020-corpus-", dir=build_root)) / "corpus-package"
+    target = Path(tempfile.mkdtemp(prefix="mindspark-corpus-", dir=build_root)) / "corpus-package"
     (target / "works").mkdir(parents=True)
     (target / "originals").mkdir()
     print("LOCAL_PACKAGE", target, flush=True)
@@ -138,6 +150,10 @@ def build_local_corpus(repo: Path = REPO, *, skill_directory: Path | None = None
         destination = target / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
+    for relative, raw in guides:
+        destination = target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(raw)
     result = build_index(target / "works", target / "index.db", target)
     with sqlite3.connect(target / "index.db") as db:
         assert db.execute("PRAGMA quick_check").fetchone()[0] == "ok"

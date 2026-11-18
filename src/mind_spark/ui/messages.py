@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer
+from markdown_it import MarkdownIt
+from markdown_it.rules_inline import emphasis
+from markdown_it.rules_inline.state_inline import StateInline
+
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -18,9 +24,10 @@ from PySide6.QtGui import (
     QPainter,
     QShortcut,
     QTextCursor,
-    QTextDocument,
-    QTextOption,
 )
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -33,7 +40,6 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QScrollArea,
-    QTextBrowser,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -233,79 +239,248 @@ class ReasoningPanel(QFrame):
 
 
 _CITATION_GROUP = re.compile(f"(?:{CITATION_MARKER.pattern})+")
-_SUPERSCRIPT_DIGITS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+# MarkdownIt escapes angle brackets in both text and attributes. Match each
+# generated tag as a whole so its attribute values stay untouched.
+_HTML_TAG_OR_CITATION = re.compile(rf"<[^>]*>|(?P<citation>{_CITATION_GROUP.pattern})")
+
+# html=False: raw HTML and script-looking text in the model's own answer must
+# render as literal, inert text, never be interpreted. Citations are inserted
+# afterwards as trusted markup, not by relaxing this flag.
+_MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable("table")
 
 
-class _AnswerText(QTextBrowser):
-    """Render Markdown and links at the document's full wrapped height."""
+def _cjk_emphasis(state: StateInline, silent: bool) -> bool:
+    """Allow star emphasis beside CJK text/punctuation without rewriting text.
+
+    CommonMark rejects ``**中文。**继续`` because of its punctuation boundary.
+    Extend only that boundary, retaining the parser's escaping, code handling,
+    delimiter pairing and underscore rules. This is the local CJK subset of
+    https://github.com/tats-u/markdown-cjk-friendly/blob/main/specification.md.
+    """
+    start = state.pos
+    first_delimiter = len(state.delimiters)
+    if not emphasis.tokenize(state, silent):
+        return False
+    if state.src[start] != "*":
+        return True
+
+    before = state.src[start - 1] if start else " "
+    after = state.src[state.pos] if state.pos < state.posMax else " "
+
+    def is_cjk(character: str) -> bool:
+        return (
+            unicodedata.east_asian_width(character) in ("W", "F", "H")
+            and unicodedata.category(character)[0] in "LNP"
+        )
+
+    cjk_before, cjk_after = is_cjk(before), is_cjk(after)
+    for delimiter in state.delimiters[first_delimiter:]:
+        delimiter.open |= not after.isspace() and (
+            cjk_before or (cjk_after and unicodedata.category(after).startswith("P"))
+        )
+        delimiter.close |= not before.isspace() and (
+            cjk_after or (cjk_before and unicodedata.category(before).startswith("P"))
+        )
+    return True
+
+
+_MARKDOWN.inline.ruler.at("emphasis", _cjk_emphasis)
+
+_ANSWER_PAGE_TEMPLATE = """<!doctype html><html><head><meta charset="utf-8"><style>
+html, body {{ margin: 0; padding: 0; overflow: hidden; background: transparent; }}
+body {{
+  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  font-size: 14px; line-height: 1.48; color: #272521; overflow-wrap: anywhere;
+}}
+h1, h2, h3, h4, h5, h6 {{ font-weight: 600; margin: 16px 0 6px; }}
+h1 {{ font-size: 19px; margin-top: 0; }}
+h2 {{ font-size: 17px; }}
+h3, h4, h5, h6 {{ font-size: 15px; }}
+p {{ margin: 10px 0; }}
+p:first-child {{ margin-top: 0; }}
+p:last-child {{ margin-bottom: 0; }}
+strong {{ font-weight: 600; }}
+blockquote {{
+  margin: 10px 0; padding: 10px 14px; background: #f7f3eb; color: #4f4a43;
+  border-left: 3px solid #934b3e; border-radius: 0 6px 6px 0;
+}}
+blockquote p {{ margin: 4px 0; }}
+ul, ol {{ margin: 10px 0; padding-left: 22px; }}
+li {{ margin: 4px 0; }}
+table {{ border-collapse: collapse; margin: 10px 0; }}
+th, td {{ border: 1px solid #e7dfd3; padding: 5px 9px; text-align: start; }}
+th {{ background: #f7f3eb; font-weight: 600; }}
+code {{
+  font-family: "Cascadia Mono", Consolas, "Courier New", monospace;
+  font-size: 0.92em; background: #eee8de; padding: 1px 5px; border-radius: 4px;
+}}
+pre {{ background: #eee8de; padding: 10px 12px; border-radius: 8px; margin: 10px 0; overflow-x: auto; }}
+pre code {{ background: transparent; padding: 0; }}
+a {{ color: #934b3e; text-decoration: none; }}
+sup.citation a {{
+  color: #b5452c; text-decoration: none; font-weight: 600; font-size: 0.78em;
+}}
+</style></head><body>{body}</body></html>"""
+
+
+def _citation_markup(numbers: Sequence[int]) -> str:
+    """Trusted replacement for a run of ``[^frag_id]`` markers: real anchors."""
+
+    parts = [
+        f'<sup class="citation"><a href="evidence:{number}">{number}</a></sup>'
+        for number in numbers
+    ]
+    return ", ".join(parts)
+
+
+def _citation_plain(numbers: Sequence[int]) -> str:
+    return ", ".join(str(number) for number in numbers)
+
+
+def _render_answer(
+    answer: str, fragment_numbers: Mapping[str, int],
+) -> tuple[str, str]:
+    """Return (page_html, plain_text) for an answer; never executes model text."""
+
+    def replace_group(group: re.Match[str]) -> str:
+        citation = group.group("citation")
+        if citation is None:
+            return group.group(0)
+        numbers = [
+            fragment_numbers[identifier]
+            for identifier in CITATION_MARKER.findall(citation)
+            if identifier in fragment_numbers
+        ]
+        return _citation_markup(numbers) if numbers else ""
+
+    body = _HTML_TAG_OR_CITATION.sub(replace_group, _MARKDOWN.render(answer))
+    page_html = _ANSWER_PAGE_TEMPLATE.format(body=body)
+
+    def replace_group_plain(group: re.Match[str]) -> str:
+        numbers = [
+            fragment_numbers[identifier]
+            for identifier in CITATION_MARKER.findall(group.group(0))
+            if identifier in fragment_numbers
+        ]
+        return _citation_plain(numbers) if numbers else ""
+
+    plain_text = _extract_plain_text(_MARKDOWN.parse(_CITATION_GROUP.sub(replace_group_plain, answer)))
+    return page_html, plain_text
+
+
+def _extract_plain_text(tokens: Sequence[Any]) -> str:
+    """Approximate the reading-order plain text of parsed Markdown tokens."""
+
+    lines: list[str] = []
+
+    def inline_text(token: Any) -> str:
+        pieces: list[str] = []
+        for child in token.children or ():
+            if child.type in ("text", "code_inline"):
+                pieces.append(child.content)
+            elif child.type in ("softbreak", "hardbreak"):
+                pieces.append("\n")
+        return "".join(pieces)
+
+    for token in tokens:
+        if token.type == "inline":
+            lines.append(inline_text(token))
+        elif token.type in ("fence", "code_block"):
+            lines.append(token.content.rstrip("\n"))
+
+    return "\n".join(line for line in lines if line != "") if lines else "\n".join(lines)
+
+
+class _CitationPage(QWebEnginePage):
+    """Blocks all navigation; a click on a citation link is reported, not followed."""
+
+    citation_activated = Signal(QUrl)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        # JavaScript stays on: measuring content height for auto-resize needs
+        # page().runJavaScript(), which Qt silently drops when JS is disabled.
+        # _render_answer() escapes raw HTML. The generated Markdown tags may
+        # include links and images, and citations are inserted into text only.
+        settings = self.settings()
+        settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard, False)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalStorageEnabled, False)
+
+    def acceptNavigationRequest(self, url, nav_type, is_main_frame) -> bool:  # noqa: N802
+        # setHtml()'s own initial load is a navigation too, reported with a
+        # different type; only an actual link click should ever be blocked.
+        if nav_type != QWebEnginePage.NavigationType.NavigationTypeLinkClicked:
+            return True
+        if url.scheme() == "evidence":
+            self.citation_activated.emit(url)
+        return False
+
+
+class _AnswerText(QWebEngineView):
+    """Render Markdown at the document's full content height, via real CSS."""
+
+    citation_activated = Signal(QUrl)
 
     def __init__(
         self, answer: str, fragment_numbers: Mapping[str, int], parent: QWidget,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("answerText")
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setOpenLinks(False)
-        self.setOpenExternalLinks(False)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-            | Qt.TextInteractionFlag.TextSelectableByKeyboard
-            | Qt.TextInteractionFlag.LinksAccessibleByMouse
-            | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
-        )
-        self.setStyleSheet(
-            "QTextBrowser#answerText { background: transparent; border: none; padding: 0; }"
-        )
-        self.document().setDocumentMargin(0)
-        self.document().setDefaultStyleSheet(
-            "a { color: #934b3e; text-decoration: none; }"
-        )
-        prefix = "MINDSPARKCITATION"
-        while prefix in answer:
-            prefix += "X"
-        references: list[tuple[str, int]] = []
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        page = _CitationPage(self)
+        page.setBackgroundColor(QColor("#f6f2ea"))
+        page.citation_activated.connect(self.citation_activated)
+        self.setPage(page)
+        page_html, self._plain_text = _render_answer(answer, fragment_numbers)
+        self.setFixedHeight(1)
+        page.loadFinished.connect(self._fit_height)
+        # QWidget's resizeEvent runs BEFORE Chromium reflows. Querying there
+        # can leave the old height indefinitely, until another window resize.
+        # This signal arrives after the browser's content size actually changes.
+        page.contentsSizeChanged.connect(self._fit_height)
+        page.setHtml(page_html)
 
-        def reserve_citations(group: re.Match[str]) -> str:
-            placeholders = []
-            for citation in CITATION_MARKER.finditer(group.group(0)):
-                number = fragment_numbers.get(citation.group(1))
-                if number is not None:
-                    placeholder = f"{prefix}{len(references)}END"
-                    references.append((placeholder, number))
-                    placeholders.append(placeholder)
-            return ", ".join(placeholders)
+    def toPlainText(self) -> str:
+        return self._plain_text
 
-        self.document().setMarkdown(
-            _CITATION_GROUP.sub(reserve_citations, answer),
-            QTextDocument.MarkdownFeature.MarkdownDialectGitHub
-            | QTextDocument.MarkdownFeature.MarkdownNoHTML,
-        )
-        for placeholder, number in references:
-            cursor = self.document().find(placeholder)
-            if cursor.isNull():
-                continue
-            citation_format = cursor.charFormat()
-            citation_format.setAnchor(True)
-            citation_format.setAnchorHref(f"evidence:{number}")
-            citation_format.setForeground(QColor("#b5452c"))
-            citation_format.setFontWeight(QFont.Weight.DemiBold)
-            citation_format.setFontUnderline(False)
-            cursor.insertText(str(number).translate(_SUPERSCRIPT_DIGITS), citation_format)
-        self.document().documentLayout().documentSizeChanged.connect(self._fit_height)
-        self._fit_height()
+    def _fit_height(self, _size_or_ok: object = None) -> None:
+        self.page().runJavaScript("document.body.scrollHeight", self._apply_height)
 
-    def _fit_height(self, *_args) -> None:
-        height = math.ceil(self.document().size().height()) + 2 * self.frameWidth()
-        self.setFixedHeight(max(1, height))
+    def _apply_height(self, height: object) -> None:
+        try:
+            pixels = max(1, math.ceil(float(height)))
+        except (TypeError, ValueError):
+            return
+        if pixels != self.height():
+            self.setFixedHeight(pixels)
 
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        super().resizeEvent(event)
-        self.document().setTextWidth(self.viewport().width())
-        self._fit_height()
+
+def configure_answer_rendering() -> None:
+    """Use raster composition for this app's static HTML answer surfaces.
+
+    Call before the first Quick/WebEngine view. GPU-backed answer textures
+    left black areas during interactive resize on the Windows acceptance
+    machine; the software comparison removed them without changing CSS.
+    """
+    QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.Software)
+    flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+    if "--disable-gpu" not in flags.split():
+        os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = f"{flags} --disable-gpu".strip()
+
+
+def prepare_answer_renderer(parent: QWidget) -> None:
+    """Initialize the first browser surface before its native window is shown.
+
+    Adding the first WebEngine view to an already visible raster window can
+    recreate that window to enable GPU composition, pausing the first click.
+    This empty, local view is discarded; no conversation is loaded or cached.
+    """
+    bootstrap = _AnswerText("", {}, parent)
+    bootstrap.hide()
+    bootstrap.deleteLater()
 
 
 class AssistantMessage(QFrame):
@@ -349,7 +524,7 @@ class AssistantMessage(QFrame):
         self.answer_label = _AnswerText(
             answer, self.evidence_panel.fragment_numbers, self,
         )
-        self.answer_label.anchorClicked.connect(self._open_citation)
+        self.answer_label.citation_activated.connect(self._open_citation)
         layout.addWidget(self.answer_label)
         layout.addWidget(self.evidence_panel)
         self.trace_button: QPushButton | None = None

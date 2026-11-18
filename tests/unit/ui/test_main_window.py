@@ -975,6 +975,9 @@ def test_reopened_summary_is_used_when_sending_and_retrying(
     from tests.unit.retrieval.test_search import build_small_index
 
     paths = resolve_app_paths(tmp_path)
+    (paths.corpus / "guides/marxism").mkdir(parents=True, exist_ok=True)
+    (paths.corpus / "guides/expression-guide.md").write_text("共同表达指引", encoding="utf-8")
+    (paths.corpus / "guides/marxism/overview.md").write_text("马克思主义简介", encoding="utf-8")
     initialize_user_database(paths)
     build_small_index(paths.corpus)
     store = ConversationStore(paths.user_db)

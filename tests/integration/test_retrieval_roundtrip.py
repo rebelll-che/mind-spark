@@ -22,6 +22,9 @@ from test_reasoning_display import ReadyConnection, displayed_widgets
 
 def test_search_tool_citation_and_reopen(tmp_path, qtbot, monkeypatch):
     paths = resolve_app_paths(tmp_path)
+    (paths.corpus / "guides/marxism").mkdir(parents=True, exist_ok=True)
+    (paths.corpus / "guides/expression-guide.md").write_text("共同表达指引", encoding="utf-8")
+    (paths.corpus / "guides/marxism/overview.md").write_text("马克思主义简介", encoding="utf-8")
     initialize_user_database(paths)
     external_index = os.environ.get("MINDSPARK_TEST_CORPUS_INDEX")
     if external_index:
@@ -114,7 +117,7 @@ checked_on: 2026-11-03
     reopened.show()
     reopened.reload_conversations(select_id=conversation_id)
     [widget] = displayed_widgets(reopened, AssistantMessage)
-    assert widget.visible_text().replace("¹", "").strip() == answer
+    assert widget.visible_text() == answer + "1"
     panel = widget.evidence_panel
     panel.toggle_button.click()
     assert not panel.cards.isHidden()
