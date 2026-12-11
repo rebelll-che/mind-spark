@@ -77,6 +77,11 @@ python -c "import mind_spark, PySide6, fastapi, uvicorn, langgraph, openai; prin
 
 部分桌面 Agent 沙箱会将子进程对 `AppData\Local` 的访问重定向到自身包目录，触发 `MindSpark.exe` 的数据路径保护并拒绝启动；遇到该提示时，改用 `explorer.exe "<MindSpark.exe完整路径>"` 交由系统资源管理器启动即可正常进入。
 
-### 6.3 核对语料包
+### 6.3 核对语料包并从源码启动
 
-若现有 `corpus-package/` 的 `manifest.json` 来源提交、作品集合及 `guides/` 与当前 `pyproject.toml` 一致，可直接复用；缺失或不一致时按第 2 节重建。
+若现有 `corpus-package/` 的 `manifest.json` 来源提交、作品集合及 `guides/` 与当前 `pyproject.toml` 一致，可直接复用；缺失或不一致时按第 2 节重建。设置语料包路径后即可从源码启动桌面端：
+
+```powershell
+$env:MINDSPARK_CORPUS_PACKAGE = '<LOCAL_PACKAGE输出的完整路径>'
+python -m mind_spark.main
+```
