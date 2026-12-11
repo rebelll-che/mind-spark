@@ -7,7 +7,7 @@ import logging
 from mind_spark.paths import AppPaths, ensure_app_directories
 
 
-def configure_application_logging(paths: AppPaths) -> logging.Logger:
+def configure_application_logging(paths: AppPaths, *, filename: str = "app.log") -> logging.Logger:
     """Write startup, migration and crash information to the local log folder."""
 
     ensure_app_directories(paths)
@@ -17,7 +17,7 @@ def configure_application_logging(paths: AppPaths) -> logging.Logger:
     for handler in tuple(logger.handlers):
         handler.close()
         logger.removeHandler(handler)
-    handler = logging.FileHandler(paths.logs / "app.log", encoding="utf-8")
+    handler = logging.FileHandler(paths.logs / filename, encoding="utf-8")
     handler.setFormatter(
         logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
     )

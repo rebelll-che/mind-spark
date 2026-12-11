@@ -92,3 +92,19 @@ def test_counter_does_not_modify_the_request_it_counts() -> None:
 
     assert counter.count_request(request) > 0
     assert repr(request) == original
+
+
+def test_counter_accepts_non_standard_reasoning_effort_levels() -> None:
+    counter = DeepSeekV41TokenCounter.from_bundled_resources()
+    for effort in ("minimal", "medium", "xhigh"):
+        tokens = counter.count_request(
+            {
+                "messages": [
+                    {"role": "system", "content": "规则"},
+                    {"role": "user", "content": "你好"},
+                ],
+                "reasoning_effort": effort,
+                "extra_body": {"thinking": {"type": "enabled"}},
+            }
+        )
+        assert tokens > 0

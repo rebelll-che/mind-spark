@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
 

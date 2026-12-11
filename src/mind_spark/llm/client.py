@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from copy import deepcopy
 from threading import Lock
@@ -258,13 +259,8 @@ class DeepSeekClient:
             self.build_summary_request(messages)
         )
 
-    def stream(
-        self,
-        messages: Sequence[dict[str, Any]],
-        tools: Sequence[dict[str, Any]],
-    ) -> Iterator[ModelDelta]:
-        request = self.build_stream_request(messages, tools)
-
+    @contextmanager
+    def _request_scope(self) -> Iterator[Any]:
         with self._stream_lock:
             if self._request_active:
                 raise RuntimeError("a model request is already active")
@@ -279,44 +275,61 @@ class DeepSeekClient:
             client = self._client
             self._request_active = True
             self._active_stream = None
-        stream: Any | None = None
         try:
-            try:
-                stream = client.chat.completions.create(**request)
-            except Exception as error:
-                with self._stream_lock:
-                    cancelled = self._cancel_requested
-                if cancelled:
-                    raise ModelRequestCancelled("model request was cancelled") from error
-                raise
+            yield client
+        except ModelRequestCancelled:
+            raise
+        except Exception as error:
             with self._stream_lock:
                 cancelled = self._cancel_requested
-                if not cancelled:
-                    self._active_stream = stream
             if cancelled:
-                close = getattr(stream, "close", None)
-                if callable(close):
-                    close()
-                raise ModelRequestCancelled("model request was cancelled")
-            for chunk in stream:
-                choices = getattr(chunk, "choices", ())
-                choice = choices[0] if choices else None
-                delta = getattr(choice, "delta", None)
-                yield ModelDelta(
-                    response_id=getattr(chunk, "id", None),
-                    model=getattr(chunk, "model", None),
-                    content=getattr(delta, "content", None),
-                    reasoning_content=getattr(delta, "reasoning_content", None),
-                    tool_calls=_tool_calls(getattr(delta, "tool_calls", None)),
-                    finish_reason=getattr(choice, "finish_reason", None),
-                    usage=_usage(getattr(chunk, "usage", None)),
-                )
+                raise ModelRequestCancelled("model request was cancelled") from error
+            raise
         finally:
             with self._stream_lock:
-                if self._active_stream is stream:
-                    self._active_stream = None
+                self._active_stream = None
                 self._request_active = False
                 self._cancel_requested = False
+
+    def _complete_once(self, **request: Any) -> Any:
+        with self._request_scope() as client:
+            response = client.chat.completions.create(**request)
+            with self._stream_lock:
+                cancelled = self._cancel_requested
+            if cancelled:
+                raise ModelRequestCancelled("model request was cancelled")
+            return response
+
+    def stream(
+        self,
+        messages: Sequence[dict[str, Any]],
+        tools: Sequence[dict[str, Any]],
+    ) -> Iterator[ModelDelta]:
+        request = self.build_stream_request(messages, tools)
+        stream: Any | None = None
+        try:
+            with self._request_scope() as client:
+                stream = client.chat.completions.create(**request)
+                with self._stream_lock:
+                    cancelled = self._cancel_requested
+                    if not cancelled:
+                        self._active_stream = stream
+                if cancelled:
+                    raise ModelRequestCancelled("model request was cancelled")
+                for chunk in stream:
+                    choices = getattr(chunk, "choices", ())
+                    choice = choices[0] if choices else None
+                    delta = getattr(choice, "delta", None)
+                    yield ModelDelta(
+                        response_id=getattr(chunk, "id", None),
+                        model=getattr(chunk, "model", None),
+                        content=getattr(delta, "content", None),
+                        reasoning_content=getattr(delta, "reasoning_content", None),
+                        tool_calls=_tool_calls(getattr(delta, "tool_calls", None)),
+                        finish_reason=getattr(choice, "finish_reason", None),
+                        usage=_usage(getattr(chunk, "usage", None)),
+                    )
+        finally:
             close = getattr(stream, "close", None) if stream is not None else None
             if callable(close):
                 close()
@@ -338,52 +351,29 @@ class DeepSeekClient:
         if callable(close):
             close()
 
-    def test_connection(self) -> bool:
-        with self._stream_lock:
-            if self._request_active:
-                raise RuntimeError("a model request is already active")
-            if self._cancel_requested:
-                self._cancel_requested = False
-                raise ModelRequestCancelled("model request was cancelled")
-            if self._client_needs_rebuild:
-                if not self._owns_client:
-                    raise RuntimeError("cancelled injected model client cannot be reused")
-                self._client = self._new_client()
-                self._client_needs_rebuild = False
-            client = self._client
-            self._request_active = True
-            self._active_stream = None
-        try:
-            try:
-                response = client.chat.completions.create(
-                    model=self.settings.model,
-                    messages=[
-                        {"role": "system", "content": "Reply with ok."},
-                        {"role": "user", "content": "Connection test."},
-                    ],
-                    max_tokens=16,
-                    stream=False,
-                    extra_body={"thinking": {"type": "disabled"}},
-                )
-            except Exception as error:
-                with self._stream_lock:
-                    cancelled = self._cancel_requested
-                if cancelled:
-                    raise ModelRequestCancelled("model request was cancelled") from error
-                raise
-            with self._stream_lock:
-                cancelled = self._cancel_requested
-            if cancelled:
-                raise ModelRequestCancelled("model request was cancelled")
-        finally:
-            with self._stream_lock:
-                self._request_active = False
-                self._cancel_requested = False
+    def _run_non_streaming(
+        self,
+        request: dict[str, Any],
+        *,
+        missing_message_error: str,
+    ) -> dict[str, Any]:
+        started = monotonic()
+        response = self._complete_once(**request)
         choices = getattr(response, "choices", ())
         if not choices:
-            return False
-        content = getattr(getattr(choices[0], "message", None), "content", None)
-        return bool(content and content.strip())
+            raise RuntimeError(missing_message_error)
+        choice = choices[0]
+        message = getattr(choice, "message", None)
+        return {
+            "content": getattr(message, "content", None),
+            "response_id": getattr(response, "id", None),
+            "model": getattr(response, "model", None),
+            "usage": _usage(getattr(response, "usage", None)),
+            "elapsed_ms": int((monotonic() - started) * 1000),
+            "finish_reason": getattr(choice, "finish_reason", None),
+            "reasoning_content": getattr(message, "reasoning_content", None),
+            "tool_calls": _complete_tool_calls(getattr(message, "tool_calls", None)),
+        }
 
     def summarize(
         self,
@@ -391,57 +381,14 @@ class DeepSeekClient:
     ) -> SummaryResult:
         """Compress old complete turns without tools or model reasoning."""
 
-        started = monotonic()
-        with self._stream_lock:
-            if self._request_active:
-                raise RuntimeError("a model request is already active")
-            if self._cancel_requested:
-                self._cancel_requested = False
-                raise ModelRequestCancelled("model request was cancelled")
-            if self._client_needs_rebuild:
-                if not self._owns_client:
-                    raise RuntimeError("cancelled injected model client cannot be reused")
-                self._client = self._new_client()
-                self._client_needs_rebuild = False
-            client = self._client
-            self._request_active = True
-            self._active_stream = None
-        try:
-            try:
-                response = client.chat.completions.create(
-                    **self.build_summary_request(messages)
-                )
-            except Exception as error:
-                with self._stream_lock:
-                    cancelled = self._cancel_requested
-                if cancelled:
-                    raise ModelRequestCancelled("model request was cancelled") from error
-                raise
-            with self._stream_lock:
-                cancelled = self._cancel_requested
-            if cancelled:
-                raise ModelRequestCancelled("model request was cancelled")
-        finally:
-            with self._stream_lock:
-                self._request_active = False
-                self._cancel_requested = False
-        choices = getattr(response, "choices", ())
-        if not choices:
-            raise RuntimeError("summary response did not contain a message")
-        message = getattr(choices[0], "message", None)
-        content = getattr(message, "content", None)
+        fields = self._run_non_streaming(
+            self.build_summary_request(messages),
+            missing_message_error="summary response did not contain a message",
+        )
+        content = fields["content"]
         if not isinstance(content, str) or not content.strip():
             raise RuntimeError("summary response was empty")
-        return SummaryResult(
-            content=content,
-            response_id=getattr(response, "id", None),
-            model=getattr(response, "model", None),
-            usage=_usage(getattr(response, "usage", None)),
-            elapsed_ms=int((monotonic() - started) * 1000),
-            finish_reason=getattr(choices[0], "finish_reason", None),
-            reasoning_content=getattr(message, "reasoning_content", None),
-            tool_calls=_complete_tool_calls(getattr(message, "tool_calls", None)),
-        )
+        return SummaryResult(**fields)
 
     def check_empty_evidence(
         self,
@@ -450,57 +397,8 @@ class DeepSeekClient:
     ) -> CheckerResult:
         """Check one empty-evidence candidate without tools or reasoning."""
 
-        started = monotonic()
-        with self._stream_lock:
-            if self._request_active:
-                raise RuntimeError("a model request is already active")
-            if self._cancel_requested:
-                self._cancel_requested = False
-                raise ModelRequestCancelled("model request was cancelled")
-            if self._client_needs_rebuild:
-                if not self._owns_client:
-                    raise RuntimeError("cancelled injected model client cannot be reused")
-                self._client = self._new_client()
-                self._client_needs_rebuild = False
-            client = self._client
-            self._request_active = True
-            self._active_stream = None
-        try:
-            try:
-                response = client.chat.completions.create(
-                    **self.build_checker_request(
-                        original_user_content,
-                        candidate_answer,
-                    )
-                )
-            except Exception as error:
-                with self._stream_lock:
-                    cancelled = self._cancel_requested
-                if cancelled:
-                    raise ModelRequestCancelled("model request was cancelled") from error
-                raise
-            with self._stream_lock:
-                cancelled = self._cancel_requested
-            if cancelled:
-                raise ModelRequestCancelled("model request was cancelled")
-        finally:
-            with self._stream_lock:
-                self._request_active = False
-                self._cancel_requested = False
-
-        choices = getattr(response, "choices", ())
-        if not choices:
-            raise RuntimeError("checker response did not contain a message")
-        choice = choices[0]
-        message = getattr(choice, "message", None)
-        content = getattr(message, "content", None)
-        return CheckerResult(
-            content=content,
-            response_id=getattr(response, "id", None),
-            model=getattr(response, "model", None),
-            usage=_usage(getattr(response, "usage", None)),
-            elapsed_ms=int((monotonic() - started) * 1000),
-            finish_reason=getattr(choice, "finish_reason", None),
-            reasoning_content=getattr(message, "reasoning_content", None),
-            tool_calls=_complete_tool_calls(getattr(message, "tool_calls", None)),
+        fields = self._run_non_streaming(
+            self.build_checker_request(original_user_content, candidate_answer),
+            missing_message_error="checker response did not contain a message",
         )
+        return CheckerResult(**fields)

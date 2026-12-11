@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-import hashlib
 import json
 import math
 import os
 import shutil
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 
@@ -42,12 +43,13 @@ def _normalize_base_url(value: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class ModelSettings:
-    """User-editable connection settings plus fixed DeepSeek limits."""
+    """User-editable connection settings plus runtime limits."""
 
     api_format: str = "openai"
     base_url: str = "https://api.deepseek.com"
     model: str = "deepseek-flash"
     reasoning_effort: str = "high"
+    context_window: int = 1_048_576
     max_agent_iterations: int = 10
     enabled: bool = False
     max_auto_retries: int = 5
@@ -61,10 +63,16 @@ class ModelSettings:
     def __post_init__(self) -> None:
         if self.api_format != "openai":
             raise SettingsError("暂不支持此 API 格式，目前仅支持 OpenAI 兼容格式")
-        if self.model != "deepseek-flash":
-            raise SettingsError("model is not supported")
-        if self.reasoning_effort not in {"none", "low", "high", "max"}:
-            raise SettingsError("reasoning effort is not supported")
+        if not isinstance(self.model, str) or not self.model.strip():
+            raise SettingsError("model must be a non-empty string")
+        if not isinstance(self.reasoning_effort, str) or not self.reasoning_effort.strip():
+            raise SettingsError("reasoning effort must be a non-empty string")
+        if (
+            isinstance(self.context_window, bool)
+            or not isinstance(self.context_window, int)
+            or self.context_window < 1
+        ):
+            raise SettingsError("context_window must be a positive integer")
         if (
             isinstance(self.max_agent_iterations, bool)
             or not isinstance(self.max_agent_iterations, int)
@@ -82,26 +90,12 @@ class ModelSettings:
                 raise SettingsError(f"{name} must be a finite positive number")
         if not isinstance(self.enabled, bool):
             raise SettingsError("enabled must be true or false")
+        object.__setattr__(self, "model", self.model.strip())
+        object.__setattr__(self, "reasoning_effort", self.reasoning_effort.strip())
         object.__setattr__(self, "base_url", _normalize_base_url(self.base_url))
 
-    @property
-    def context_window(self) -> int:
-        return 1_048_576
 
-    def connection_signature(self, key_revision: int) -> str:
-        """Identify a tested connection without exposing its API key."""
-
-        fields = (
-            self.api_format,
-            self.base_url,
-            self.model,
-            self.reasoning_effort,
-            str(key_revision),
-        )
-        return hashlib.sha256("\0".join(fields).encode("utf-8")).hexdigest()
-
-
-def read_settings(path: Path) -> ModelSettings:
+def read_settings(path: Path, *, migrate: bool = True) -> ModelSettings:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(value, dict):
@@ -111,12 +105,13 @@ def read_settings(path: Path) -> ModelSettings:
             if value.pop("provider") != "deepseek":
                 raise SettingsError("旧配置中的供应商不受支持")
             value.setdefault("api_format", "openai")
+        value.setdefault("context_window", 1_048_576)
         if not set(asdict(ModelSettings())).issubset(value):
             raise SettingsError("缺少必要配置字段")
         settings = ModelSettings(**value)
     except (ValueError, TypeError) as error:
         raise SettingsError(f"配置文件 {path} 无效：{error}") from error
-    if legacy:
+    if legacy and migrate:
         backup_dir = path.parent / "backups"
         backup_dir.mkdir(exist_ok=True)
         shutil.copy2(path, backup_dir / f"settings-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.json")
@@ -137,3 +132,17 @@ def write_settings(path: Path, settings: ModelSettings) -> None:
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def failure_needs_settings(
+    code: str | None,
+    details: Mapping[str, Any] | None,
+) -> bool:
+    """Use the saved error code and HTTP status, never display text, for this choice."""
+
+    if code != "provider_error" or not isinstance(details, Mapping):
+        return False
+    if details.get("source") != "provider_exception":
+        return False
+    status = details.get("status_code")
+    return status is None or status in {400, 401, 403, 404, 422}

@@ -125,7 +125,7 @@ def resolve_app_paths(local_app_data: Path | None = None) -> AppPaths:
         if sys.platform == "win32":
             if _windows_process_has_package_identity():
                 raise DataDirectoryUnavailableError(
-                    "当前启动方式具有 Windows 软件包身份，可能重定向应用数据。"
+                    "当前启动环境受限，请直接从开始菜单或桌面快捷方式打开 Mind Spark。"
                 )
             local_app_data = _windows_local_app_data_known_folder()
         else:
@@ -158,9 +158,7 @@ def _check_windows_data_location(paths: AppPaths) -> None:
         actual = path.resolve(strict=True)
         if actual != expected:
             raise DataDirectoryUnavailableError(
-                "当前启动方式把数据路径重定向到了其他位置：\n"
-                f"请求位置：{expected}\n实际位置：{actual}\n"
-                "程序没有迁移或创建应用数据。请从文件资源管理器启动应用。"
+                "当前启动环境限制了数据目录访问，请从开始菜单或文件资源管理器打开 Mind Spark。"
             )
 
     try:
@@ -182,9 +180,7 @@ def _check_windows_data_location(paths: AppPaths) -> None:
         raise
     except OSError as error:
         raise DataDirectoryUnavailableError(
-            "无法确认统一数据目录的实际位置或写入权限：\n"
-            f"{paths.root}\n程序没有迁移或创建应用数据。"
-            "请从文件资源管理器启动应用，并确认目录权限。"
+            f"无法访问应用数据目录：\n{paths.root}\n请检查目录权限后重试。"
         ) from error
 
 
@@ -197,18 +193,17 @@ def ensure_app_directories(paths: AppPaths) -> None:
     if legacy_root.exists():
         if paths.root.exists():
             raise DataDirectoryUnavailableError(
-                "发现两份应用数据目录，程序没有覆盖或合并：\n"
+                "检测到新旧两份应用数据目录：\n"
                 f"{legacy_root}\n{paths.root}\n"
-                "请先确认要保留的数据目录，再重新启动。"
+                "请先确认保留哪一份后重新打开应用。"
             )
         try:
             # On Windows rename never overwrites an existing destination.
             legacy_root.rename(paths.root)
         except OSError as error:
             raise DataDirectoryUnavailableError(
-                "无法迁移原有应用数据，程序没有创建空白替代目录：\n"
-                f"{legacy_root} → {paths.root}\n"
-                "请关闭旧应用及语料维护命令，确认目录权限后重试。"
+                f"无法迁移旧版数据目录：\n{legacy_root} → {paths.root}\n"
+                "请先关闭旧版程序并检查目录权限后重试。"
             ) from error
 
     for directory in (

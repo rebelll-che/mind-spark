@@ -1,33 +1,31 @@
-"""Mind Spark application startup."""
+"""Mind Spark desktop application startup."""
 
 from __future__ import annotations
 
-import sys
+import argparse
 import logging
-from dataclasses import replace
+from pathlib import Path
+import sys
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from mind_spark.corpus.deployment import bundled_corpus_directory
-from mind_spark.logging_setup import configure_application_logging
-from mind_spark.paths import (
-    AppPaths,
-    DataDirectoryUnavailableError,
-    ensure_app_directories,
-    resolve_app_paths,
-)
-from mind_spark.retrieval.search import RetrievalError, read_corpus_digest
-from mind_spark.storage.conversations import ConversationStore
-from mind_spark.storage.database import initialize_user_database
+from mind_spark.logging_setup import configure_application_logging as _configure_logging
+from mind_spark.paths import AppPaths, DataDirectoryUnavailableError, resolve_app_paths
+from mind_spark.ui.desktop_window import DesktopWindow
 from mind_spark.ui.icons import load_application_icon
-from mind_spark.ui.main_window import MainWindow
 from mind_spark.ui.messages import configure_answer_rendering, prepare_answer_renderer
-from mind_spark.ui.style import APP_STYLE, WindowChromeEventFilter
+from mind_spark.ui.style import APP_STYLE, WindowChromeEventFilter, ui_font
+from mind_spark.windows_process import hold_installer_marker
+
+
+def configure_application_logging(paths: AppPaths) -> logging.Logger:
+    return _configure_logging(paths, filename="client.log")
 
 
 def configure_application_appearance(application: QApplication) -> None:
-    """Apply the shared visual style to every top-level window."""
+    """Apply the shared Warm Obsidian & Antique Bronze visual style and 1:1 font stack."""
 
+    application.setFont(ui_font(14))
     application.setStyleSheet(APP_STYLE)
     application.setWindowIcon(load_application_icon())
     if not hasattr(application, "_mind_spark_window_chrome_filter"):
@@ -36,79 +34,42 @@ def configure_application_appearance(application: QApplication) -> None:
         application.installEventFilter(chrome_filter)
 
 
-def create_main_window(paths: AppPaths | None = None) -> MainWindow:
-    """Initialize local storage and return the main window."""
-
-    resolved_paths = paths or resolve_app_paths()
-    ensure_app_directories(resolved_paths)
-    package = bundled_corpus_directory()
-    resolved_paths = replace(
-        resolved_paths,
-        corpus=package,
-        originals=package / "originals",
-        works=package / "works",
-        index_db=package / "index.db",
-    )
-    read_corpus_digest(resolved_paths.index_db)
-    initialize_user_database(resolved_paths)
-    logging.getLogger("mind_spark").info("local database ready")
-    store = ConversationStore(resolved_paths.user_db)
-    recovered = store.recover_interrupted_runs()
-    if recovered:
-        logging.getLogger("mind_spark").info(
-            "recovered %d interrupted run(s)", recovered
-        )
-    window = MainWindow(resolved_paths, store)
-    prepare_answer_renderer(window)
-    return window
-
-
 def main() -> int:
     """Start the desktop application."""
 
+    hold_installer_marker("Desktop")
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--data-dir", type=Path, help=argparse.SUPPRESS)
+    options, qt_arguments = parser.parse_known_args()
     configure_answer_rendering()
-    application = QApplication(sys.argv)
+    application = QApplication([sys.argv[0], *qt_arguments])
     configure_application_appearance(application)
     paths: AppPaths | None = None
     logger: logging.Logger | None = None
     try:
-        paths = resolve_app_paths()
+        paths = (
+            resolve_app_paths(options.data_dir)
+            if options.data_dir is not None
+            else resolve_app_paths()
+        )
         logger = configure_application_logging(paths)
         logger.info("application starting; data_root=%s", paths.root)
-        window = create_main_window(paths)
+        window = DesktopWindow(paths, data_dir=options.data_dir)
+        prepare_answer_renderer(window)
     except Exception as error:
         if isinstance(error, DataDirectoryUnavailableError):
             message = str(error)
         elif logger is None:
-            data_root = (
-                str(paths.root)
-                if paths is not None
-                else "Windows 当前用户的 LocalAppData 已知目录下的 MindSpark"
-            )
+            data_root = str(paths.root) if paths is not None else "本地应用数据目录"
             message = (
-                "当前启动方式无法访问统一数据目录：\n"
+                "无法访问应用数据目录：\n"
                 f"{data_root}\n\n"
-                "程序没有创建另一套数据。请从文件资源管理器运行应用，"
-                "或让 Codex 使用 Windows 桌面启动方式。"
-            )
-        elif isinstance(error, RetrievalError):
-            logger.exception("application corpus could not be opened")
-            index = bundled_corpus_directory() / "index.db"
-            message = (
-                f"无法读取本版知识库：\n{index}\n"
-                "请准备当前版本的语料索引，或更换完整应用包。"
+                "请从开始菜单或桌面快捷方式重新打开 Mind Spark。"
             )
         else:
             logger.exception("application startup failed")
-            message = (
-                "本地材料或数据初始化失败。"
-                "请查看统一数据目录中的 logs/app.log。"
-            )
-        QMessageBox.critical(
-            None,
-            "Mind Spark 无法启动",
-            message,
-        )
+            message = "界面初始化失败，请重启应用后重试。"
+        QMessageBox.critical(None, "Mind Spark 无法启动", message)
         return 1
 
     def log_unhandled_exception(error_type, error, traceback) -> None:
@@ -120,7 +81,11 @@ def main() -> int:
 
     sys.excepthook = log_unhandled_exception
     window.show()
-    return application.exec()
+    try:
+        return application.exec()
+    finally:
+        window.stop_backend()
+        window.backend.wait_closed(11)
 
 
 if __name__ == "__main__":

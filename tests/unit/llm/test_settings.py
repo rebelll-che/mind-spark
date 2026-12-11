@@ -19,37 +19,33 @@ def test_default_settings_match_the_approved_deepseek_connection() -> None:
     assert settings.max_output_tokens == 8192
 
 
-def test_settings_normalize_https_url_and_reject_unsupported_values() -> None:
+def test_settings_normalize_https_url_and_accept_provider_models_and_efforts() -> None:
     settings = ModelSettings(
         base_url="HTTPS://API.DeepSeek.com/custom/path/",
-        reasoning_effort="none",
+        model="  deepseek-v4-pro  ",
+        reasoning_effort="  medium  ",
+        context_window=262_144,
     )
 
     assert settings.base_url == "https://api.deepseek.com/custom/path"
+    assert settings.model == "deepseek-v4-pro"
+    assert settings.reasoning_effort == "medium"
+    assert settings.context_window == 262_144
 
     with pytest.raises(SettingsError, match="HTTPS"):
         ModelSettings(base_url="http://api.deepseek.com")
     with pytest.raises(SettingsError, match="model"):
-        ModelSettings(model="unknown-model")
+        ModelSettings(model="   ")
     with pytest.raises(SettingsError, match="reasoning effort"):
-        ModelSettings(reasoning_effort="medium")
+        ModelSettings(reasoning_effort="")
+    with pytest.raises(SettingsError, match="context_window"):
+        ModelSettings(context_window=0)
     with pytest.raises(SettingsError, match="credentials"):
         ModelSettings(base_url="https://user:secret@api.deepseek.com")
     with pytest.raises(SettingsError, match="iterations"):
         ModelSettings(max_agent_iterations=0)
     with pytest.raises(SettingsError, match="iterations"):
         ModelSettings(max_agent_iterations=True)
-
-
-def test_connection_signature_changes_with_connection_or_key_revision() -> None:
-    original = ModelSettings()
-    changed_path = ModelSettings(base_url="https://api.deepseek.com/v1")
-    changed_iterations = ModelSettings(max_agent_iterations=20)
-
-    assert original.connection_signature(1) == original.connection_signature(1)
-    assert original.connection_signature(1) != original.connection_signature(2)
-    assert original.connection_signature(1) != changed_path.connection_signature(1)
-    assert original.connection_signature(1) == changed_iterations.connection_signature(1)
 
 
 @pytest.mark.parametrize("field,value", [
@@ -73,6 +69,7 @@ def legacy_file(tmp_path):
     value = asdict(ModelSettings(base_url="https://api.deepseek.com/v1", enabled=True,
                                  reasoning_effort="low", max_auto_retries=2))
     value.pop("api_format", None)
+    value.pop("context_window", None)
     value["provider"] = "deepseek"
     path = tmp_path / "settings.json"
     path.write_text(json.dumps(value), encoding="utf-8")

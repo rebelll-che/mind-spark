@@ -1,6 +1,4 @@
 from pathlib import Path
-from dataclasses import asdict, replace
-import json
 import sqlite3
 
 import pytest
@@ -9,8 +7,6 @@ from mind_spark.agent.context import ConversationSummary
 from mind_spark.agent.final_response import EvidenceClaim, FinalResponse
 from mind_spark.agent.runner import AgentRunner, LegacyTraceEvent, TraceEvent, TraceKind
 from mind_spark.paths import resolve_app_paths
-from mind_spark.llm.settings import ModelSettings
-from mind_spark.llm.settings import SettingsError
 from mind_spark.llm.client import ModelDelta
 from mind_spark.retrieval.search import CorpusFragment
 from mind_spark.storage.conversations import ConversationStore
@@ -126,89 +122,6 @@ def test_first_question_failure_rolls_back_conversation_and_run(tmp_path):
     assert store.list_conversations() == ()
     assert store._connection.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
     assert store._connection.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
-    store.close()
-
-
-def test_model_settings_migrate_to_file_without_losing_history(tmp_path):
-    store = create_store(tmp_path)
-    conversation = store.create_conversation("保留历史")
-    legacy = {"provider": "deepseek", "base_url": "https://api.deepseek.com/v1",
-              "model": "deepseek-flash", "reasoning_effort": "low",
-              "max_agent_iterations": 17, "enabled": True,
-              "key_revision": 4, "tested_signature": None}
-    store._connection.execute("INSERT INTO settings VALUES ('model_connection', ?)",
-                              (json.dumps(legacy),))
-    store._connection.commit()
-    loaded = store.load_model_settings()
-    paths = resolve_app_paths(tmp_path)
-    saved = json.loads((paths.root / "settings.json").read_text(encoding="utf-8"))
-    assert saved["max_agent_iterations"] == 17
-    assert saved["max_auto_retries"] == 5
-    assert saved["api_format"] == "openai"
-    assert "provider" not in saved
-    assert "key_revision" not in saved
-    assert loaded.key_revision == 4
-    remaining = json.loads(store._connection.execute(
-        "SELECT value FROM settings WHERE key='model_connection'").fetchone()[0])
-    assert set(remaining) == {"key_revision", "tested_signature"}
-    assert list(paths.backups.glob("user-settings-*.db"))
-    assert store.get_conversation(conversation.id).title == "保留历史"
-    saved["max_auto_retries"] = 0
-    (paths.root / "settings.json").write_text(json.dumps(saved), encoding="utf-8")
-    assert store.load_model_settings().settings.max_auto_retries == 0
-    store.close()
-
-
-def test_invalid_settings_file_does_not_fallback_or_break_history(tmp_path):
-    store = create_store(tmp_path)
-    conversation = store.create_conversation("可阅读")
-    path = resolve_app_paths(tmp_path).root / "settings.json"
-    path.write_text("not json", encoding="utf-8")
-    with pytest.raises(SettingsError, match="settings.json"):
-        store.load_model_settings()
-    assert store.get_conversation(conversation.id).title == "可阅读"
-    assert path.read_text(encoding="utf-8") == "not json"
-    store.close()
-
-
-def test_migration_resumes_after_file_written_but_db_cleanup_failed(tmp_path, monkeypatch):
-    store = create_store(tmp_path)
-    legacy = {**asdict(ModelSettings(max_agent_iterations=16)), "key_revision": 2}
-    legacy.pop("api_format", None)
-    legacy["provider"] = "deepseek"
-    store._connection.execute("INSERT INTO settings VALUES ('model_connection', ?)", (json.dumps(legacy),))
-    store._connection.commit()
-    original = store._write_connection_state
-    def fail(*args):
-        raise sqlite3.OperationalError("test failure")
-    monkeypatch.setattr(store, "_write_connection_state", fail)
-    with pytest.raises(sqlite3.OperationalError):
-        store.load_model_settings()
-    assert store.settings_path.exists()
-    monkeypatch.setattr(store, "_write_connection_state", original)
-    assert store.load_model_settings().settings.max_agent_iterations == 16
-    remaining = json.loads(store._connection.execute("SELECT value FROM settings WHERE key='model_connection'").fetchone()[0])
-    assert remaining == {"key_revision": 2, "tested_signature": None}
-    store.close()
-
-
-def test_failed_file_migration_keeps_legacy_configuration(tmp_path, monkeypatch):
-    store = create_store(tmp_path)
-    legacy = {**asdict(ModelSettings(max_agent_iterations=19)), "key_revision": 3}
-    legacy.pop("api_format", None)
-    legacy["provider"] = "deepseek"
-    store._connection.execute("INSERT INTO settings VALUES ('model_connection', ?)",
-                              (json.dumps(legacy),))
-    store._connection.commit()
-    from mind_spark.llm import settings as settings_module
-    def deny_replace(*args):
-        raise PermissionError("locked")
-    monkeypatch.setattr(settings_module.os, "replace", deny_replace)
-    with pytest.raises(OSError):
-        store.load_model_settings()
-    saved = json.loads(store._connection.execute(
-        "SELECT value FROM settings WHERE key='model_connection'").fetchone()[0])
-    assert saved == legacy
     store.close()
 
 
@@ -661,39 +574,6 @@ def test_trace_redacts_authentication_fields_before_writing(tmp_path: Path) -> N
     database_bytes = resolve_app_paths(tmp_path).user_db.read_bytes()
     assert b"secret-token" not in database_bytes
     assert b"secret-key" not in database_bytes
-    store.close()
-
-
-def test_model_settings_keep_only_current_connection_and_test_signature(
-    tmp_path: Path,
-) -> None:
-    store = create_store(tmp_path)
-    original = ModelSettings(reasoning_effort="low")
-
-    store.save_model_settings(original, key_revision=1)
-    assert not store.load_model_settings().connection_tested
-    store.mark_model_connection_tested(original, key_revision=1)
-    tested = store.load_model_settings()
-    assert tested.settings == original
-    assert tested.connection_tested
-
-    changed_iterations = ModelSettings(
-        reasoning_effort="low",
-        max_agent_iterations=20,
-    )
-    store.save_model_settings(changed_iterations, key_revision=1)
-    iteration_changed = store.load_model_settings()
-    assert iteration_changed.settings == changed_iterations
-    assert iteration_changed.connection_tested
-
-    changed = ModelSettings(
-        base_url="https://api.deepseek.com/v1",
-        reasoning_effort="low",
-    )
-    store.save_model_settings(changed, key_revision=1)
-    loaded = store.load_model_settings()
-    assert loaded.settings == changed
-    assert not loaded.connection_tested
     store.close()
 
 

@@ -89,7 +89,7 @@ def test_windows_packaged_process_is_rejected_before_path_lookup(
         record_path_lookup,
     )
 
-    with pytest.raises(DataDirectoryUnavailableError, match="软件包身份"):
+    with pytest.raises(DataDirectoryUnavailableError, match="启动环境受限"):
         resolve_app_paths()
 
     assert not path_was_resolved
@@ -198,7 +198,7 @@ def test_redirected_existing_root_stops_before_migration_or_writes(
 
     monkeypatch.setattr(app_paths.sys, "platform", "win32")
     monkeypatch.setattr(Path, "resolve", redirected)
-    with pytest.raises(DataDirectoryUnavailableError, match="重定向"):
+    with pytest.raises(DataDirectoryUnavailableError, match="数据目录访问"):
         ensure_app_directories(resolve_app_paths(tmp_path))
 
     assert list(tmp_path.iterdir()) == [root]
@@ -218,7 +218,7 @@ def test_redirected_new_file_stops_first_start_without_leaving_probe(
 
     monkeypatch.setattr(app_paths.sys, "platform", "win32")
     monkeypatch.setattr(Path, "resolve", redirected)
-    with pytest.raises(DataDirectoryUnavailableError, match="重定向"):
+    with pytest.raises(DataDirectoryUnavailableError, match="数据目录访问"):
         ensure_app_directories(resolve_app_paths(tmp_path))
 
     assert list(tmp_path.iterdir()) == []

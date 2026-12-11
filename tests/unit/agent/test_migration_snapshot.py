@@ -57,6 +57,7 @@ def test_v010_runner_snapshot(case, monkeypatch):
         "直接形成最终 JSON 回答", "直接形成带文内引用的最终 Markdown 回答",
     )
     snapshot = snapshot.replace("不代表马克思立场的一般分析", "不冒充所选思想体系立场的一般分析")
+    snapshot = snapshot.replace("已达到执行迭代上限，正在整理回答", "已达查找上限，正在整理回答")
     baseline = json.loads(snapshot)[case]
     # Only the approved output/system-neutral wording and derived fake token count
     # change. Preserve the original on-disk orchestration snapshot.

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -11,6 +10,9 @@ from typing import Any
 from tokenizers import Tokenizer
 
 from mind_spark.llm.deepseek_v41.encoding import encode_messages
+
+
+_FALLBACK_EFFORT_BUDGETS = {"minimal": 25, "medium": 65}
 
 
 class DeepSeekV41TokenCounter:
@@ -35,22 +37,35 @@ class DeepSeekV41TokenCounter:
             return "chat"
         return "thinking" if thinking.get("type") == "enabled" else "chat"
 
+    @staticmethod
+    def _normalize_effort(effort: Any) -> str | int | None:
+        if effort is None or effort in {"low", "high", "max"}:
+            return effort
+        if type(effort) is int and 1 <= effort <= 100:
+            return effort
+        if isinstance(effort, str):
+            return _FALLBACK_EFFORT_BUDGETS.get(effort, "high")
+        return "high"
+
     def count_request(self, request: Mapping[str, Any]) -> int:
         messages_value = request.get("messages")
         if not isinstance(messages_value, (list, tuple)) or not messages_value:
             raise ValueError("request messages must be a non-empty sequence")
-        messages = deepcopy(list(messages_value))
-        if not isinstance(messages[0], dict):
+        if not isinstance(messages_value[0], Mapping):
             raise ValueError("request messages must contain objects")
+        first = dict(messages_value[0])
         tools = request.get("tools")
         if tools:
-            messages[0]["tools"] = deepcopy(tools)
+            first["tools"] = tools
         response_format = request.get("response_format")
         if response_format:
-            messages[0]["response_format"] = deepcopy(response_format)
+            first["response_format"] = response_format
+        messages = [first, *messages_value[1:]]
         thinking_mode = self._thinking_mode(request)
         reasoning_effort = (
-            request.get("reasoning_effort") if thinking_mode == "thinking" else None
+            self._normalize_effort(request.get("reasoning_effort"))
+            if thinking_mode == "thinking"
+            else None
         )
         rendered = encode_messages(
             messages,

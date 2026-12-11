@@ -50,22 +50,16 @@ class ApiKeyStore:
         if self._backend.get_password(service, self._USERNAME) != api_key:
             raise RuntimeError("credential write verification failed")
 
-    def load(self, settings: ModelSettings) -> str | None:
+    def peek(self, settings: ModelSettings) -> str | None:
+        """Read the effective value without upgrading or deleting old names."""
         try:
-            service = self._service(settings)
-            current = self._backend.get_password(service, self._USERNAME)
-            if current is None:
-                for legacy in self._legacy_services(settings):
-                    current = self._backend.get_password(legacy, self._USERNAME)
-                    if current is not None:
-                        break
-                if current is None:
-                    return None
-                self._write_verified(service, current)
-            self._delete_legacy(settings)
-            return current
+            for service in (self._service(settings), *self._legacy_services(settings)):
+                value = self._backend.get_password(service, self._USERNAME)
+                if value is not None:
+                    return value
         except Exception as error:
             raise CredentialStoreError("credential backend could not read API key") from error
+        return None
 
     def save(self, settings: ModelSettings, api_key: str) -> None:
         if not api_key.strip():

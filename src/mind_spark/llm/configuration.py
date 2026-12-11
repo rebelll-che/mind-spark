@@ -1,117 +1,45 @@
-"""Keep model settings, API-key state, and connection tests consistent."""
+"""Coordinate safe API-key updates and rollback with SQLite persistence."""
 
 from __future__ import annotations
 
-from typing import Protocol
+from collections.abc import Callable
 
 from mind_spark.llm.credentials import ApiKeyStore
 from mind_spark.llm.settings import ModelSettings
-from mind_spark.storage.conversations import StoredModelConfiguration
 
 
-class ModelSettingsStore(Protocol):
-    def load_model_settings(self) -> StoredModelConfiguration: ...
-
-    def save_model_settings(
-        self,
-        settings: ModelSettings,
-        *,
-        key_revision: int,
-    ) -> None: ...
-
-    def mark_model_connection_tested(
-        self,
-        settings: ModelSettings,
-        *,
-        key_revision: int,
-    ) -> None: ...
-
-
-class StaleConnectionTestError(RuntimeError):
-    """Raised when settings or credentials changed during a connection test."""
+class CredentialRecoveryError(RuntimeError):
+    """A failed change could not be confirmed as rolled back."""
 
 
 class ModelConnectionManager:
-    """Provide one safe application entry point for connection changes."""
+    """Apply a credential change and restore the previous value on failure."""
 
-    def __init__(
-        self,
-        settings_store: ModelSettingsStore,
+    @staticmethod
+    def change_key(
         key_store: ApiKeyStore,
-    ) -> None:
-        self._settings_store = settings_store
-        self._key_store = key_store
-
-    def save_settings(self, settings: ModelSettings) -> None:
-        current = self._settings_store.load_model_settings()
-        self._settings_store.save_model_settings(
-            settings,
-            key_revision=current.key_revision,
-        )
-
-    def save_key(self, settings: ModelSettings, api_key: str) -> None:
-        current = self._settings_store.load_model_settings()
-        previous_key = self._key_store.load(settings)
-        self._key_store.save(settings, api_key)
-        try:
-            self._settings_store.save_model_settings(
-                settings,
-                key_revision=current.key_revision + 1,
-            )
-        except Exception:
-            if previous_key is None:
-                self._key_store.delete(settings)
-            else:
-                self._key_store.save(settings, previous_key)
-            raise
-
-    def delete_key(self, settings: ModelSettings) -> None:
-        current = self._settings_store.load_model_settings()
-        previous_key = self._key_store.load(settings)
-        if previous_key is None:
-            self._settings_store.save_model_settings(
-                settings,
-                key_revision=current.key_revision,
-            )
-            return
-        self._key_store.delete(settings)
-        try:
-            self._settings_store.save_model_settings(
-                settings,
-                key_revision=current.key_revision + 1,
-            )
-        except Exception:
-            self._key_store.save(settings, previous_key)
-            raise
-
-    def mark_tested(
-        self,
         settings: ModelSettings,
-        *,
-        expected_key_revision: int | None = None,
+        previous: str | None,
+        replacement: str | None,
+        commit: Callable[[], None],
     ) -> None:
-        current = self._settings_store.load_model_settings()
-        if current.settings != settings or (
-            expected_key_revision is not None
-            and current.key_revision != expected_key_revision
-        ):
-            raise StaleConnectionTestError(
-                "model settings changed while the connection test was running"
-            )
-        if self._key_store.load(settings) is None:
-            raise ValueError("API key must be saved before testing the connection")
-        self._settings_store.mark_model_connection_tested(
-            settings,
-            key_revision=current.key_revision,
-        )
-
-    def load_api_key(self) -> str | None:
-        current = self._settings_store.load_model_settings()
-        return self._key_store.load(current.settings)
-
-    def is_ready(self) -> bool:
-        current = self._settings_store.load_model_settings()
-        return bool(
-            current.settings.enabled
-            and self._key_store.load(current.settings)
-        )
+        try:
+            if replacement is None:
+                key_store.delete(settings)
+            else:
+                key_store.save(settings, replacement)
+            if key_store.peek(settings) != replacement:
+                raise RuntimeError("could not verify credential change")
+            commit()
+        except Exception:
+            try:
+                if key_store.peek(settings) != previous:
+                    if previous is None:
+                        key_store.delete(settings)
+                    else:
+                        key_store.save(settings, previous)
+                if key_store.peek(settings) != previous:
+                    raise RuntimeError("could not verify credential recovery")
+            except Exception as error:
+                raise CredentialRecoveryError("could not recover API key") from error
+            raise

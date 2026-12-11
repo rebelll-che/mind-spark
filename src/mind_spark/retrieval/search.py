@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import re
@@ -9,8 +11,6 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Sequence
 from unicodedata import normalize
-
-import jieba
 
 
 class RetrievalError(RuntimeError):
@@ -101,6 +101,8 @@ def _source_name(value: str) -> str:
 
 
 def _query_terms(query: str) -> tuple[str, ...]:
+    import jieba
+
     stripped = query.strip()
     if not stripped:
         raise SearchQueryError("search query must be non-empty text")
@@ -177,6 +179,22 @@ def _row_to_fragment(row: sqlite3.Row) -> CorpusFragment:
     )
 
 
+@contextmanager
+def _open_index(index_path: Path, error_prefix: str) -> Iterator[sqlite3.Connection]:
+    try:
+        connection = sqlite3.connect(
+            f"{index_path.resolve().as_uri()}?mode=ro",
+            uri=True,
+        )
+        connection.row_factory = sqlite3.Row
+        try:
+            yield connection
+        finally:
+            connection.close()
+    except sqlite3.Error as error:
+        raise RetrievalError(f"{error_prefix}: {error}") from error
+
+
 def search_index(
     index_path: Path,
     query: str,
@@ -197,67 +215,48 @@ def search_index(
             name = _source_name(_HEADING_NUMBER.sub("", name))
         return name
 
-    try:
-        connection = sqlite3.connect(
-            f"{index_path.resolve().as_uri()}?mode=ro",
-            uri=True,
-        )
-        connection.row_factory = sqlite3.Row
+    with _open_index(index_path, "corpus search failed") as connection:
         connection.create_function("source_name", 1, _source_name, deterministic=True)
         connection.create_function("heading_name", 1, heading_name, deterministic=True)
-        try:
-            rows = connection.execute(
-                """
-                WITH ranked AS (
-                    SELECT fragment_id, MIN(rank) AS relevance
-                    FROM fragments_fts
-                    WHERE fragments_fts MATCH ?
-                    GROUP BY fragment_id
-                ), candidates AS (
-                    SELECT fragments.*, ranked.relevance,
-                        CASE
-                            WHEN EXISTS (
-                                SELECT 1 FROM json_each(fragments.heading_path_json) AS heading
-                                WHERE heading_name(heading.value) = ?
-                            ) THEN 2
-                            WHEN source_name(fragments.title) = ? THEN 1
-                            ELSE 0
-                        END AS location_match
-                    FROM fragments
-                    LEFT JOIN ranked USING (fragment_id)
-                )
-                SELECT * FROM candidates
-                WHERE location_match > 0 OR relevance IS NOT NULL
-                ORDER BY location_match DESC, relevance IS NULL, relevance,
-                         CASE WHEN location_match > 0 THEN character_start END, fragment_id
-                LIMIT ?
-                """,
-                (fts_query, heading_name(query), source_query, limit),
-            ).fetchall()
-            fragments = tuple(_row_to_fragment(row) for row in rows)
-        finally:
-            connection.close()
-    except sqlite3.Error as error:
-        raise RetrievalError(f"corpus search failed: {error}") from error
+        rows = connection.execute(
+            """
+            WITH ranked AS (
+                SELECT fragment_id, MIN(rank) AS relevance
+                FROM fragments_fts
+                WHERE fragments_fts MATCH ?
+                GROUP BY fragment_id
+            ), candidates AS (
+                SELECT fragments.*, ranked.relevance,
+                    CASE
+                        WHEN EXISTS (
+                            SELECT 1 FROM json_each(fragments.heading_path_json) AS heading
+                            WHERE heading_name(heading.value) = ?
+                        ) THEN 2
+                        WHEN source_name(fragments.title) = ? THEN 1
+                        ELSE 0
+                    END AS location_match
+                FROM fragments
+                LEFT JOIN ranked USING (fragment_id)
+            )
+            SELECT * FROM candidates
+            WHERE location_match > 0 OR relevance IS NOT NULL
+            ORDER BY location_match DESC, relevance IS NULL, relevance,
+                     CASE WHEN location_match > 0 THEN character_start END, fragment_id
+            LIMIT ?
+            """,
+            (fts_query, heading_name(query), source_query, limit),
+        ).fetchall()
+        fragments = tuple(_row_to_fragment(row) for row in rows)
     return fragments
 
 
 def read_corpus_digest(index_path: Path) -> str:
     """Return the content digest recorded by the current search index."""
 
-    try:
-        connection = sqlite3.connect(
-            f"{index_path.resolve().as_uri()}?mode=ro",
-            uri=True,
-        )
-        try:
-            row = connection.execute(
-                "SELECT value FROM index_metadata WHERE key = 'corpus_digest'"
-            ).fetchone()
-        finally:
-            connection.close()
-    except sqlite3.Error as error:
-        raise RetrievalError(f"corpus metadata could not be read: {error}") from error
+    with _open_index(index_path, "corpus metadata could not be read") as connection:
+        row = connection.execute(
+            "SELECT value FROM index_metadata WHERE key = 'corpus_digest'"
+        ).fetchone()
     if row is None or not isinstance(row[0], str) or not row[0]:
         raise RetrievalError("corpus index has no valid content digest")
     return row[0]
@@ -273,22 +272,12 @@ def load_fragments(
     if not unique_ids:
         return {}
     placeholders = ",".join("?" for _ in unique_ids)
-    try:
-        connection = sqlite3.connect(
-            f"{index_path.resolve().as_uri()}?mode=ro",
-            uri=True,
-        )
-        connection.row_factory = sqlite3.Row
-        try:
-            rows = connection.execute(
-                f"SELECT * FROM fragments WHERE fragment_id IN ({placeholders})",
-                unique_ids,
-            ).fetchall()
-            fragments = tuple(_row_to_fragment(row) for row in rows)
-        finally:
-            connection.close()
-    except sqlite3.Error as error:
-        raise RetrievalError(f"corpus fragments could not be read: {error}") from error
+    with _open_index(index_path, "corpus fragments could not be read") as connection:
+        rows = connection.execute(
+            f"SELECT * FROM fragments WHERE fragment_id IN ({placeholders})",
+            unique_ids,
+        ).fetchall()
+        fragments = tuple(_row_to_fragment(row) for row in rows)
     found = {fragment.fragment_id: fragment for fragment in fragments}
     return {
         identifier: found[identifier]

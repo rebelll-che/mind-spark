@@ -87,15 +87,9 @@ def test_stream_sends_minimal_approved_parameters_and_exposes_deltas() -> None:
     assert deltas[-1].usage.prompt_cache_hit_tokens == 8
 
 
-def test_none_effort_disables_thinking_and_connection_test_is_small() -> None:
-    connection_response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))]
-    )
+def test_none_effort_disables_thinking() -> None:
     completions = FakeCompletions(
-        [
-            [chunk(content='{"answer":"你好","evidence":[]}', finish_reason="stop")],
-            connection_response,
-        ]
+        [[chunk(content='{"answer":"你好","evidence":[]}', finish_reason="stop")]]
     )
     client = DeepSeekClient(
         ModelSettings(reasoning_effort="none"),
@@ -104,14 +98,10 @@ def test_none_effort_disables_thinking_and_connection_test_is_small() -> None:
     )
 
     list(client.stream([{"role": "user", "content": "你好"}], []))
-    assert client.test_connection()
 
-    stream_request, test_request = completions.calls
+    (stream_request,) = completions.calls
     assert stream_request["extra_body"] == {"thinking": {"type": "disabled"}}
     assert "reasoning_effort" not in stream_request
-    assert test_request["max_tokens"] == 16
-    assert test_request["stream"] is False
-    assert "tools" not in test_request
 
 
 def test_custom_output_limits_and_closing_request_are_used():
@@ -327,7 +317,8 @@ def test_cancel_closes_the_active_sdk_stream() -> None:
     assert not thread.is_alive()
 
 
-def test_cancel_closes_client_while_sdk_create_is_blocked() -> None:
+@pytest.mark.parametrize("kind", ["stream", "summary", "checker"])
+def test_cancel_closes_client_while_sdk_create_is_blocked(kind: str) -> None:
     entered = Event()
     released = Event()
     caught: list[BaseException] = []
@@ -340,50 +331,11 @@ def test_cancel_closes_client_while_sdk_create_is_blocked() -> None:
             pass
 
     class BlockingCompletions:
-        def create(self, **kwargs: object) -> EmptyStream:
-            entered.set()
-            released.wait(5)
-            return EmptyStream()
-
-    class BlockingOpenAI:
-        def __init__(self) -> None:
-            self.chat = SimpleNamespace(completions=BlockingCompletions())
-
-        def close(self) -> None:
-            released.set()
-
-    client = DeepSeekClient(
-        ModelSettings(),
-        "secret",
-        client=BlockingOpenAI(),
-    )
-
-    def execute() -> None:
-        try:
-            list(client.stream([{"role": "user", "content": "问题"}], []))
-        except BaseException as error:
-            caught.append(error)
-
-    thread = Thread(target=execute)
-    thread.start()
-    assert entered.wait(1)
-    client.cancel()
-    thread.join(1)
-
-    assert not thread.is_alive()
-    assert len(caught) == 1
-    assert isinstance(caught[0], ModelRequestCancelled)
-
-
-def test_cancel_closes_client_while_summary_is_blocked() -> None:
-    entered = Event()
-    released = Event()
-    caught: list[BaseException] = []
-
-    class BlockingCompletions:
         def create(self, **kwargs: object) -> object:
             entered.set()
             released.wait(5)
+            if kwargs.get("stream"):
+                return EmptyStream()
             return SimpleNamespace(
                 choices=[SimpleNamespace(message=SimpleNamespace(content="摘要"))]
             )
@@ -395,15 +347,16 @@ def test_cancel_closes_client_while_summary_is_blocked() -> None:
         def close(self) -> None:
             released.set()
 
-    client = DeepSeekClient(
-        ModelSettings(),
-        "secret",
-        client=BlockingOpenAI(),
-    )
+    client = DeepSeekClient(ModelSettings(), "secret", client=BlockingOpenAI())
 
     def execute() -> None:
         try:
-            client.summarize([{"role": "user", "content": "旧对话"}])
+            if kind == "stream":
+                list(client.stream([{"role": "user", "content": "问题"}], []))
+            elif kind == "summary":
+                client.summarize([{"role": "user", "content": "旧对话"}])
+            else:
+                client.check_empty_evidence("问", "答")
         except BaseException as error:
             caught.append(error)
 
@@ -418,61 +371,14 @@ def test_cancel_closes_client_while_summary_is_blocked() -> None:
     assert isinstance(caught[0], ModelRequestCancelled)
 
 
-def test_cancel_closes_client_while_connection_test_is_blocked() -> None:
-    entered = Event()
-    released = Event()
-    caught: list[BaseException] = []
-
-    class BlockingCompletions:
-        def create(self, **kwargs: object) -> object:
-            entered.set()
-            released.wait(5)
-            return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))]
-            )
-
-    class BlockingOpenAI:
-        def __init__(self) -> None:
-            self.chat = SimpleNamespace(completions=BlockingCompletions())
-
-        def close(self) -> None:
-            released.set()
-
-    client = DeepSeekClient(
-        ModelSettings(),
-        "secret",
-        client=BlockingOpenAI(),
-    )
-
-    def execute() -> None:
-        try:
-            client.test_connection()
-        except BaseException as error:
-            caught.append(error)
-
-    thread = Thread(target=execute)
-    thread.start()
-    assert entered.wait(1)
-    client.cancel()
-    thread.join(1)
-
-    assert not thread.is_alive()
-    assert len(caught) == 1
-    assert isinstance(caught[0], ModelRequestCancelled)
-
-
-def test_cancel_before_connection_test_prevents_request_from_starting() -> None:
+def test_cancel_before_request_prevents_sdk_call_from_starting() -> None:
     completions = FakeCompletions([])
-    client = DeepSeekClient(
-        ModelSettings(),
-        "secret",
-        client=FakeOpenAI(completions),
-    )
+    client = DeepSeekClient(ModelSettings(), "secret", client=FakeOpenAI(completions))
 
     client.cancel()
 
     with pytest.raises(ModelRequestCancelled):
-        client.test_connection()
+        client.summarize([{"role": "user", "content": "旧对话"}])
     assert completions.calls == []
 
 

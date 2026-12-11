@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import json
 from pathlib import Path
@@ -18,7 +18,6 @@ from mind_spark.agent.runner import (
     TraceRecord,
     execution_limit_notice,
 )
-from mind_spark.llm.settings import ModelSettings, SettingsError, read_settings, write_settings
 from mind_spark.thought_systems import DEFAULT_SUBJECT_ID, get_thought_system
 
 if TYPE_CHECKING:
@@ -135,26 +134,16 @@ class StoredSummary:
     created_at: str
 
 
-@dataclass(frozen=True, slots=True)
-class StoredModelConfiguration:
-    settings: ModelSettings
-    key_revision: int
-    tested_signature: str | None
-
-    @property
-    def connection_tested(self) -> bool:
-        return self.tested_signature == self.settings.connection_signature(
-            self.key_revision
-        )
-
-
 class ConversationStore:
-    """Own one SQLite connection; callers must keep it on the UI thread."""
+    """Use one SQLite connection on its owning thread."""
 
-    def __init__(self, database_path: Path) -> None:
+    def __init__(
+        self, database_path: Path, *, connection: sqlite3.Connection | None = None,
+        owner_id: str | None = None,
+    ) -> None:
         self._database_path = database_path
-        self.settings_path = database_path.parent / "settings.json"
-        self._connection = sqlite3.connect(database_path)
+        self._connection = connection if connection is not None else sqlite3.connect(database_path)
+        self._owner_id = owner_id
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
 
@@ -179,12 +168,17 @@ class ConversationStore:
         conversation = Conversation(
             _id("conv"), title.strip() or "新对话", timestamp, timestamp, subject_id,
         )
-        self._connection.execute(
-            """INSERT INTO conversations
-               (id, title, created_at, updated_at, subject_id, legacy_identity)
-               VALUES (?, ?, ?, ?, ?, 0)""",
-            (conversation.id, conversation.title, timestamp, timestamp, subject_id),
-        )
+        fields = (conversation.id, conversation.title, timestamp, timestamp, subject_id, 0)
+        if self._owner_id is None:
+            self._connection.execute(
+                """INSERT INTO conversations (id, title, created_at, updated_at, subject_id, legacy_identity)
+                   VALUES (?, ?, ?, ?, ?, ?)""", fields,
+            )
+        else:
+            self._connection.execute(
+                """INSERT INTO conversations (id, title, created_at, updated_at, subject_id, legacy_identity, owner_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""", (*fields, self._owner_id),
+            )
         return conversation
 
     def create_conversation(
@@ -211,24 +205,29 @@ class ConversationStore:
         )
 
     def get_conversation(self, conversation_id: str) -> Conversation | None:
-        row = self._connection.execute(
-            "SELECT * FROM conversations WHERE id = ?", (conversation_id,)
-        ).fetchone()
+        sql = "SELECT * FROM conversations WHERE id = ?"
+        parameters = (conversation_id,)
+        if self._owner_id is not None:
+            sql += " AND owner_id = ?"
+            parameters += (self._owner_id,)
+        row = self._connection.execute(sql, parameters).fetchone()
         if row is None:
             return None
         return self._conversation_from_row(row)
 
     def list_conversations(self) -> tuple[Conversation, ...]:
+        scope = "WHERE conversations.owner_id = ?" if self._owner_id is not None else ""
         rows = self._connection.execute(
-            """
+            f"""
             SELECT conversations.*
             FROM conversations
             LEFT JOIN runs ON runs.conversation_id = conversations.id
+            {scope}
             GROUP BY conversations.id
             ORDER BY conversations.updated_at DESC,
                      COALESCE(MAX(runs.rowid), 0) DESC,
                      conversations.rowid DESC
-            """
+            """, (self._owner_id,) if self._owner_id is not None else (),
         ).fetchall()
         return tuple(
             self._conversation_from_row(row)
@@ -279,38 +278,54 @@ class ConversationStore:
     def retry_run(self, run_id: str) -> RunStart:
         """Start another attempt for a failed question without duplicating it."""
 
+        with self._connection:
+            return self._insert_retry_run(run_id)
+
+    def _insert_retry_run(self, run_id: str) -> RunStart:
         timestamp = _now()
         new_run_id = _id("run")
-        with self._connection:
-            original = self._connection.execute(
-                """
-                SELECT conversation_id, user_message_id, status
-                FROM runs WHERE id = ?
-                """,
-                (run_id,),
-            ).fetchone()
-            if original is None:
-                raise KeyError("run does not exist")
-            if original["status"] not in {"failed", "cancelled"}:
-                raise ValueError("only failed or cancelled runs can be retried")
-            self._connection.execute(
-                """
-                INSERT INTO runs (
-                    id, conversation_id, user_message_id, status, started_at
-                ) VALUES (?, ?, ?, 'running', ?)
-                """,
-                (
-                    new_run_id,
-                    original["conversation_id"],
-                    original["user_message_id"],
-                    timestamp,
-                ),
-            )
-            self._connection.execute(
-                "UPDATE conversations SET updated_at = ? WHERE id = ?",
-                (timestamp, original["conversation_id"]),
-            )
+        original = self._connection.execute(
+            "SELECT conversation_id, user_message_id, status FROM runs WHERE id = ?",
+            (run_id,),
+        ).fetchone()
+        if original is None:
+            raise KeyError("run does not exist")
+        if original["status"] not in {"failed", "cancelled", "interrupted"}:
+            raise ValueError("only an unsuccessful run can be retried")
+        self._connection.execute(
+            """INSERT INTO runs (id, conversation_id, user_message_id, status, started_at)
+               VALUES (?, ?, ?, 'running', ?)""",
+            (new_run_id, original["conversation_id"], original["user_message_id"], timestamp),
+        )
+        self._connection.execute(
+            "UPDATE conversations SET updated_at = ? WHERE id = ?",
+            (timestamp, original["conversation_id"]),
+        )
         return RunStart(new_run_id, original["user_message_id"])
+
+    def save_submission(
+        self, submission_id: str, fingerprint: str, *, text: str = "",
+        conversation_id: str | None = None, subject_id: str = DEFAULT_SUBJECT_ID,
+        retry_id: str | None = None,
+    ) -> tuple[str, RunStart]:
+        """Commit the question and idempotency record in one transaction."""
+        assert self._owner_id is not None
+        with self._connection:
+            if retry_id is not None:
+                original = self.get_run(retry_id)
+                conversation_id = original.conversation_id
+                started = self._insert_retry_run(retry_id)
+            else:
+                if conversation_id is None:
+                    conversation_id = self._insert_conversation(self._title_from_message(text), subject_id).id
+                started = self._insert_run(conversation_id, text)
+            self._connection.execute(
+                """INSERT INTO run_submissions
+                   (owner_id, submission_id, request_fingerprint, conversation_id, user_message_id, run_id)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (self._owner_id, submission_id, fingerprint, conversation_id, started.user_message_id, started.run_id),
+            )
+        return conversation_id, started
 
     def _next_sequence(self, conversation_id: str) -> int:
         row = self._connection.execute(
@@ -410,6 +425,8 @@ class ConversationStore:
         *,
         message_metadata: Sequence[dict[str, Any]] | None = None,
         summary_update: ConversationSummary | None = None,
+        keep_conversation_summary: bool = True,
+        invalidate_summary_at: int | None = None,
     ) -> str:
         if not api_messages:
             raise ValueError("completed run must include a final assistant message")
@@ -477,7 +494,12 @@ class ConversationStore:
                             _json(snapshot),
                         ),
                     )
-            if summary_update is not None:
+            if invalidate_summary_at is not None:
+                self._connection.execute(
+                    "DELETE FROM conversation_summaries WHERE conversation_id = ? AND through_sequence >= ?",
+                    (conversation_id, invalidate_summary_at),
+                )
+            if keep_conversation_summary and summary_update is not None:
                 self._save_summary(
                     conversation_id,
                     summary_update.content,
@@ -507,6 +529,7 @@ class ConversationStore:
         trace: Sequence[TraceEvent],
         *,
         summary_update: ConversationSummary | None = None,
+        keep_conversation_summary: bool = True,
     ) -> None:
         if status not in {"failed", "cancelled"}:
             raise ValueError("failed run status must be failed or cancelled")
@@ -520,7 +543,7 @@ class ConversationStore:
                 raise KeyError("run does not exist")
             if row["status"] != "running":
                 raise ValueError("run is not active")
-            if summary_update is not None:
+            if keep_conversation_summary and summary_update is not None:
                 self._save_summary(
                     row["conversation_id"],
                     summary_update.content,
@@ -634,7 +657,7 @@ class ConversationStore:
         ).fetchall()
         return {row["user_message_id"] for row in rows}
 
-    def recover_interrupted_runs(self) -> int:
+    def recover_interrupted_runs(self, *, status: str = "failed") -> int:
         """Turn rows left running by an earlier process into retryable failures."""
 
         timestamp = _now()
@@ -664,7 +687,7 @@ class ConversationStore:
                        COALESCE(MAX(trace_events.sequence), -1) + 1 AS next_sequence
                 FROM runs
                 LEFT JOIN trace_events ON trace_events.run_id = runs.id
-                WHERE runs.status = 'running'
+                WHERE runs.status IN ('queued', 'running', 'cancelling')
                 GROUP BY runs.id
                 """
             ).fetchall()
@@ -687,10 +710,10 @@ class ConversationStore:
                 self._connection.execute(
                     """
                     UPDATE runs
-                    SET status = 'failed', error = ?, completed_at = ?
+                    SET status = ?, error = ?, completed_at = ?
                     WHERE id = ?
                     """,
-                    (stored_error, timestamp, row["id"]),
+                    (status, stored_error, timestamp, row["id"]),
                 )
         return len(running)
 
@@ -787,105 +810,6 @@ class ConversationStore:
             content=row["content"],
             through_sequence=row["through_sequence"],
             created_at=row["created_at"],
-        )
-
-    def load_model_settings(self) -> StoredModelConfiguration:
-        row = self._connection.execute(
-            "SELECT value FROM settings WHERE key = 'model_connection'"
-        ).fetchone()
-        value = json.loads(row["value"]) if row is not None else {}
-        if not isinstance(value, dict):
-            raise ValueError("saved model settings are invalid")
-        key_revision = value.get("key_revision", 0)
-        tested_signature = value.get("tested_signature")
-        if not isinstance(key_revision, int) or not isinstance(
-            tested_signature, (str, type(None))
-        ):
-            raise ValueError("saved model settings are invalid")
-        legacy = "provider" in value
-        if self.settings_path.exists():
-            settings = read_settings(self.settings_path)
-        elif legacy or row is None:
-            if legacy and value["provider"] != "deepseek":
-                raise SettingsError("旧配置中的供应商不受支持")
-            settings = ModelSettings(**{
-                key: value[key] for key in asdict(ModelSettings()) if key in value
-            })
-            if legacy:
-                backup_dir = self._database_path.parent / "backups"
-                backup_dir.mkdir(exist_ok=True)
-                backup_path = backup_dir / f"user-settings-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.db"
-                with sqlite3.connect(backup_path) as backup:
-                    self._connection.backup(backup)
-            write_settings(self.settings_path, settings)
-            settings = read_settings(self.settings_path)
-        else:
-            raise SettingsError(f"配置文件 {self.settings_path} 不存在，请恢复该文件。")
-        if legacy:
-            self._write_connection_state(key_revision, tested_signature)
-        return StoredModelConfiguration(
-            settings,
-            key_revision,
-            tested_signature,
-        )
-
-    def _write_model_settings(
-        self,
-        settings: ModelSettings,
-        key_revision: int,
-        tested_signature: str | None,
-    ) -> None:
-        previous = read_settings(self.settings_path)
-        changed = previous != settings
-        if changed:
-            write_settings(self.settings_path, settings)
-        try:
-            self._write_connection_state(key_revision, tested_signature)
-        except Exception:
-            if changed:
-                write_settings(self.settings_path, previous)
-            raise
-
-    def _write_connection_state(self, key_revision: int, tested_signature: str | None) -> None:
-        value = {"key_revision": key_revision, "tested_signature": tested_signature}
-        with self._connection:
-            self._connection.execute(
-                """
-                INSERT INTO settings (key, value) VALUES ('model_connection', ?)
-                ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                """,
-                (_json(value),),
-            )
-
-    def save_model_settings(
-        self,
-        settings: ModelSettings,
-        *,
-        key_revision: int,
-    ) -> None:
-        current = self.load_model_settings()
-        signature = settings.connection_signature(key_revision)
-        tested_signature = (
-            current.tested_signature
-            if current.tested_signature == signature
-            else None
-        )
-        self._write_model_settings(
-            settings,
-            key_revision,
-            tested_signature,
-        )
-
-    def mark_model_connection_tested(
-        self,
-        settings: ModelSettings,
-        *,
-        key_revision: int,
-    ) -> None:
-        self._write_model_settings(
-            settings,
-            key_revision,
-            settings.connection_signature(key_revision),
         )
 
     def rename_conversation(self, conversation_id: str, title: str) -> None:

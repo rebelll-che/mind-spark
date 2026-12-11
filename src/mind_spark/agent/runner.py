@@ -12,9 +12,7 @@ import json
 import re
 from threading import Event
 from time import monotonic
-from typing import Any, Protocol, TypedDict
-
-from langgraph.graph import END, START, StateGraph
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
 from mind_spark.agent.final_response import (
     FinalResponse,
@@ -22,14 +20,15 @@ from mind_spark.agent.final_response import (
     ResponseFormatError,
     parse_final_response,
 )
-from mind_spark.llm.client import ModelDelta, TokenUsage, ToolCallDelta
-from mind_spark.agent.prompts import SYSTEM_PROMPT
 from mind_spark.retrieval.search import (
     CorpusFragment,
     RetrievalError,
     SearchQueryError,
     SearchResponse,
 )
+
+if TYPE_CHECKING:
+    from mind_spark.llm.client import ModelDelta, TokenUsage, ToolCallDelta
 
 
 SEARCH_TOOL: dict[str, Any] = {
@@ -136,8 +135,8 @@ def execution_limit_notice(trace: Sequence[TraceRecord], *, completed: bool) -> 
     for event in trace:
         if event.kind == TraceKind.ERROR and event.payload.get("code") == AgentErrorCode.REACT_ITERATION_LIMIT.value:
             limit = event.payload.get("details", {}).get("max_iterations")
-            prefix = f"已达到执行迭代上限（{limit} 轮）"
-            return prefix + ("，以下为基于已有信息的收尾回答。" if completed else "。")
+            prefix = f"已达单轮查找上限（{limit} 轮）"
+            return prefix + ("，以下基于已有材料作答。" if completed else "。")
     return ""
 
 
@@ -939,7 +938,7 @@ class AgentRunner:
                         "不冒充所选思想体系立场的一般分析，不能虚构人物事实、经历或观点。"
                     ),
                 }, {}, keep_for_next_turn=False))
-                self._on_status("已达到执行迭代上限，正在整理回答")
+                self._on_status("已达查找上限，正在整理回答")
             request_messages = [
                 deepcopy(item.api_message) for item in working_messages
             ]
@@ -1271,6 +1270,8 @@ class AgentRunner:
                 visible_fragments=available,
                 trace=tuple(self._trace),
             )}
+
+        from langgraph.graph import END, START, StateGraph
 
         graph = StateGraph(RunState)
         graph.add_node("model", call_model)

@@ -24,16 +24,18 @@ corpus_assets = [
     for path in corpus_package.rglob("*")
     if path.is_file()
 ]
-datas = (
+backend_datas = (
     collect_data_files("jieba")
-    + application_assets
     + deepseek_resources
     + corpus_assets
 )
-hiddenimports = [
+backend_hiddenimports = [
     "keyring.backends.Windows",
     "keyring.backends.chainer",
     "keyring.backends.fail",
+    "uvicorn.lifespan.off",
+    "uvicorn.loops.asyncio",
+    "uvicorn.protocols.http.h11_impl",
 ]
 binaries = [
     (
@@ -46,17 +48,17 @@ analysis = Analysis(
     ["src/mind_spark/main.py"],
     pathex=["src"],
     binaries=binaries,
-    datas=datas,
-    hiddenimports=hiddenimports,
+    datas=application_assets,
+    hiddenimports=[],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=["fastapi", "uvicorn", "jieba", "langgraph", "openai", "tokenizers", "keyring", "sqlite3"],
     noarchive=False,
     optimize=0,
 )
-# PyInstaller can accidentally collect Poppler's private ICU DLL from the
-# Codex runtime PATH. Qt 6 expects the Windows system ICU shim instead.
+# Prevent accidental collection of private ICU DLLs from external tool PATHs;
+# Qt 6 expects the Windows system ICU shim instead.
 analysis.binaries = [
     item
     for item in analysis.binaries
@@ -81,10 +83,29 @@ executable = EXE(
     entitlements_file=None,
     icon="src/mind_spark/assets/app-icon.ico",
 )
+backend_analysis = Analysis(
+    ["src/mind_spark/server/main.py"],
+    pathex=["src"],
+    datas=backend_datas,
+    hiddenimports=backend_hiddenimports,
+    excludes=["PySide6", "shiboken6"],
+    noarchive=False,
+)
+backend_executable = EXE(
+    PYZ(backend_analysis.pure),
+    backend_analysis.scripts,
+    [],
+    exclude_binaries=True,
+    name="MindSparkBackend",
+    console=True,
+)
 bundle = COLLECT(
     executable,
+    backend_executable,
     analysis.binaries,
     analysis.datas,
+    backend_analysis.binaries,
+    backend_analysis.datas,
     strip=False,
     upx=True,
     upx_exclude=[],

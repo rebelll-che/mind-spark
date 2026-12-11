@@ -1,5 +1,4 @@
 """Exercise selected profiles through actual context and Agent requests."""
-from pathlib import Path
 
 import pytest
 

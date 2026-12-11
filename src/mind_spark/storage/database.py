@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import closing
 from datetime import UTC, datetime
 import os
 from pathlib import Path
@@ -165,17 +166,32 @@ def _read_schema_version(database_path: Path) -> int:
 
 
 def _create_backup(database_path: Path, backups_directory: Path) -> Path:
+    with closing(sqlite3.connect(database_path)) as source:
+        return backup_open_database(source, backups_directory)
+
+
+def backup_open_database(source: sqlite3.Connection, backups_directory: Path) -> Path:
+    """Back up a source connection outside a write transaction."""
+
     timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     backup_path = backups_directory / f"user-{timestamp}.db"
-    source = sqlite3.connect(database_path)
-    destination = sqlite3.connect(backup_path)
-    try:
+    with closing(sqlite3.connect(backup_path)) as destination:
         source.backup(destination)
         destination.commit()
-    finally:
-        destination.close()
-        source.close()
     return backup_path
+
+
+def apply_user_migrations(
+    connection: sqlite3.Connection,
+    current_version: int,
+    additional_migrations: tuple[Migration, ...] = (),
+) -> None:
+    """Apply existing migrations and any backend-specific increment in the caller's transaction."""
+
+    migrations = _MIGRATIONS + additional_migrations
+    for target_version, migration in enumerate(migrations[current_version:], start=current_version + 1):
+        migration(connection)
+        connection.execute(f"PRAGMA user_version = {target_version}")
 
 
 def _restore_backup(backup_path: Path, database_path: Path) -> None:
@@ -215,11 +231,7 @@ def initialize_user_database(paths: AppPaths) -> None:
     connection = sqlite3.connect(paths.user_db, isolation_level=None)
     try:
         connection.execute("BEGIN IMMEDIATE")
-        for target_version, migration in enumerate(
-            _MIGRATIONS[current_version:], start=current_version + 1
-        ):
-            migration(connection)
-            connection.execute(f"PRAGMA user_version = {target_version}")
+        apply_user_migrations(connection, current_version)
         connection.commit()
     except Exception as error:
         connection.rollback()

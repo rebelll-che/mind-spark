@@ -1,13 +1,12 @@
-"""Background execution for one Agent turn."""
+"""Execute an Agent turn independently of the desktop event loop."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from threading import Event
 from time import monotonic
 from typing import Any
-
-from PySide6.QtCore import QObject, Signal, Slot
 
 from mind_spark.agent.context import ContextBuilder, ConversationSummary
 from mind_spark.agent.runner import (
@@ -35,9 +34,9 @@ def _default_turn(
     api_key: str,
     *,
     subject_id: str,
-    on_reasoning_delta: Callable[[str], None],
-    on_reasoning_reset: Callable[[int], None],
-    on_status: Callable[[str], None],
+    on_reasoning_delta: Callable[[str], None] | None,
+    on_reasoning_reset: Callable[[int], None] | None,
+    on_status: Callable[[str], None] | None,
     is_cancelled: Callable[[], bool],
 ) -> tuple[AgentTurn, AgentRunner]:
     subject = get_thought_system(subject_id)
@@ -90,19 +89,19 @@ def _safe_failure(
 ) -> str:
     if code == AgentErrorCode.MATERIAL_ERROR:
         if details.get("reason") == "prompt_resources":
-            return "本版思想体系资料缺失或不可读，请使用完整应用包。"
-        return "本地材料库暂时不可用，请检查材料库后重试。"
+            return "缺少内置原著资料，请重新安装应用。"
+        return "本地资料库暂时不可用，请重启或重新安装应用。"
     if code == AgentErrorCode.CONTEXT_ERROR:
         return "当前对话内容过长，请缩短问题后重试。"
     if code == AgentErrorCode.INVALID_MODEL_RESPONSE:
         if details.get("reason") == "checker_rejected":
-            return "收尾回答仍未通过内容检查，自动重试机会已用完，可以手动重试。"
-        return "模型返回的内容格式不完整，可以重试。"
+            return "未能生成有效回答，请重试。"
+        return "模型返回的内容不完整，请重试。"
     if code == AgentErrorCode.REACT_ITERATION_LIMIT:
         limit = details.get("max_iterations")
         if isinstance(limit, int):
-            return f"已达到执行迭代上限（{limit} 轮），本次回答未能完成。"
-        return "已达到执行迭代上限，本次回答未能完成。"
+            return f"查找次数已达上限（{limit} 轮），本次回答未能完成。"
+        return "查找次数已达上限，本次回答未能完成。"
     if code == AgentErrorCode.PROVIDER_ERROR:
         status = details.get("status_code")
         suffix = f"（HTTP {status}）" if isinstance(status, int) else ""
@@ -113,31 +112,16 @@ def _safe_failure(
     return "回答没有完整生成，可以重试。"
 
 
-def failure_needs_settings(
-    code: str | None,
-    details: Mapping[str, Any],
-) -> bool:
-    """Use the saved error code and HTTP status, never display text, for this choice."""
-
-    if code != AgentErrorCode.PROVIDER_ERROR.value:
-        return False
-    if details.get("source") != "provider_exception":
-        return False
-    status = details.get("status_code")
-    return status is None or status in {400, 401, 403, 404, 422}
+@dataclass(frozen=True, slots=True)
+class RunOutcome:
+    status: str
+    trace: tuple[TraceEvent, ...] = ()
+    summary_update: ConversationSummary | None = None
+    result: AgentTurnResult | None = None
+    error: str = ""
 
 
-class AgentWorker(QObject):
-    """Run model and corpus work off the PySide main thread."""
-
-    status_changed = Signal(str)
-    reasoning_delta = Signal(str)
-    reasoning_reset = Signal(int)
-    succeeded = Signal(object)
-    failed = Signal(str, object, object)
-    cancelled = Signal(object, object)
-    finished = Signal()
-
+class TurnExecution:
     def __init__(
         self,
         paths: AppPaths,
@@ -150,7 +134,6 @@ class AgentWorker(QObject):
         subject_id: str,
         turn_factory: TurnFactory = _default_turn,
     ) -> None:
-        super().__init__()
         self._paths = paths
         self._settings = settings
         self._api_key = api_key
@@ -162,49 +145,52 @@ class AgentWorker(QObject):
         self._cancelled = Event()
         self._runner: AgentRunner | None = None
 
-    @Slot()
-    def run(self) -> None:
+    def run(
+        self,
+        *,
+        on_status: Callable[[str], None] | None = None,
+        on_reasoning_delta: Callable[[str], None] | None = None,
+        on_reasoning_reset: Callable[[int], None] | None = None,
+    ) -> RunOutcome:
+        if self._cancelled.is_set():
+            return RunOutcome("cancelled")
+
         started = monotonic()
         stage = "initialization"
         try:
-            if self._cancelled.is_set():
-                self.cancelled.emit((), None)
-                return
-            self.status_changed.emit("处理中")
+            if on_status is not None:
+                on_status("处理中")
             turn, self._runner = self._turn_factory(
                 self._paths,
                 self._settings,
                 self._api_key,
                 subject_id=self._subject_id,
-                on_reasoning_delta=self.reasoning_delta.emit,
-                on_reasoning_reset=self.reasoning_reset.emit,
-                on_status=self.status_changed.emit,
+                on_reasoning_delta=on_reasoning_delta,
+                on_reasoning_reset=on_reasoning_reset,
+                on_status=on_status,
                 is_cancelled=self._cancelled.is_set,
             )
             stage = "execution"
-            result: AgentTurnResult = turn.execute(
-                self._history,
-                self._current_user_message,
-                self._summary,
-            )
+            result = turn.execute(self._history, self._current_user_message, self._summary)
             if self._cancelled.is_set():
-                self.cancelled.emit(result.trace, result.summary_update)
-            else:
-                self.succeeded.emit(result)
+                return RunOutcome("cancelled", tuple(result.trace), result.summary_update)
+            return RunOutcome("completed", tuple(result.trace), result.summary_update, result)
         except AgentTurnError as error:
             if self._cancelled.is_set() or error.cancelled:
-                self.cancelled.emit(error.trace, error.summary_update)
-            else:
-                self.failed.emit(
-                    _safe_failure(error.code, error.details),
-                    error.trace,
-                    error.summary_update,
-                )
+                return RunOutcome("cancelled", tuple(error.trace), error.summary_update)
+            return RunOutcome(
+                "failed",
+                tuple(error.trace),
+                error.summary_update,
+                error=_safe_failure(error.code, error.details),
+            )
         except Exception as error:
             cancelled = self._cancelled.is_set()
             prompt_error = isinstance(error, PromptResourcesError)
-            code = (AgentErrorCode.CANCELLED if cancelled else
-                    AgentErrorCode.MATERIAL_ERROR if prompt_error else AgentErrorCode.UNEXPECTED_ERROR)
+            code = (
+                AgentErrorCode.CANCELLED if cancelled else
+                AgentErrorCode.MATERIAL_ERROR if prompt_error else AgentErrorCode.UNEXPECTED_ERROR
+            )
             details = {"error_type": type(error).__name__}
             if prompt_error:
                 details.update(reason="prompt_resources", message=str(error))
@@ -222,15 +208,8 @@ class AgentWorker(QObject):
                 ),
             )
             if cancelled:
-                self.cancelled.emit(trace, None)
-            else:
-                self.failed.emit(
-                    _safe_failure(code, details),
-                    trace,
-                    None,
-                )
-        finally:
-            self.finished.emit()
+                return RunOutcome("cancelled", trace)
+            return RunOutcome("failed", trace, error=_safe_failure(code, details))
 
     def cancel(self) -> None:
         self._cancelled.set()
